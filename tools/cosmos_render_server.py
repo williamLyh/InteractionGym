@@ -104,12 +104,13 @@ class SessionClosed(Exception):
 
 class LazyControl:
     """A [3, T, H, W] uint8 control video whose frames arrive over time: ``[:, a:b]`` blocks until frame ``b - 1`` (or
-    ``total``) has been put, then returns a torch tensor."""
+    ``total``) has been put, then returns a torch tensor. ``idle_s`` without a frame closes it (an abandoned session
+    must not hold the GPU)."""
 
-    def __init__(self, total: int, h: int, w: int):
+    def __init__(self, total: int, h: int, w: int, idle_s: float = 300.0):
         import torch
 
-        self.torch, self.total, self.h, self.w = torch, total, h, w
+        self.torch, self.total, self.h, self.w, self.idle_s = torch, total, h, w, idle_s
         self.frames: list = []
         self.cv = threading.Condition()
         self.closed = False
@@ -130,7 +131,8 @@ class LazyControl:
         b = min(sl.stop if sl.stop is not None else self.total, self.total)
         with self.cv:
             while len(self.frames) < b and not self.closed:
-                self.cv.wait()
+                if not self.cv.wait(timeout=self.idle_s):  # the client went away without closing: free the GPU
+                    self.closed = True
             if len(self.frames) < b:
                 raise SessionClosed()
             return self.torch.stack(self.frames[sl.start or 0 : b], dim=1)  # [3,T,H,W]

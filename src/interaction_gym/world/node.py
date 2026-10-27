@@ -107,6 +107,11 @@ class RobotWorld(Node):
               "lang": task.scenario.get("language", "en"), "last_view": None, "n_events": 0, "renders": []}
         return st
 
+    async def close(self, st):
+        if st.get("render") is not None:
+            await self.render.close(st["render"])
+            st["render"] = None
+
     def fork(self, state, n):
         if state["t"] > 0 and not self.render.forkable:
             raise RuntimeError(f"robot_world: the {self.render.name} renderer cannot fork an episode mid-way (t={state['t']}); fork at t=0")

@@ -201,6 +201,7 @@ class _Server:
                 self.wfile.write(data)
 
             def do_DELETE(self):
+                outer.calls.append(("DELETE", self.path))
                 self.send_response(200)
                 self.send_header("Content-Length", "0")
                 self.end_headers()
@@ -354,3 +355,14 @@ def test_a_skill_with_nothing_to_do_answers_at_once():
     out, wake = asyncio.run(world.step(st, 33, [Frame("policy.tool_call", 33, ToolCall("c1", "pick", {"object": "apple"}))]))
     (res,) = [f.data for f in out if f.stream != CAMERA]
     assert "nothing to do" in res.content and not res.error and st["skill"] is None and wake is None
+
+
+
+def test_the_render_session_is_closed_when_the_episode_ends(monkeypatch):
+    srv = _Server()
+    try:
+        monkeypatch.setattr("interaction_gym.world.render.NativeRender", lambda: CosmosTransfer(srv.url, retries=0))
+        ep, env, agent = run("unique-en")  # the driver closes every node: the world closes its render session
+        assert ep["eval"]["outcome"]["success"] and [c for c in srv.calls if c[0] == "DELETE"] == [("DELETE", "/sessions/s1")]
+    finally:
+        srv.httpd.shutdown()

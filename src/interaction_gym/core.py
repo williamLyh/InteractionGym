@@ -159,6 +159,9 @@ class Node:
     def fork(self, state: Any, n: int) -> list[Any]:
         return [copy.deepcopy(state) for _ in range(n)]
 
+    async def close(self, state: Any) -> None:
+        """The episode is over (or failed): release what ``state`` holds outside the process (a render session)."""
+
 
 def matches(stream: str, patterns: tuple[str, ...]) -> bool:
     return any(fnmatchcase(stream, p) for p in patterns)
