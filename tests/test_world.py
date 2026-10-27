@@ -344,3 +344,13 @@ def test_the_cascaded_agent_hears_the_user_sees_the_camera_and_reports(monkeypat
     first = calls[0][-1]["content"]
     assert first[0]["type"] == "image_url" and "put" in first[1]["text"].lower()
     assert all(sum(1 for m in c for p in (m["content"] if isinstance(m["content"], list) else []) if p.get("type") == "image_url") == 1 for c in calls)
+
+
+def test_a_skill_with_nothing_to_do_answers_at_once():
+    world = RobotWorld()
+    st = world.init_state(SCENE, random.Random(0))
+    asyncio.run(world.step(st, 0, []))
+    st["scene"]["gripper"]["held"] = "apple"
+    out, wake = asyncio.run(world.step(st, 33, [Frame("policy.tool_call", 33, ToolCall("c1", "pick", {"object": "apple"}))]))
+    (res,) = [f.data for f in out if f.stream != CAMERA]
+    assert "nothing to do" in res.content and not res.error and st["skill"] is None and wake is None

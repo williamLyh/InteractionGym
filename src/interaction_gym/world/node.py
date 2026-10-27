@@ -159,6 +159,8 @@ class RobotWorld(Node):
         plan, err = self._plan(st, name, args)
         if err:
             return out + [Frame(RESULT["agent"], t + self.ack_ms, ToolResult(call.id, name, f"Error: {err}", error=True))]
+        if not plan:  # already so (pick of the object in hand, home at home): nothing moves
+            return out + [Frame(RESULT["agent"], t + self.ack_ms, ToolResult(call.id, name, f"{name}: nothing to do, already done"))]
         target = args.get("object") or args.get("target") or (st["scene"]["gripper"]["held"] if name == "put_back" else None)
         dur = self._estimate(st, plan)
         sk = {"id": call.id, "name": name, "args": dict(args), "target": target, "dest": args.get("target") if name in ("place", "put") else None,
