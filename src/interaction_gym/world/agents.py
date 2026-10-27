@@ -55,6 +55,7 @@ class CascadedRobotAgent(CascadedAgent):
         super().__init__(spec, asr, llm, tts, **kw)
         self.screen, self.max_auto = screen, max_auto
         self.auto = 0  # rounds the robot's reports started since the user last spoke
+        self.started: set[str] = set()  # calls acknowledged as a motion that started
         self.frame: VideoFrame | None = None
         self.notes: list[tuple[int, str]] = []
         self.suffix = ""  # appended to the session's instructions (how to speak, in which language)
@@ -86,6 +87,25 @@ class CascadedRobotAgent(CascadedAgent):
                 await self._round(max(at, t))
                 out += self._release(t)
         return out
+
+    async def _on_result(self, f: Frame) -> None:
+        res: ToolResult = f.data
+        if res.id in self.awaiting and not res.error and res.content.startswith("started "):
+            self.started.add(res.id)
+        await super()._on_result(f)
+
+    async def _round(self, t0: int) -> None:
+        """A round on the results of the calls just made — unless they only say the motions started: then the reply is
+        over, and the outcome comes later as a ``[robot]`` note (errors and answers, e.g. ``look``, go back at once)."""
+        results = []
+        for m in reversed(self.history):
+            if m["role"] != "tool":
+                break
+            results.append(m["tool_call_id"])
+        if results and all(r in self.started for r in results):
+            self.chain = None
+            return
+        await super()._round(t0)
 
     async def _on_endpoint(self, t_end: int, start: int, last_voiced: int) -> None:
         self.auto = 0
