@@ -124,6 +124,7 @@ class UserConfig:
     benchmark: bool = False  # the evaluation setting: no background track, no sound bank, no random noises or asides
     aside_writer: str = "auto"
     behaviours: list | None = None  # row ids of behaviour/* rows, in order; None: the default library (noise, asides)
+    perceives: list | None = None  # other streams it watches besides the agent's speech (e.g. world.event, user.view)
 
 
 @plugin("role", "user", config=UserConfig, refs={"source": (), "listener": (), "behaviours[]": (), **VOICE_REFS})
@@ -159,5 +160,5 @@ def user(ctx, cfg: UserConfig):
             scape = Soundscape(**{**cfg.soundscape, "background": ep is not None and "background" in ep.task.scenario})
         return UserSim(source(ep) if is_factory(source) else source, voice=voice, timing=tt, interrupt=listener, stream=cfg.stream,
                        agent_stream=cfg.listens_to, behaviors=beh if beh is not None else Behaviors(), soundscape=scape,
-                       aside_writer=cfg.aside_writer, behaviours=behaviours)
+                       aside_writer=cfg.aside_writer, behaviours=behaviours, perceives=tuple(cfg.perceives or ()))
     return make

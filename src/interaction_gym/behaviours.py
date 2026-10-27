@@ -8,6 +8,8 @@ A behaviour has three entry points, all optional:
 - ``sounds(user, st, t)``: sounds that happen whatever the role is doing (a cough, a door): frames to emit now;
 - ``act(user, st, t)``: something the role itself does when free (an aside, being called away): ``(frames, wake)``
   to take over this step, or None;
+- ``perceive(user, st, t, frame)``: a frame on a stream the role watches besides the other side's speech (a world's
+  events, what a picture shows; ``UserSim.perceives``);
 
 plus ``due(st, t)`` (its next wake, or None) and ``report(st)`` (counts for ``meta.user``). The role core keeps the
 decision points while the other side talks (barge-in / backchannel) and the turn itself; these move here next.
@@ -34,6 +36,10 @@ class Behaviour:
 
     def due(self, st: dict, t: int) -> int | None:
         return None
+
+    def perceive(self, user, st: dict, t: int, frame: Frame) -> None:
+        """A frame on one of the streams the role watches besides the other side's speech (``UserSim.perceives``):
+        note it on ``st`` and react later through ``due`` / ``act``."""
 
     async def sounds(self, user, st: dict, t: int) -> list[Frame]:
         return []

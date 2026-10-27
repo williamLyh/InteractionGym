@@ -356,3 +356,41 @@ The scene sits behind a small `Scene` interface (`reset(task, rng)`, `step(cmd)`
    shouted over the agent's speech depends on it.
 5. **An RL rollout driver** (fork, logprobs) is needed before training on these tasks. Until then, the RL repo
    builds `Env` from the composition.
+
+## 10. Implementation (P0, branch `worldsim-impl`)
+
+What exists, where it departs from the plan above, and what is open.
+
+| Piece | Where | Notes |
+|---|---|---|
+| Scene | `world/scene.py` `TabletopScene` | **Kinematic, pure Python** instead of MuJoCo for P0: a gripper moving at 0.3 m/s, grasps attach, seeded miss / slip; forks by copy. The `Scene` interface is the seam for MuJoCo (installs and renders headless on the Mac, 3.17) |
+| Camera | `world/render.py` `rasterize` | ray-cast RGB + depth (mm) + segmentation by object id, 128×96 default; static background cached; < 1 ms per frame |
+| Renderers | `backend/native_render`, `backend/cosmos_transfer` | Cosmos: JSON over HTTP (`/sessions`, `/sessions/{id}/chunk`); colour check per chunk, re-sample up to `retries`, flagged otherwise; **the server is not written yet** |
+| Latency | `latency/constant`, `latency/lognormal` | the first implementations of the latency kind |
+| World node | `node/robot_world` | skills `pick`, `place`, `put`, `put_back`, `point`, `home`, `stop` (+ `look`); an ack result at start, `<id>:done` at the end; `objects: ids \| full \| none` sets what the session says |
+| User | `role/user` + `perceives`, `source/robot_lines`, five behaviours | references only via `refer` on the view; `confirm_done` added (thanks after a look, the last turn) |
+| Tasks | `task/robot_voice` | generated, 8 kinds × zh/en |
+| Scoring | `scorer/robot_outcome` | success also requires no other object moved |
+| Agents | `agent/robot_vlm`, `agent/robot_rules` | the rule baseline halts the arm on "wait / no / 等一下 / 不对" mid-utterance |
+| Kernel-side | `user.py`, `behaviours.py`, `traj.py` | `UserSim(perceives=)`, `Behaviour.perceive`, `perceived` passed to sources, `ep["world"]`; motions are not turns |
+
+**Results so far** (rule baseline, `ig run robot_voice --seeds 0,1`): 32/32 episodes succeed, ~1 s wall each. With
+`agent.wrong_first=true`: the user corrects after ~0.6 s; the arm stops ~0.6 s later.
+
+**What the runs taught.**
+- The user must look before speaking: the first view arrives in the same instant as the user's first step. The
+  source waits until it has seen something.
+- "Done → thanks" and "the arm stopped → remind" are reactions, not replies. Thanks is a behaviour with a visual
+  delay. A reminder waits for the arm to have been idle `idle_ms`.
+- Objects placed in one place need distinct spots. Otherwise one hides the other and the reference falls back.
+  `refer.name` never speaks an id.
+- A stop mid-grasp leaves the wrong object in the hand. The next `put` is refused; `put_back` exists for this, and
+  the scorer counts moved objects.
+
+**Open.**
+- The Cosmos render server: `tools/cosmos_render_server.py` around `transfer_streaming` on Isambard / an 80 GB GPU.
+- A MuJoCo `Scene`.
+- The viewer's motion and event tracks.
+- `robot_voice_vlm` against a real VLM.
+- MiniCPM-o's action channel (§9.1).
+

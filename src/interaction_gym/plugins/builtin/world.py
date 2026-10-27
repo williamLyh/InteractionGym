@@ -1,0 +1,247 @@
+"""The robot world (``interaction_gym.world``, docs/WORLDSIM.md): an off-camera user voice-commands a robot arm.
+
+- ``node/robot_world``: the scene, the skills, the head camera; ``render`` names a backend row (``backend/native_render``
+  or ``backend/cosmos_transfer``), ``render_latency`` a latency row (``latency/constant`` / ``latency/lognormal``);
+- ``task/robot_voice``: generated tabletop tasks (``world.tasks``);
+- ``source/robot_lines``: the user's lines, naming objects through the view it perceives;
+- ``behaviour/correct_target`` / ``shout_stop`` / ``change_mind`` / ``report_check``: the user's reactions to what the
+  robot does (the ``role/user`` row must perceive ``world.event`` and ``user.view``);
+- ``scorer/robot_outcome``; ``agent/robot_vlm`` (a vision LLM with the skills) and ``agent/robot_rules`` (no model).
+"""
+
+from __future__ import annotations
+
+import random
+from dataclasses import dataclass, field
+
+from ...world import behaviours as B
+from ...world.node import Latency
+from ..registry import EpisodeContext, PluginError, plugin
+from .agents import Factory
+
+
+# ---------------------------------------------------------------- latency
+
+
+@dataclass
+class ConstantConfig:
+    ms: int = 0
+
+
+class _Constant(Latency):
+    def __init__(self, ms: int):
+        self.ms = ms
+
+    def sample(self, rng: random.Random) -> int:
+        return self.ms
+
+
+@plugin("latency", "constant", config=ConstantConfig)
+def constant(ctx, cfg: ConstantConfig) -> Latency:
+    """Always ``ms`` later."""
+    return _Constant(cfg.ms)
+
+
+@dataclass
+class LognormalConfig:
+    median_ms: int = 200
+    sigma: float = 0.3
+    lo: int = 0
+    hi: int = 2000
+
+
+@plugin("latency", "lognormal", config=LognormalConfig)
+def lognormal(ctx, cfg: LognormalConfig) -> Latency:
+    """Lognormal around ``median_ms``, clipped to [``lo``, ``hi``], drawn on the node's seeded stream (e.g. a render
+    server's measured chunk latency)."""
+    r = B.Reaction(cfg.median_ms, cfg.sigma, cfg.lo, cfg.hi)
+
+    class _L(Latency):
+        def sample(self, rng):
+            return r.sample(rng)
+    return _L()
+
+
+# ---------------------------------------------------------------- renderers
+
+
+@plugin("backend", "native_render")
+def native_render(ctx, kw: dict):
+    """The rasterized picture itself: deterministic, free (training)."""
+    from ...world.render import NativeRender
+
+    return NativeRender()
+
+
+@dataclass
+class CosmosConfig:
+    url: str
+    retries: int = 2
+    timeout: float = 120.0
+    setting: str = "a kitchen"
+    check: bool = True
+
+
+@plugin("backend", "cosmos_transfer", config=CosmosConfig)
+def cosmos_transfer(ctx, cfg: CosmosConfig):
+    """A Cosmos-Transfer render server (tools/cosmos_render_server.py) conditioned on depth + segmentation + the
+    episode's prompt; chunks whose colours disagree with the state are re-sampled up to ``retries`` times."""
+    from ...world.render import CosmosTransfer
+
+    return CosmosTransfer(cfg.url, cfg.retries, cfg.timeout, cfg.setting, cfg.check)
+
+
+# ---------------------------------------------------------------- the world
+
+
+@dataclass
+class RobotWorldConfig:
+    render: str | None = None  # row id of a render backend; None: native
+    render_latency: str | None = None  # row id of a latency row; None: 0
+    tick_ms: int = 33
+    render_every: int = 4
+    camera: dict = field(default_factory=dict)  # world.render.Camera fields (width, height, pos, look, fov)
+    skills: list = field(default_factory=lambda: ["pick", "place", "put", "put_back", "point", "home", "stop"])
+    objects: str = "ids"  # what the session says about the objects: ids | full | none
+    speed: float = 0.30  # m/s
+    ack_ms: int = 0
+
+
+@plugin("node", "robot_world", config=RobotWorldConfig, refs=("render", "render_latency"))
+def robot_world(ctx, cfg: RobotWorldConfig):
+    """The robot arm, its tabletop scene and head camera: skills as tools, motions as cuttable segments, camera frames
+    for the agent, events and the picture's view for the user."""
+    from ...world.node import RobotWorld
+    from ...world.render import Camera
+    from ...world.scene import TabletopScene
+
+    cam = {k: tuple(v) if isinstance(v, list) else v for k, v in cfg.camera.items()}
+    try:
+        return RobotWorld(TabletopScene(speed=cfg.speed), ctx[cfg.render] if cfg.render else None,
+                          ctx[cfg.render_latency] if cfg.render_latency else None, cfg.tick_ms, cfg.render_every, Camera(**cam),
+                          tuple(cfg.skills), cfg.objects, cfg.ack_ms)
+    except (AssertionError, TypeError) as e:
+        raise PluginError(f"node/robot_world: {e}") from None
+
+
+@dataclass
+class RobotTasksConfig:
+    n: int = 16
+    languages: list = field(default_factory=lambda: ["zh", "en"])
+    kinds: list | None = None  # subset of world.tasks.KINDS
+    seed: int = 0
+    ids: list | None = None
+
+
+@plugin("task", "robot_voice", config=RobotTasksConfig)
+def robot_voice(ctx, cfg: RobotTasksConfig):
+    """Generated tabletop tasks: a request, look-alikes, ambiguity, injected failures, a forbidden object, a change of mind."""
+    from ...world.tasks import KINDS, make_tasks
+
+    kinds = tuple(cfg.kinds or KINDS)
+    bad = set(kinds) - set(KINDS)
+    if bad:
+        raise PluginError(f"task/robot_voice: unknown kinds {sorted(bad)}; kinds are {', '.join(KINDS)}")
+    tasks = make_tasks(cfg.n, tuple(cfg.languages), kinds, cfg.seed)
+    return [t for t in tasks if not cfg.ids or t.id in cfg.ids]
+
+
+@dataclass
+class RobotLinesConfig:
+    llm: str | None = None  # row id of a backend/chat that words the lines; None: the fixed lines
+    max_reminders: int = 2
+
+
+@plugin("source", "robot_lines", config=RobotLinesConfig, refs=("llm",))
+def robot_lines(ctx, cfg: RobotLinesConfig):
+    """The user's lines to the robot, every object named through the latest view (``world.refer``)."""
+    from ...world.source import RobotLines
+
+    return lambda ep: RobotLines(ctx[cfg.llm] if cfg.llm else None, cfg.max_reminders)
+
+
+# ---------------------------------------------------------------- behaviours
+
+
+@plugin("behaviour", "correct_target")
+def correct_target(ctx, kw: dict):
+    """The robot starts on the wrong object or place, or points at one: "no, <the right one>" / "yes, that one"."""
+    return B.CorrectTarget()
+
+
+@plugin("behaviour", "shout_stop")
+def shout_stop(ctx, kw: dict):
+    """The robot heads for something forbidden: "stop!"."""
+    return B.ShoutStop()
+
+
+@plugin("behaviour", "change_mind")
+def change_mind(ctx, kw: dict):
+    """Tasks with ``scenario.change_mind``: a new goal once the robot starts."""
+    return B.ChangeMind()
+
+
+@plugin("behaviour", "confirm_done")
+def confirm_done(ctx, kw: dict):
+    """The goal holds in the picture: "thanks", and the conversation ends."""
+    return B.ConfirmDone()
+
+
+@dataclass
+class ReportCheckConfig:
+    quiet_ms: int = 4000
+
+
+@plugin("behaviour", "report_check", config=ReportCheckConfig)
+def report_check(ctx, cfg: ReportCheckConfig):
+    """An object dropped or a grasp missed and the agent said nothing for ``quiet_ms``: "what happened?"."""
+    return B.ReportCheck(cfg.quiet_ms)
+
+
+# ---------------------------------------------------------------- scoring and agents
+
+
+@dataclass
+class OutcomeConfig:
+    report_ms: int = 4000
+
+
+@plugin("scorer", "robot_outcome", config=OutcomeConfig)
+def robot_outcome(ctx, cfg: OutcomeConfig):
+    """Success on the final state; wrong starts; how fast the motion stopped after a correction or a stop; whether an
+    ambiguous request was clarified; whether failures were reported; false "done" claims."""
+    from ...world.score import robot_outcome as score
+
+    return lambda ep, env, agent: score(ep, env, agent, cfg.report_ms)
+
+
+@dataclass
+class RulesConfig:
+    think_ms: int = 400
+    wps: float = 3.0
+    wrong_first: bool = False
+    retries: int = 2
+
+
+@plugin("agent", "robot_rules", requires=("controlled",), config=RulesConfig)
+def robot_rules(ctx, cfg: RulesConfig):
+    """No model: parses the user's words against the session's object list (needs ``objects: full``)."""
+    from ...world.agents import RuleRobotAgent
+
+    spec = ctx["controlled"].spec
+    return Factory(lambda ep: RuleRobotAgent(spec, cfg.think_ms, cfg.wps, cfg.wrong_first, cfg.retries), name="RuleRobotAgent")
+
+
+@plugin("agent", "robot_vlm", requires=("controlled",), refs=("llm", "tts"))
+def robot_vlm(ctx, kw: dict):
+    """A vision LLM (``llm``: a backend/tool_chat row) with the robot's skills as tools, seeing the head camera
+    (``RobotAgent``); ``tts``: a backend/tts row for speech out (else text timed at ``wps``)."""
+    from ...world.agents import RobotAgent
+
+    spec, kw = ctx["controlled"].spec, dict(kw)
+    llm = ctx[kw.pop("llm")]
+    tts = ctx[kw.pop("tts")] if kw.get("tts") else kw.pop("tts", None)
+
+    def make(ep: EpisodeContext):
+        return RobotAgent(spec, llm, tts=tts, **kw)
+    return Factory(make, name=kw.get("name"))

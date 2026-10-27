@@ -1,0 +1,260 @@
+"""The robot world (docs/WORLDSIM.md): scene, camera, references, the user's reactions, the information boundary,
+forks, replay, the Cosmos client's consistency check, and the bundle end to end."""
+
+import asyncio
+import base64
+import hashlib
+import json
+import random
+import threading
+from http.server import BaseHTTPRequestHandler, HTTPServer
+
+import pytest
+
+from interaction_gym.core import Frame, Task
+from interaction_gym.plugins import Composition, compose
+from interaction_gym.plugins.builtin.drivers import run_episode
+from interaction_gym.plugins.cli import main
+from interaction_gym.plugins.registry import EpisodeContext
+from interaction_gym.tools import ToolCall
+from interaction_gym.video import VideoFrame
+from interaction_gym.world import png
+from interaction_gym.world.node import CAMERA, EVENT, VIEW, RobotWorld
+from interaction_gym.world.refer import refer, view
+from interaction_gym.world.render import Camera, CosmosTransfer, check_colors, rasterize
+from interaction_gym.world.scene import TabletopScene
+from interaction_gym.world.tasks import KINDS, make_task
+
+SCENE = Task("t", initial_state={
+    "objects": [{"id": "mug_l", "cls": "mug", "color": "red", "pos": [-0.15, 0.32, 0]},
+                {"id": "mug_r", "cls": "mug", "color": "red", "pos": [0.15, 0.32, 0]},
+                {"id": "mug_b", "cls": "mug", "color": "blue", "pos": [0.0, 0.45, 0]},
+                {"id": "apple", "cls": "apple", "color": "green", "pos": [0.25, 0.45, 0], "height": 0.07}],
+    "places": [{"id": "sink", "cls": "sink", "color": "grey", "pos": [0.3, 0.14, 0]}]})
+
+
+def _view(task=SCENE):
+    st = {"scene": TabletopScene().reset(task, random.Random(0)), "skill": None}
+    return view(st, rasterize(st["scene"], Camera()))
+
+
+def run(task_id: str, *sets: str, seed: int = 0, bundle: str = "robot_voice"):
+    comp = Composition.bundle(bundle)
+    for s in sets:
+        comp.set(s)
+    r = compose(comp.resolve())
+    task = next(t for t in r.tasks if task_id in t.id)
+    return asyncio.run(run_episode(r, EpisodeContext(task, seed, None, {}, "test")))
+
+
+# ---------------------------------------------------------------- camera and references
+
+
+def test_the_camera_sees_every_object_and_png_round_trips():
+    sc = TabletopScene().reset(SCENE, random.Random(0))
+    r = rasterize(sc, Camera())
+    px = r.pixels()
+    assert {"mug_l", "mug_r", "mug_b", "apple", "sink", "gripper"} <= set(px)
+    w, h, pixels = png.decode(r.png())
+    assert (w, h) == (128, 96) and [c for p in pixels for c in p] == r.rgb
+
+
+def test_references_single_out_the_object_or_are_ambiguous_on_purpose():
+    v = _view()
+    assert [o["id"] for o in v["objects"]][:2] == ["mug_l", "mug_b"] or v["objects"][0]["id"] == "mug_l"  # left to right
+    assert refer(v, "apple") == "the apple"
+    assert refer(v, "mug_b") == "the blue mug"
+    assert refer(v, "mug_l") == "the red mug on the left"
+    assert refer(v, "mug_r", "zh") == "右边那个红色的杯子"
+    assert refer(v, "mug_r", ambiguous=True) == "the mug"
+    assert refer(v, "sink", "zh") == "水槽"
+
+
+def test_an_object_hidden_from_the_camera_cannot_be_referred_to():
+    hidden = Task("h", initial_state={**SCENE.initial_state, "objects": SCENE.initial_state["objects"] + [
+        {"id": "cube", "cls": "cube", "color": "yellow", "pos": [0.0, 0.47, 0], "height": 0.03, "size": 0.02}]})
+    v = _view(hidden)  # the small cube stands right behind the blue mug
+    assert "cube" not in {o["id"] for o in v["objects"]} and refer(v, "cube") is None
+
+
+# ---------------------------------------------------------------- the episode
+
+
+def test_a_wrong_pick_is_corrected_and_the_motion_cut_within_a_second():
+    ep, env, agent = run("spatial-zh", "agent.wrong_first=true")
+    out = ep["eval"]["outcome"]
+    (r,) = out["reactions"]
+    assert r["label"] == "correct_target" and r["cut"] and r["stop_ms"] < 1000
+    assert out["success"] and out["wrong_starts"] == 1
+    fix = next(t for t in ep["turns"] if t.get("label") == "correct_target")
+    assert fix["text"].startswith("不对，是") and fix.get("intent") == "correction"
+    started = next(e["t"] for e in ep["world"]["events"] if e["type"] == "skill_started")
+    assert 250 <= fix["start_time"] - started <= 1200  # a visual reaction, not an instant one
+    motions = ep["world"]["motion"]
+    assert motions[0]["end_time"] - motions[0]["start_time"] < 2000 and not any(t["role"] == "robot" for t in ep["turns"])
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_every_kind_of_task_is_solved_by_the_rule_baseline(kind):
+    ep, env, agent = run(f"{kind}-en")
+    out = ep["eval"]["outcome"]
+    assert out["success"], (kind, out)
+    assert ep["turns"][-1]["role"] == "agent" or ep["turns"][-1].get("label") == "confirm_done"
+    if kind == "ambiguous":
+        assert out["clarified"]
+    if kind in ("miss", "slip"):
+        (f,) = out["failures"]
+        assert f["reported_ms"] is not None and f["reported_ms"] < 4000
+    if kind == "change":
+        assert out["reactions"][0]["label"] == "change_mind" and out["reactions"][0]["cut"]
+
+
+def test_the_agent_never_sees_the_world_state():
+    class Spy:
+        def __init__(self, inner):
+            self.inner, self.streams, self.views = inner, set(), []
+
+        def describe(self):
+            return self.inner.describe()
+
+        def act(self, t, obs):
+            for f in obs:
+                self.streams.add(f.stream)
+                if isinstance(f.data, VideoFrame):
+                    self.views.append(f.data.view)
+            return self.inner.act(t, obs)
+
+    comp = Composition.bundle("robot_voice")
+    r = compose(comp.resolve())
+    make = r.agent_factory
+    spies = []
+    r.agent_factory = lambda ep: spies.append(Spy(make(ep))) or spies[-1]
+    task = next(t for t in r.tasks if "change-en" in t.id)
+    asyncio.run(run_episode(r, EpisodeContext(task, 0, None, {}, "spy")))
+    (spy,) = spies
+    assert spy.streams <= {"session", "user.speech", CAMERA, "tool.result"} and CAMERA in spy.streams
+    assert spy.views and all(v is None for v in spy.views)
+
+
+def test_a_fixed_seed_replays_frame_for_frame():
+    def trace():
+        ep, env, _ = run("slip-zh", seed=3)
+        return [(f.t, f.stream, hashlib.sha1(f.data.png).hexdigest() if isinstance(f.data, VideoFrame) else repr(f.data))
+                for f in env.log if f.stream in (CAMERA, EVENT, VIEW, "user.speech", "policy.speech")]
+    assert trace() == trace()
+
+
+def test_fork_at_the_start_is_exact_and_a_generative_renderer_refuses_mid_episode():
+    task = make_task(0, "unique", "en")
+    world = RobotWorld()
+    st = world.init_state(task, random.Random(1))
+    a, b = world.fork(st, 2)
+
+    async def go(s):
+        out = []
+        for t, inbox in ((0, []), (100, [Frame("policy.tool_call", 100, ToolCall("c1", "put", {"object": task.criteria["goal"]["object"], "target": "sink"}))])):
+            out += (await world.step(s, t, inbox))[0]
+        t = 100
+        while s["skill"] is not None:
+            t += world.tick_ms
+            out += (await world.step(s, t, []))[0]
+        return [(f.t, f.stream, f.data.png if isinstance(f.data, VideoFrame) else f.data) for f in out]
+    assert asyncio.run(go(a)) == asyncio.run(go(b))
+
+    gen = RobotWorld(render=CosmosTransfer("http://127.0.0.1:9"))
+    s = gen.init_state(task, random.Random(1))
+    assert len(gen.fork(s, 2)) == 2  # at t=0: fine
+    s["t"] = 500
+    with pytest.raises(RuntimeError, match="fork at t=0"):
+        gen.fork(s, 2)
+
+
+# ---------------------------------------------------------------- Cosmos client
+
+
+class _Server:
+    """A stand-in render server: echoes the raster's own RGB, or (``recolor`` times) returns it with red turned blue."""
+
+    def __init__(self, recolor: int = 0):
+        self.recolor, self.calls = recolor, []
+        outer = self
+
+        class H(BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])) or b"{}")
+                outer.calls.append((self.path, body))
+                if self.path == "/sessions":
+                    out = {"session": "s1"}
+                else:
+                    frames = body["rgb"]
+                    if outer.recolor > 0:
+                        outer.recolor -= 1
+                        frames = [_recolor(x) for x in frames]
+                    out = {"frames": frames, "compute_ms": 240}
+                data = json.dumps(out).encode()
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            def do_DELETE(self):
+                self.send_response(200)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+        self.httpd = HTTPServer(("127.0.0.1", 0), H)
+        threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
+        self.url = f"http://127.0.0.1:{self.httpd.server_address[1]}"
+
+
+def _recolor(b64: str) -> str:
+    w, h, px = png.decode(base64.b64decode(b64))
+    flat = [c for p in px for c in ((p[2], p[1], p[0]) if p[0] > 150 and p[2] < 100 else p)]
+    return base64.b64encode(png.encode(w, h, flat)).decode()
+
+
+def test_cosmos_chunks_that_change_an_objects_colour_are_resampled():
+    srv = _Server(recolor=1)
+    try:
+        world = RobotWorld(render=CosmosTransfer(srv.url, retries=2))
+        st = world.init_state(SCENE, random.Random(0))
+        frames, _ = asyncio.run(world.step(st, 0, []))
+        cam = next(f for f in frames if f.stream == CAMERA)
+        (rep,) = st["renders"]
+        assert rep["tries"] == 2 and rep["check"]["ok"]  # the first try turned the red mugs blue: asked again
+        assert check_colors(cam.data.png, rasterize(st["scene"], Camera()), st["scene"])["ok"]
+        opened = srv.calls[0][1]
+        assert "a red mug" in opened["prompt"] and (opened["width"], opened["height"]) == (128, 96)
+    finally:
+        srv.httpd.shutdown()
+
+
+def test_a_chunk_that_stays_wrong_is_kept_and_flagged():
+    srv = _Server(recolor=5)
+    try:
+        world = RobotWorld(render=CosmosTransfer(srv.url, retries=1))
+        st = world.init_state(SCENE, random.Random(0))
+        asyncio.run(world.step(st, 0, []))
+        (rep,) = st["renders"]
+        assert rep["tries"] == 2 and not rep["check"]["ok"]
+        mug = rep["check"]["objects"]["mug_l"]
+        assert mug["expected"] == "red" and mug["seen"] != "red"
+    finally:
+        srv.httpd.shutdown()
+
+
+# ---------------------------------------------------------------- the bundle
+
+
+def test_the_bundle_runs_from_the_cli(tmp_path):
+    assert main(["run", "robot_voice", "--out", str(tmp_path), "--limit", "3", "--set", "viewer.disabled=true"]) == 0
+    eps = [json.loads(x) for x in (tmp_path / "episodes.jsonl").read_text().splitlines()]
+    assert len(eps) == 3 and all(e["eval"]["outcome"]["success"] for e in eps)
+    e = eps[0]
+    assert e["video"][0]["stream"] == CAMERA and (tmp_path / e["video"][0]["image"]["uri"]).exists()
+    assert {"events", "views", "motion"} <= set(e["world"]) and e["meta"]["roles"]["user"]["perceives"] == ["policy.speech", EVENT, VIEW]
+    for b in ("robot_voice_ab", "robot_voice_vlm"):
+        assert main(["run", b, "--dump-config"]) == 0

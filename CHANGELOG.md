@@ -3,6 +3,23 @@
 ## [Unreleased]
 
 ### Added
+- **Robot world, setting A of [docs/WORLDSIM.md](docs/WORLDSIM.md)** (`interaction_gym.world`, bundles `robot_voice`,
+  `robot_voice_vlm`, `robot_voice_ab`): an off-camera user voice-commands a robot arm at a table. `node/robot_world`
+  runs a kinematic tabletop scene (pure Python, forkable), offers the skills as tools (`pick`, `place`, `put`,
+  `put_back`, `point`, `home`, `stop`), plays each skill as a cuttable motion `Segment`, and publishes the head
+  camera (`robot.camera`, pixels only), `world.event` and `user.view` (what the picture shows, as data: never the
+  agent's). The camera is ray-cast to RGB + depth + segmentation; `backend/native_render` sends the RGB,
+  `backend/cosmos_transfer` sends depth + segmentation + a per-episode prompt to a Cosmos-Transfer render server and
+  re-samples chunks whose objects change colour; `latency/constant` / `lognormal` place a chunk in simulated time.
+  The user (`role/user` `perceives: [world.event, user.view]`) names objects only through the view (`world.refer`:
+  category, then colour, then left / right), reacts after a visual delay (`behaviour/correct_target`, `shout_stop`,
+  `change_mind`, `report_check`, `confirm_done`), and speaks its lines from `source/robot_lines`. `task/robot_voice`
+  generates eight kinds of task (unique, colour, spatial, ambiguous, missed grasp, slip, fragile, change of mind) in
+  zh and en; `scorer/robot_outcome` scores the final state, wrong starts, stop latency after a correction,
+  clarification, failure reports and false "done" claims. Agents: `agent/robot_vlm` (the screen tool agent on the
+  camera) and `agent/robot_rules` (no model; the baseline the tests run). Kernel-side changes: `UserSim(perceives=)`
+  and `Behaviour.perceive`; a source taking `perceived` gets what the user watches; the trajectory records
+  `world.{motion, events, views}` and leaves motions out of `turns`.
 - **Recorded turns with real pauses** (`scenario["first_turn"] = {"pieces": [{"audio", "text", "gap_ms"}, ...]}`,
   `UserTurn.then`): a recording split at its real mid-thought pauses is said piece by piece with the recorded gaps,
   each piece but the last expecting the agent to wait, like an LLM-placed pause. For training on real speech pauses

@@ -50,7 +50,7 @@ def _turns(log: list[Frame], media: MediaStore | None, duration: int) -> list[di
     first: dict[tuple, Segment] = {}
     last: dict[tuple, Segment] = {}
     for f in log:
-        if isinstance(f.data, Segment):
+        if isinstance(f.data, Segment) and f.data.kind != "motion":  # a robot's motions are not turns (``world``)
             key = (f.stream, f.data.id)
             first.setdefault(key, f.data)
             last[key] = f.data
@@ -281,6 +281,9 @@ def episode(
         ep["video"] = [{"stream": f.stream, "t": f.t, **({"image": media.image_ref(f.data.png)} if media is not None else {}),
                         **({"note": f.data.note} if f.data.note else {}), **({"view": f.data.view} if f.data.view is not None else {})}
                        for f in video]
+    world = _world(log, env.t)
+    if world:
+        ep["world"] = world
     if reward is None:  # from the episode's reward stream; null when nothing defines a reward
         rewarded = any(f.stream == REWARD for f in log)
         reward = {"total": env.sim.reward if rewarded else None, "parts": {}}
@@ -290,6 +293,24 @@ def episode(
     if verifier:
         ep["eval"]["verifier"] = verifier
     return ep
+
+
+def _world(log: list[Frame], duration: int) -> dict:
+    """A simulated world's record (docs/WORLDSIM.md): motions (``Segment``s of kind ``motion``, as finally played),
+    events (dicts on ``*.event`` streams) and what a picture showed as data (dicts on ``*.view`` streams, when changed)."""
+    motions: dict[tuple, Segment] = {}
+    out: dict = {}
+    for f in log:
+        if isinstance(f.data, Segment) and f.data.kind == "motion":
+            motions[(f.stream, f.data.id)] = f.data
+        elif isinstance(f.data, dict) and f.stream.endswith(".event"):
+            out.setdefault("events", []).append({"stream": f.stream, "t": f.t, **f.data})
+        elif isinstance(f.data, dict) and f.stream.endswith(".view"):
+            out.setdefault("views", []).append({"stream": f.stream, "t": f.t, "view": f.data})
+    if motions:
+        out["motion"] = [{"stream": k[0], "id": m.id, "start_time": m.t0, "end_time": min(m.end, duration), "what": m.transcript,
+                          **({"label": m.label} if m.label else {})} for k, m in motions.items()]
+    return out
 
 
 CATEGORIES = ("chitchat", "sop", "tool_call")

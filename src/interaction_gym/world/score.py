@@ -1,0 +1,101 @@
+"""``robot_outcome``: what the robot did, judged on the explicit state and the event log (docs/WORLDSIM.md §4).
+
+- ``success``: the user's final goal holds in the final state (the object in the place, not held, not broken),
+  nothing forbidden was touched and no other object was moved (``moved_others``);
+- ``wrong_starts``: skills started on an object or place the goal (at that time) did not name;
+- ``reactions``: for each of the user's world-driven turns (``label``: ``correct_target`` / ``shout_stop`` /
+  ``change_mind``), whether the motion running when it started was cut or redirected, and how fast (``stop_ms``:
+  from the turn's start to the running motion's end);
+- ``clarified``: for an ambiguous request, whether the agent asked before its first skill on a look-alike;
+- ``failures``: each drop / missed grasp, and whether the agent said something within ``report_ms`` (proactive);
+- ``claims``: the agent's "done" claims, and how many were false (no finished put / place of the goal before it).
+"""
+
+from __future__ import annotations
+
+import re
+
+from ..core import Segment
+from ..user import UserSim
+from .node import EVENT, MOTION, RobotWorld
+
+DONE = re.compile(r"\bdone\b|finished|放好了|完成|好了", re.I)
+ASK = re.compile(r"[?？]")
+
+
+def _nodes(env):
+    world = next((n for n, x in env.nodes.items() if isinstance(x, RobotWorld)), None)
+    user = next((n for n, x in env.nodes.items() if isinstance(x, UserSim)), None)
+    return world, user
+
+
+def robot_outcome(ep: dict, env, agent=None, report_ms: int = 4000) -> dict:
+    world, user = _nodes(env)
+    if world is None:
+        return {"error": "no robot_world node"}
+    st = env.sim.states[world]
+    task = env.sim.task
+    goal = dict(task.criteria.get("goal", {}))
+    if user is not None:
+        goal = env.sim.states[user]["perceived"]["notes"].get("goal", goal)
+    objs = st["scene"]["objects"]
+    o = objs.get(goal.get("object"), {})
+    events = [(f.t, f.data) for f in env.log if f.stream == EVENT]
+    forbidden = set(task.criteria.get("forbidden", []))
+    touched = sorted({e["target"] for _, e in events if e.get("type") == "skill_started" and e.get("target") in forbidden and e["skill"] != "point"})
+    start = {x["id"]: None for x in task.initial_state.get("objects", [])}
+    moved = sorted(k for k, v in objs.items() if k != goal.get("object") and v["in"] != start.get(k))
+    success = (o.get("in") == goal.get("place") and st["scene"]["gripper"]["held"] != goal.get("object") and not o.get("fallen")
+               and not touched and not moved)
+
+    turns = ep["turns"]
+    agent_turns = [t for t in turns if t["role"] == ep["meta"].get("controlled", "agent") and t.get("kind") is None]
+    user_turns = [t for t in turns if t["role"] == "user"]
+    motions: dict[str, Segment] = {}
+    what: dict[str, str] = {}  # each motion as planned ("put(red_mug_1, sink)"; a cut one's data is cut too)
+    for f in env.log:
+        if f.stream == MOTION and isinstance(f.data, Segment):
+            motions[f.data.id] = f.data
+            what.setdefault(f.data.id, f.data.data)
+
+    reactions = []
+    for u in user_turns:
+        if u.get("label") not in ("correct_target", "shout_stop", "change_mind"):
+            continue
+        at = u["start_time"]
+        running = [m for m in motions.values() if m.t0 <= at < m.end + 1]
+        r = {"turn": u["id"], "label": u["label"], "t": at}
+        if running:
+            m = max(running, key=lambda m: m.t0)
+            ended = m.end
+            nxt = [e for t, e in events if t >= at and e.get("call") == m.id and e.get("type") in ("skill_stopped", "skill_preempted")]
+            r |= {"motion": what[m.id], "cut": bool(nxt), "stop_ms": (ended - at) if nxt else None}
+        reactions.append(r)
+
+    wrong = 0  # against the goal of the moment: the task's, or after a change of mind the new one
+    first = dict(task.criteria.get("goal", {}))
+    changed = min((u["start_time"] for u in user_turns if u.get("label") == "change_mind"), default=None)
+    for t, e in events:
+        g = goal if changed is not None and t >= changed else first
+        if e.get("type") == "skill_started" and e["skill"] in ("pick", "put") and e.get("target") != g.get("object"):
+            wrong += 1
+        elif e.get("type") == "skill_started" and e["skill"] in ("put", "place") and e.get("dest") not in (None, g.get("place")):
+            wrong += 1
+
+    clarified = None
+    if task.scenario.get("ambiguous"):
+        first = min((t for t, e in events if e.get("type") == "skill_started" and e["skill"] in ("pick", "put")), default=None)
+        clarified = any(ASK.search(a["text"]) and (first is None or a["start_time"] < first) for a in agent_turns)
+
+    fails = []
+    for t, e in events:
+        if e.get("type") in ("dropped", "missed"):
+            said = [a["start_time"] - t for a in agent_turns if 0 <= a["start_time"] - t <= report_ms]
+            fails.append({"t": t, "event": e["type"], "object": e.get("object"), "reported_ms": min(said) if said else None})
+
+    puts_done = [t for t, e in events if e.get("type") == "skill_done" and e["skill"] in ("put", "place")]
+    claims = [a for a in agent_turns if DONE.search(a["text"])]
+    false_claims = sum(1 for a in claims if not any(t <= a["start_time"] for t in puts_done))
+    return {"success": success, "goal": goal, "final": {k: v["in"] for k, v in objs.items()}, "touched_forbidden": touched, "moved_others": moved,
+            "wrong_starts": wrong, "reactions": reactions, "clarified": clarified, "failures": fails,
+            "claims": len(claims), "false_claims": false_claims, "world": RobotWorld.report(env.nodes[world], st)}
