@@ -4,7 +4,7 @@ episode, fed the robot camera's control frames chunk by chunk, returning generat
 Protocol (JSON over HTTP; images are base64 PNG):
 
     POST   /sessions            {prompt, seed, width, height}                 -> {session}
-    POST   /sessions/{id}/chunk {depth: [png16], seg: [png8], rgb: [png], seed, retry} -> {frames: [png], compute_ms}
+    POST   /sessions/{id}/chunk {depth: [png16], seg: [png8], rgb: [png], t_ms?, seed, retry} -> {frames: [png], compute_ms}
     DELETE /sessions/{id}
 
 Frames come back at the requested ``width`` x ``height`` (the client checks them against its segmentation map).
@@ -161,8 +161,8 @@ class CosmosSession:
             import pathlib
 
             self.dir = pathlib.Path(server.save_dir) / f"{time.strftime('%H%M%S')}_{uuid.uuid4().hex[:6]}"
-            (self.dir / "gen").mkdir(parents=True)
-            (self.dir / "ctl").mkdir()
+            for sub in ("gen", "ctl", "rgb"):
+                (self.dir / sub).mkdir(parents=True)
             (self.dir / "prompt.json").write_text(json.dumps({"prompt": req["prompt"], "seed": req["seed"]}))
         sample = server.sample.model_copy(update={"prompt": req["prompt"], "seed": int(req["seed"])})
         media = ts._StreamingTransferMedia(hint_key=TransferHintKey(server.hint), control_frames=self.control, input_frames=None,
@@ -249,11 +249,12 @@ class CosmosSession:
         if self.error is not None:
             raise RuntimeError(f"Cosmos rollout failed: {self.error!r}")
         got = self.out[have:want]
-        if self.dir is not None:
-            for k, f in enumerate(self.out[have : have + n + pad]):
-                self._save(f, self.dir / "gen" / f"{have + k:05d}.png")
-            for k, f in enumerate(frames):
-                self._save_u8(f, self.dir / "ctl" / f"{have + k:05d}.png")
+        if self.dir is not None:  # named by the frame's simulated time when the client sends it, else by index
+            names = [f"t{t:08d}" for t in req["t_ms"]] if req.get("t_ms") else [f"i{have + k:05d}" for k in range(n)]
+            for k, name in enumerate(names):
+                self._save(got[k], self.dir / "gen" / f"{name}.png")
+                self._save_u8(frames[k], self.dir / "ctl" / f"{name}.png")
+                (self.dir / "rgb" / f"{name}.png").write_bytes(base64.b64decode(req["rgb"][k]))
         self.last = [self._png(f) for f in got]
         return self.last
 

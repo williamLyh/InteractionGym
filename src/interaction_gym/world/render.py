@@ -370,6 +370,8 @@ class CosmosTransfer(RenderBackend):
         info = {"tries": 0, "compute_ms": 0}
         body = {"depth": [_b64(r.depth_png()) for r in rasters], "seg": [_b64(r.seg_png()) for r in rasters],
                 "rgb": [_b64(r.png()) for r in rasters]}
+        if "t" in state:  # each frame's simulated time (the last one is the chunk's), for the server's saved frames
+            body["t_ms"] = [state["t"] - (len(rasters) - 1 - k) * state.get("tick_ms", 0) for k in range(len(rasters))]
         frames, check = [], None
         for k in range(self.retries + 1):
             out = await asyncio.to_thread(self._post, f"/sessions/{session['id']}/chunk",

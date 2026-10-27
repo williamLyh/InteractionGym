@@ -286,7 +286,7 @@ class RobotWorld(Node):
     async def _publish(self, st, t, rasters) -> list[Frame]:
         if not rasters:
             return []
-        frames, info = await self.render.render(st["render"], rasters, {**st["scene"], "camera": st["camera"]})
+        frames, info = await self.render.render(st["render"], rasters, {**st["scene"], "camera": st["camera"], "t": t, "tick_ms": self.tick_ms})
         at = t + max(0, int(self.render_latency.sample(st["rng"])))
         v = R.view(st, rasters[-1], self.min_px)
         if info:
