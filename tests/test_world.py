@@ -213,7 +213,7 @@ class _Server:
 
 def _recolor(b64: str) -> str:
     w, h, px = png.decode(base64.b64decode(b64))
-    flat = [c for p in px for c in ((p[2], p[1], p[0]) if p[0] > 150 and p[2] < 100 else p)]
+    flat = [c for p in px for c in ((p[2], p[1], p[0]) if p[0] > p[1] + 40 and p[0] > p[2] + 40 else p)]
     return base64.b64encode(png.encode(w, h, flat)).decode()
 
 

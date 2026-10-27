@@ -218,12 +218,16 @@ def color_name(rgb) -> str:
     return min(named, key=lambda k: min(abs(h - named[k]), 1 - abs(h - named[k])))
 
 
-def same_color(expected: str, rgb, tol_deg: float = 15.0) -> bool:
+def same_color(expected: str, rgb) -> bool:
+    """Would a person call ``rgb`` by the ``expected`` name: the nearest hue (``color_name``, within 30 degrees of
+    it), with brown taken as a dark orange; white / grey / black by saturation and brightness."""
     h, s, v = _hsv(rgb)
     eh, es, ev = _hsv(COLORS[expected])
     if es < 0.25:  # white / grey / black: white in shade is grey, so only black is told apart (by brightness)
         return s < 0.3 and (expected == "black") == (v < 0.3)
-    return s >= 0.2 and min(abs(h - eh), 1 - abs(h - eh)) * 360 <= tol_deg
+    if s < 0.2 or min(abs(h - eh), 1 - abs(h - eh)) * 360 > 30:
+        return False
+    return color_name(rgb) == ("orange" if expected == "brown" else expected)
 
 
 def check_colors(frame_png: bytes, raster: Raster, state, min_px: int = 8) -> dict:
