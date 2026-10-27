@@ -48,11 +48,13 @@ class CascadedRobotAgent(CascadedAgent):
     """``CascadedAgent`` on the robot: ``screen`` (the head camera) is seen with every LLM call — the newest frame,
     attached to the last user message (earlier pictures are not kept) — and a ``<call id>:done`` result reaches the
     model as a ``[robot]`` note. The note waits while tool acknowledgements are outstanding (it may not split a call
-    from its result) and starts a round when the agent is neither listening to a user turn nor in a reply."""
+    from its result) and starts a round when the agent is neither listening to a user turn nor in a reply — at most
+    ``max_auto`` such rounds per user turn (a model that answers each report with another skill would loop)."""
 
-    def __init__(self, spec: AgentSpec, asr, llm, tts, *, screen: str = CAMERA, **kw):
+    def __init__(self, spec: AgentSpec, asr, llm, tts, *, screen: str = CAMERA, max_auto: int = 2, **kw):
         super().__init__(spec, asr, llm, tts, **kw)
-        self.screen = screen
+        self.screen, self.max_auto = screen, max_auto
+        self.auto = 0  # rounds the robot's reports started since the user last spoke
         self.frame: VideoFrame | None = None
         self.notes: list[tuple[int, str]] = []
         self.suffix = ""  # appended to the session's instructions (how to speak, in which language)
@@ -78,11 +80,16 @@ class CascadedRobotAgent(CascadedAgent):
             self.history += [{"role": "user", "content": text} for _, text in self.notes]
             self._event(at, "robot", notes=[text for _, text in self.notes])
             self.notes = []
-            if self.chain is None and self._turn_start is None:
+            if self.chain is None and self._turn_start is None and self.auto < self.max_auto:
+                self.auto += 1
                 self.chain = {"round": 0, "cancelled": False}
                 await self._round(max(at, t))
                 out += self._release(t)
         return out
+
+    async def _on_endpoint(self, t_end: int, start: int, last_voiced: int) -> None:
+        self.auto = 0
+        await super()._on_endpoint(t_end, start, last_voiced)
 
     async def _complete(self, messages: list[dict]) -> dict:
         if self.frame is not None:

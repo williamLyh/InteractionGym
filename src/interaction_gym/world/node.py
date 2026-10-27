@@ -48,7 +48,8 @@ SKILLS = {
 INSTRUCTIONS = ("You control a robot arm at a table and talk with a person who is in the room but not in the picture. "
                 "You see the robot's head camera. Skills are tools: a skill call returns at once when the motion starts; "
                 "you are told when it finishes or fails (a result with id '<call id>:done'). One skill runs at a time: a new skill "
-                "call replaces the running one, and stop() halts the arm. If a request could mean several objects, ask "
+                "call replaces the running one, and stop() halts the arm. So after a skill starts, wait for its outcome: call "
+                "another skill only when the person asks for something else or tells you to stop, or after a failure. If a request could mean several objects, ask "
                 "(you may point() at one) before acting.")
 
 
@@ -169,7 +170,8 @@ class RobotWorld(Node):
         st.pop("next_tick", None)
         st["next_tick"] = t + self.tick_ms
         desc = ", ".join(f"{k}={v}" for k, v in args.items())
-        out.append(Frame(RESULT["agent"], t + self.ack_ms, ToolResult(call.id, name, f"started {name}({desc})")))
+        out.append(Frame(RESULT["agent"], t + self.ack_ms, ToolResult(call.id, name, f"started {name}({desc}); the arm is moving now. You will be told when it finishes or fails "
+                                                                           f"(a result '{call.id}:done'); calling another skill before that cuts this one")))
         out.append(Frame(MOTION, t, sk["seg"]))
         out.append(Frame(EVENT, t, {"type": "skill_started", "skill": name, "target": target, **({"dest": sk["dest"]} if sk["dest"] else {}),
                                     "call": call.id}))

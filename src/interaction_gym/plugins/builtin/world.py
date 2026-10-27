@@ -250,7 +250,8 @@ def robot_vlm(ctx, kw: dict):
 
 LANG = {"zh": ("Chinese", "zh", "serena", "Always speak Chinese (Mandarin)."), "en": ("English", "en", "aiden", "Always speak English.")}
 SPOKEN = (" Your words are spoken aloud: one or two short sentences, no lists or markdown. Say briefly what you are about "
-          "to do, then call the skill; when a skill finishes or fails, tell the person in a few words.")
+          "to do, then call the skill; when a skill finishes or fails, tell the person in a few words. Do not call home() or "
+          "another skill after a task is done unless the person asks.")
 
 
 @plugin("agent", "robot_cascaded", requires=("controlled",), refs=("asr", "llm", "tts"))
