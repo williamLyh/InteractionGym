@@ -252,14 +252,50 @@ def check_colors(frame_png: bytes, raster: Raster, state, min_px: int = 8) -> di
     return {"ok": all(v["ok"] for v in out.values()), "objects": out}
 
 
+LOOK = {  # how each category looks (the colour comes from the task)
+    "mug": "ceramic coffee mug with a handle", "apple": "apple", "bowl": "ceramic bowl", "bottle": "plastic bottle with a cap",
+    "cube": "wooden toy block", "can": "aluminium drink can", "sink": "square metal sink basin set into the table",
+    "tray": "flat plastic tray"}
+
+
+def _a(word: str) -> str:
+    return ("An " if word[0] in "aeiou" else "A ") + word
+
+
+def _where(pos) -> str:
+    x, y = pos[0], pos[1]
+    side = "left" if x < -0.08 else "right" if x > 0.08 else "centre"
+    depth = "far" if y > 0.38 else "near" if y < 0.22 else "middle"
+    return f"{depth} {side} of the table"
+
+
 def scene_prompt(state, setting: str = "a kitchen") -> str:
-    """The episode's fixed text prompt for a generative renderer: the objects' categories and colours, so that what
-    the user may say ("the red mug") is what the frames must show."""
+    """The episode's fixed text prompt for a generative renderer: a structured caption (the schema of Cosmos
+    Sim-Transfer's example prompts) naming every object's category, colour and place on the table, so that what the
+    user may say ("the red mug on the left") is what the frames must show."""
     spec = state["spec"]
-    things = [f"a {o.color} {o.cls}" for o in spec["objects"].values()]
-    places = [f"a {p.color} {p.cls}" for p in spec["places"].values()]
-    return (f"The head camera of a robot arm looking down at a wooden table in {setting}. On the table: "
-            f"{', '.join(things)}; also {', '.join(places)}. A grey two-finger gripper. Realistic lighting, static camera.")
+    subjects = [{"description": "A robot arm seen from its own head camera: a slim light grey metal wrist coming down from the top "
+                 "of the frame, ending in a grey two-finger parallel gripper.", "location": "Top centre, reaching down toward the table",
+                 "relative_size": "Medium within frame", "number_of_subjects": 1}]
+    for o in spec["objects"].values():
+        subjects.append({"description": _a(f"{o.color} {LOOK.get(o.cls, o.cls)}."), "location": _where(o.pos),
+                         "relative_size": "Small within frame", "number_of_subjects": 1})
+    for p in spec["places"].values():
+        subjects.append({"description": _a(f"{p.color} {LOOK.get(p.cls, p.cls)}."), "location": _where(p.pos),
+                         "relative_size": "Medium within frame", "number_of_subjects": 1})
+    caption = {
+        "subjects": subjects,
+        "background_setting": f"A light wooden table in {setting}; plain grey walls behind it, out of focus.",
+        "lighting": {"conditions": "Soft, even indoor daylight", "direction": "From above and slightly in front",
+                     "shadows": "Soft short shadows beneath the objects"},
+        "aesthetics": {"composition": "Static high-angle view over the table top, objects spread across it",
+                       "color_scheme": ", ".join(sorted({o.color for o in spec["objects"].values()} | {"light wood"}))},
+        "cinematography": {"framing": "Wide shot of the table top", "camera_angle": "High angle looking down at the table",
+                           "depth_of_field": "Deep", "focus": "Sharp focus on the whole table", "lens_focal_length": "Wide 24mm equivalent"},
+        "style_medium": "Live-action video",
+        "artistic_style": "Realistic",
+    }
+    return json.dumps(caption)
 
 
 # ---------------------------------------------------------------- backends

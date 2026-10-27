@@ -6,7 +6,8 @@
 - ``source/robot_lines``: the user's lines, naming objects through the view it perceives;
 - ``behaviour/correct_target`` / ``shout_stop`` / ``change_mind`` / ``report_check``: the user's reactions to what the
   robot does (the ``role/user`` row must perceive ``world.event`` and ``user.view``);
-- ``scorer/robot_outcome``; ``agent/robot_vlm`` (a vision LLM with the skills) and ``agent/robot_rules`` (no model).
+- ``scorer/robot_outcome``; ``agent/robot_vlm`` (a vision LLM with the skills, hearing the transcript),
+  ``agent/robot_cascaded`` (VAD + ASR + that LLM + TTS) and ``agent/robot_rules`` (no model).
 """
 
 from __future__ import annotations
@@ -245,3 +246,35 @@ def robot_vlm(ctx, kw: dict):
     def make(ep: EpisodeContext):
         return RobotAgent(spec, llm, tts=tts, **kw)
     return Factory(make, name=kw.get("name"))
+
+
+LANG = {"zh": ("Chinese", "zh", "serena", "Always speak Chinese (Mandarin)."), "en": ("English", "en", "aiden", "Always speak English.")}
+SPOKEN = (" Your words are spoken aloud: one or two short sentences, no lists or markdown. Say briefly what you are about "
+          "to do, then call the skill; when a skill finishes or fails, tell the person in a few words.")
+
+
+@plugin("agent", "robot_cascaded", requires=("controlled",), refs=("asr", "llm", "tts"))
+def robot_cascaded(ctx, kw: dict):
+    """The cascaded voice stack with eyes (``CascadedRobotAgent``): VAD + ASR (``asr``), a vision LLM with the skills
+    as tools (``llm``: a backend/tool_chat row) seeing the head camera, TTS (``tts``). Per task language (the task's
+    ``scenario.language``): the TTS language and voice, the ASR language, and a line on the system prompt.
+    ``endpointing`` / ``latency``: dicts of ``Endpointing`` / ``LatencyModel`` fields, as ``agent/cascaded``."""
+    from ...agents.cascaded import Endpointing, LatencyModel
+    from ...world.agents import CascadedRobotAgent
+
+    spec, kw = ctx["controlled"].spec, dict(kw)
+    asr, llm, tts = (ctx[kw.pop(k)] for k in ("asr", "llm", "tts"))
+    label = kw.pop("name", None)
+    if isinstance(kw.get("endpointing"), dict):
+        kw["endpointing"] = Endpointing(**kw["endpointing"])
+    if isinstance(kw.get("latency"), dict):
+        kw["latency"] = LatencyModel(**kw["latency"])
+    voices = kw.pop("voices", {})
+
+    def make(ep: EpisodeContext):
+        language, asr_language, voice, line = LANG[ep.task.scenario.get("language", "en")]
+        agent = CascadedRobotAgent(spec, asr, llm, tts, seed=ep.seed, cache=ep.cache, language=language, asr_language=asr_language,
+                                   voice=voices.get(asr_language, voice), **kw)
+        agent.suffix = SPOKEN + " " + line
+        return agent
+    return Factory(make, name=label)

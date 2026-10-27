@@ -15,16 +15,20 @@ Modes:
 
 - ``--mock``: no model. Returns each chunk's native RGB, slightly blurred (``--mock-recolor N``: the first N chunks
   with red and blue swapped, to exercise the client's re-sampling). For protocol tests on any machine.
-- default: Cosmos-Transfer (cosmos-framework, OpenMDW-1.1) on one GPU with >= 40 GB. **Not yet run on hardware.**
+- default: Cosmos3-Nano-Sim-Transfer (cosmos-framework, OpenMDW-1.1) on one GPU. The model loads from the arguments
+  of the framework's own inference CLI (after ``--``); the request file given there (``-i``) is the sample template:
+  its control hint (``seg``, ``depth``, ``blur`` or ``edge``; streaming Transfer takes exactly one) and sampling.
   Each session runs ``transfer_streaming.generate_transfer_batch`` in a thread whose control video is a
   ``LazyControl``: slicing it blocks until the client has sent those frames, so the model's own autoregressive loop
   consumes the episode as it happens, with its own KV cache, and its decoded chunks are handed back to the waiting
-  request. Streaming Transfer takes exactly one control hint: ``--hint seg`` (default) or ``depth``. A re-sample
-  (``retry`` > 0) cannot rewind the causal cache, so it returns the same chunk; real re-sampling needs a cache
-  snapshot per chunk (P2).
+  request. Controls are encoded as the model card's examples are (``control_frame``). A chunk that does not fill
+  the 4-frame latent (a stop, a skill's end) is padded with its last frame. A re-sample (``retry`` > 0) cannot
+  rewind the causal cache, so it returns the same chunk; real re-sampling needs a cache snapshot per chunk (P2).
+  One rollout per model at a time: run one server per GPU and the driver's concurrency at most the servers.
 
     python tools/cosmos_render_server.py --mock --port 8020
-    python tools/cosmos_render_server.py --setup transfer_setup.json --sample sample_seg.json --port 8020
+    python tools/cosmos_render_server.py --port 8020 --save-dir runs/cosmos -- -i req_seg.json -o out/ \\
+        --checkpoint-path ... --experiment-overrides ... --autoregressive=True --kv-cache-inference-size 30 ...
 """
 
 from __future__ import annotations
@@ -40,6 +44,28 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from interaction_gym.world import png
 
 PALETTE = [(0, 0, 0)] + [((37 * k) % 256, (91 * k + 60) % 256, (157 * k + 120) % 256) for k in range(1, 256)]
+TABLE = (221, 53, 118)  # label 0 where there is depth: the table top (the rest of label 0 is the void behind it)
+
+
+def control_frame(hint: str, seg_png: bytes | None, depth_png: bytes | None, rgb_png: bytes | None):
+    """One control frame as Sim-Transfer's examples encode it, [H, W, 3] uint8 (numpy): ``seg`` a saturated colour
+    per label on black, the table its own colour; ``depth`` near bright, far dark, nothing (the void) black, over a
+    fixed 300-1500 mm so frames agree; ``blur`` / ``edge`` the RGB (the model's own transform runs on it later)."""
+    import io
+
+    import numpy as np
+    from PIL import Image
+
+    if hint in ("blur", "edge"):
+        return np.asarray(Image.open(io.BytesIO(rgb_png)).convert("RGB"))
+    depth = np.asarray(Image.open(io.BytesIO(depth_png))).astype(np.float32)  # mm, 0 = nothing
+    if hint == "depth":
+        g = np.where(depth == 0, 0, np.clip(255 * (1500 - depth) / 1200, 0, 255)).astype(np.uint8)
+        return np.repeat(g[..., None], 3, axis=2)
+    seg = np.asarray(Image.open(io.BytesIO(seg_png)))
+    out = np.asarray(PALETTE, dtype=np.uint8)[seg]
+    out[(seg == 0) & (depth > 0)] = TABLE
+    return out
 
 
 def _b64(b: bytes) -> str:
@@ -111,22 +137,35 @@ class LazyControl:
 
 
 class CosmosSession:
-    """One streaming Transfer rollout (see the module docstring)."""
+    """One streaming Transfer rollout (see the module docstring). Frames past the model's horizon (``--max-frames``)
+    come back as the native RGB, flagged ``beyond_horizon``."""
 
     def __init__(self, server: "CosmosServer", req: dict):
         import torch
 
         from cosmos_framework.inference import transfer_streaming as ts
+        from cosmos_framework.inference.args import TransferHintKey
 
         self.server, self.torch, self.ts = server, torch, ts
         self.w, self.h = req["width"], req["height"]
         H, W = server.size
         self.control = LazyControl(server.max_frames, H, W)
         self.out: list = []  # decoded frames, [3,H,W] float in [-1, 1]
+        self.sent = 0  # frames handed back to the client
+        self.last: list[bytes] = []  # the last chunk's answer (a retry gets it again: the causal cache cannot rewind)
         self.cv = threading.Condition()
         self.error: BaseException | None = None
+        self.n = 0
+        self.dir = None
+        if server.save_dir:
+            import pathlib
+
+            self.dir = pathlib.Path(server.save_dir) / f"{time.strftime('%H%M%S')}_{uuid.uuid4().hex[:6]}"
+            (self.dir / "gen").mkdir(parents=True)
+            (self.dir / "ctl").mkdir()
+            (self.dir / "prompt.json").write_text(json.dumps({"prompt": req["prompt"], "seed": req["seed"]}))
         sample = server.sample.model_copy(update={"prompt": req["prompt"], "seed": int(req["seed"])})
-        media = ts._StreamingTransferMedia(hint_key=ts.TransferHintKey(server.hint), control_frames=self.control, input_frames=None,
+        media = ts._StreamingTransferMedia(hint_key=TransferHintKey(server.hint), control_frames=self.control, input_frames=None,
                                            total_frames=server.max_frames, height=H, width=W, output_fps=float(server.fps),
                                            original_hw=(H, W))
         with server.prepare_lock:  # the media loader is module state: patched only while this sample is prepared
@@ -147,6 +186,9 @@ class CosmosSession:
         except SessionClosed:
             pass
         except BaseException as e:  # noqa: BLE001 — reported to the waiting request
+            import traceback
+
+            traceback.print_exc()
             self.error = e
         with self.cv:
             self.cv.notify_all()
@@ -157,72 +199,130 @@ class CosmosSession:
             self.cv.notify_all()
 
     def _control(self, req: dict) -> list:
-        torch = self.torch
+        """The chunk's control frames at the model's canvas, [3,H,W] uint8 each: seg resized nearest, depth bilinear,
+        RGB bicubic (then the model's own blur / edge transform, as its CLI does)."""
+        import base64 as b64
+
+        import numpy as np
+
+        torch, F = self.torch, self.torch.nn.functional
         H, W = self.server.size
+        hint = self.server.hint
+        n = len(req["rgb"])
         frames = []
-        for b64 in req[self.server.hint]:
-            raw = base64.b64decode(b64)
-            if self.server.hint == "seg":
-                w, h, px = png.decode(raw)
-                rgb = [c for p in px for c in PALETTE[p[0]]]
-            else:  # depth: 16-bit mm -> near bright, far dark, over a fixed range so frames agree with each other
-                w, h, px = _decode16(raw)
-                rgb = [c for v in px for c in (0 if v == 0 else max(0, min(255, int(255 * (1500 - v) / 1200))),) * 3]
-            t = torch.tensor(rgb, dtype=torch.uint8).view(h, w, 3).permute(2, 0, 1)
-            frames.append(torch.nn.functional.interpolate(t[None].float(), size=(H, W), mode="nearest")[0].to(torch.uint8))
+        for k in range(n):
+            get = lambda key: b64.b64decode(req[key][k]) if req.get(key) else None  # noqa: E731
+            a = control_frame(hint, get("seg"), get("depth"), get("rgb"))  # [h,w,3] uint8
+            t = torch.from_numpy(np.ascontiguousarray(a)).permute(2, 0, 1)[None].float()  # [1,3,h,w]
+            if hint == "seg":
+                t = F.interpolate(t, size=(H, W), mode="nearest")
+            elif hint == "depth":
+                t = F.interpolate(t, size=(H, W), mode="bilinear", antialias=True, align_corners=False)
+            else:
+                t = F.interpolate(t, size=(H, W), mode="bicubic", antialias=True, align_corners=False)
+            frames.append(t[0].round().clamp(0, 255).to(torch.uint8))
+        if hint in ("blur", "edge"):
+            from cosmos_framework.inference.transfer import apply_transfer_control_augmentor
+            from cosmos_framework.inference.args import PresetBlurStrength, PresetEdgeThreshold, TransferHintKey
+
+            x = apply_transfer_control_augmentor(torch.stack(frames, dim=1), hint_key=TransferHintKey(hint),
+                                                 preset_edge_threshold=PresetEdgeThreshold.MEDIUM,
+                                                 preset_blur_strength=PresetBlurStrength.MEDIUM)  # [3,T,H,W]
+            frames = [x[:, k] for k in range(x.shape[1])]
         return frames
 
     def chunk(self, req: dict) -> list[bytes]:
+        if req.get("retry", 0) and self.last:
+            return self.last
         frames = self._control(req)
-        want = len(self.control.frames) + len(frames)
-        self.control.put(frames)
+        n, have = len(frames), len(self.control.frames)
+        if have + n > self.control.total:  # past the horizon: the native picture
+            self.last = [_resize_png(base64.b64decode(x), self.w, self.h) for x in req["rgb"]]
+            return self.last
+        pad = 0 if have == 0 else (-(have - 1 + n)) % 4  # a partial chunk (a stop, a skill's end): hold the last frame to fill the latent
+        pad = min(pad, self.control.total - have - n)
+        self.control.put(frames + [frames[-1]] * pad)
+        want = have + n
         with self.cv:  # the model emits a chunk only once its latent is complete: wait for these frames, or the end
             while len(self.out) < want and self.error is None and self.thread.is_alive():
                 self.cv.wait(timeout=1.0)
         if self.error is not None:
             raise RuntimeError(f"Cosmos rollout failed: {self.error!r}")
-        got = self.out[want - len(frames) : want] or self.out[-len(frames):]
-        return [self._png(f) for f in got]
+        got = self.out[have:want]
+        if self.dir is not None:
+            for k, f in enumerate(self.out[have : have + n + pad]):
+                self._save(f, self.dir / "gen" / f"{have + k:05d}.png")
+            for k, f in enumerate(frames):
+                self._save_u8(f, self.dir / "ctl" / f"{have + k:05d}.png")
+        self.last = [self._png(f) for f in got]
+        return self.last
 
     def _png(self, f) -> bytes:
         torch = self.torch
-        x = ((f.clamp(-1, 1) + 1) * 127.5).round().to(torch.uint8)[None].float()
-        x = torch.nn.functional.interpolate(x, size=(self.h, self.w), mode="area")[0].to(torch.uint8)
-        return png.encode(self.w, self.h, x.permute(1, 2, 0).reshape(-1).tolist())
+        x = ((f.clamp(-1, 1) + 1) * 127.5).round()[None].float()
+        x = torch.nn.functional.interpolate(x, size=(self.h, self.w), mode="area")[0].clamp(0, 255).to(torch.uint8)
+        return _png_np(x.permute(1, 2, 0).numpy())
+
+    def _save(self, f, path):
+        x = ((f.clamp(-1, 1) + 1) * 127.5).round().clamp(0, 255).to(self.torch.uint8)
+        path.write_bytes(_png_np(x.permute(1, 2, 0).numpy()))
+
+    def _save_u8(self, f, path):
+        path.write_bytes(_png_np(f.permute(1, 2, 0).numpy()))
 
     def close(self):
         self.control.close()
 
 
-def _decode16(raw: bytes):
-    """A 16-bit grey PNG as ``Raster.depth_png`` writes it (filter 0 on every row): (w, h, values)."""
-    import struct
-    import zlib
+def _png_np(a) -> bytes:
+    import io
 
-    i, data, w, h = 8, b"", 0, 0
-    while i < len(raw):
-        n = struct.unpack(">I", raw[i : i + 4])[0]
-        kind = raw[i + 4 : i + 8]
-        if kind == b"IHDR":
-            w, h = struct.unpack(">II", raw[i + 8 : i + 16])
-        elif kind == b"IDAT":
-            data += raw[i + 8 : i + 8 + n]
-        i += 12 + n
-    flat = zlib.decompress(data)
-    stride = 1 + 2 * w
-    return w, h, [struct.unpack(">H", flat[y * stride + 1 + 2 * x : y * stride + 3 + 2 * x])[0] for y in range(h) for x in range(w)]
+    from PIL import Image
+
+    buf = io.BytesIO()
+    Image.fromarray(a).save(buf, format="PNG", compress_level=1)
+    return buf.getvalue()
+
+
+def _resize_png(raw: bytes, w: int, h: int) -> bytes:
+    import io
+
+    from PIL import Image
+
+    im = Image.open(io.BytesIO(raw)).convert("RGB")
+    if im.size != (w, h):
+        im = im.resize((w, h), Image.BICUBIC)
+    buf = io.BytesIO()
+    im.save(buf, format="PNG", compress_level=1)
+    return buf.getvalue()
 
 
 class CosmosServer:
-    def __init__(self, args):
-        from cosmos_framework.inference.args import OmniSampleArgs
-        from cosmos_framework.inference.inference import OmniInference
+    """Loads the model as ``python -m cosmos_framework.scripts.inference`` does, from the same arguments (everything
+    after ``--``: checkpoint, experiment overrides, sampling and window settings, and ``-i`` one request file whose
+    sample is the template: its control hint, resolution, steps; each session sets the prompt and seed)."""
 
-        setup = json.loads(open(args.setup).read())
-        self.inference = OmniInference(**setup) if isinstance(setup, dict) else OmniInference(setup)  # adapt to the release's setup API
-        self.model = self.inference.model
-        self.sample = OmniSampleArgs.model_validate(json.loads(open(args.sample).read()))
-        self.hint, self.fps, self.max_frames = args.hint, args.fps, args.max_frames
+    def __init__(self, args, cosmos_argv: list[str]):
+        from cosmos_framework.inference.common.init import init_script
+
+        init_script()
+        import tyro
+
+        from cosmos_framework.inference.common.args import sample_output_dir, tyro_cli
+        from cosmos_framework.inference.common.init import init_output_dir
+        from cosmos_framework.scripts.inference import InferenceArgs
+
+        ia = tyro_cli(InferenceArgs, args=cosmos_argv,
+                      config=(tyro.conf.OmitArgPrefixes, tyro.conf.CascadeSubcommandArgs, tyro.conf.OmitSubcommandPrefixes))
+        setup = ia.setup.build_setup()
+        init_output_dir(setup.output_dir)
+        (ov,) = setup.get_sample_overrides_cls().from_files(ia.input_files, overrides=setup.sample_overrides)
+        ov.output_dir = sample_output_dir(setup.output_dir, ov.name)
+        self.pipe = setup.get_inference_cls().create(setup)
+        self.model = self.pipe.model
+        self.sample = ov.build_sample(model_config=self.pipe.model_config)
+        self.hint = next(iter(self.sample.transfer_hints)).value
+        self.fps, self.max_frames, self.save_dir = args.fps, args.max_frames, args.save_dir
         self.size = (args.height, args.width)
         self.gpu_lock, self.prepare_lock = threading.Lock(), threading.Lock()
 
@@ -280,22 +380,23 @@ def main(argv=None):
     ap.add_argument("--port", type=int, default=8020)
     ap.add_argument("--mock", action="store_true")
     ap.add_argument("--mock-recolor", type=int, default=0)
-    ap.add_argument("--setup", help="cosmos-framework inference setup (JSON) with condition_stream_encode on")
-    ap.add_argument("--sample", help="a Transfer sample spec (JSON, OmniSampleArgs) with one control hint, autoregressive")
-    ap.add_argument("--hint", choices=("seg", "depth"), default="seg")
     ap.add_argument("--fps", type=int, default=30)
-    ap.add_argument("--max-frames", type=int, default=601, help="the longest episode in frames (1 + 4k)")
-    ap.add_argument("--width", type=int, default=640)
-    ap.add_argument("--height", type=int, default=640)
-    args = ap.parse_args(argv)
+    ap.add_argument("--max-frames", type=int, default=1201, help="the longest episode in frames (1 + 4k); later frames come back native")
+    ap.add_argument("--width", type=int, default=736, help="the model's canvas (480 tier: 736 x 544 for 4:3)")
+    ap.add_argument("--height", type=int, default=544)
+    ap.add_argument("--save-dir", help="keep every session's generated and control frames (PNG) here")
+    argv = list(__import__("sys").argv[1:] if argv is None else argv)
+    cosmos_argv = argv[argv.index("--") + 1 :] if "--" in argv else []
+    args = ap.parse_args(argv[: argv.index("--")] if "--" in argv else argv)
     if args.mock:
         make = lambda req: MockSession(req, args.mock_recolor)  # noqa: E731
     else:
-        if not (args.setup and args.sample):
-            ap.error("--setup and --sample are needed without --mock")
-        make = CosmosServer(args).open
+        if not cosmos_argv:
+            ap.error("give the cosmos-framework inference arguments after --, or --mock")
+        server = CosmosServer(args, cosmos_argv)
+        make = server.open
     httpd = serve(args.port, make)
-    print(f"render server on :{args.port} ({'mock' if args.mock else 'cosmos-transfer, hint ' + args.hint})", flush=True)
+    print(f"render server on :{args.port} ({'mock' if args.mock else 'cosmos-transfer, hint ' + server.hint})", flush=True)
     httpd.serve_forever()
 
 

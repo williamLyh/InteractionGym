@@ -239,7 +239,7 @@ def test_cosmos_chunks_that_change_an_objects_colour_are_resampled():
         assert rep["tries"] == 2 and rep["check"]["ok"]  # the first try turned the red mugs blue: asked again
         assert check_colors(cam.data.png, rasterize(st["scene"], Camera()), st["scene"])["ok"]
         opened = srv.calls[0][1]
-        assert "a red mug" in opened["prompt"] and (opened["width"], opened["height"]) == (128, 96)
+        assert "A red ceramic coffee mug" in opened["prompt"] and "left of the table" in opened["prompt"] and (opened["width"], opened["height"]) == (128, 96)
     finally:
         srv.httpd.shutdown()
 
@@ -292,3 +292,55 @@ def test_the_ab_bundle_runs_both_arms_against_the_mock_render_server(tmp_path, m
     assert native["turns"][0]["text"] == cosmos["turns"][0]["text"]
     assert cosmos["video"][1]["t"] > native["video"][1]["t"]
 
+
+
+def test_the_cascaded_agent_hears_the_user_sees_the_camera_and_reports(monkeypatch):
+    """robot_voice_cascaded with fake servers: the user's TTS is a tone as long as the words, the ASR hands back the
+    user's lines in order, the VLM puts the goal object away when asked and says so when the robot reports."""
+    import array as _array
+    import math
+
+    from interaction_gym.agents.cascaded import ToolChat
+    from interaction_gym.audio import Audio
+    from interaction_gym.clients import OpenAISpeech, OpenAITranscribe
+
+    said, calls = [], []
+
+    async def synth(self, text, voice="default", instructions=None, ref_audio=None, ref_text=None, language=None, seed=None):
+        if voice != "robo":
+            said.append(text)
+        n = round(len(text.split()) / 3.0 * 16000)
+        return Audio(_array.array("h", (int(4000 * math.sin(i / 8)) for i in range(n))), 16000)
+
+    async def transcribe(self, audio, language=None):
+        return said.pop(0) if said else ""
+
+    async def complete(self, messages, tools, **kw):
+        calls.append(messages)
+        last = messages[-1]["content"]
+        text = last[-1]["text"] if isinstance(last, list) else last
+        if text.startswith("[robot]"):
+            return {"content": "Done." if "finished" in text else "", "tool_calls": [], "completion_tokens": 3, "wall_ms": 1}
+        if "Put" in text or "put" in text:
+            g = goal
+            return {"content": "Okay.", "tool_calls": [{"name": "put", "arguments": {"object": g["object"], "target": g["place"]}}],
+                    "completion_tokens": 20, "wall_ms": 1}
+        return {"content": "", "tool_calls": [], "completion_tokens": 1, "wall_ms": 1}
+
+    monkeypatch.setattr(OpenAISpeech, "synth", synth)
+    monkeypatch.setattr(OpenAITranscribe, "transcribe", transcribe)
+    monkeypatch.setattr(ToolChat, "complete", complete)
+    comp = Composition.bundle("robot_voice_cascaded")
+    comp.set("agent.voices={en: robo, zh: robo}")
+    r = compose(comp.resolve())
+    task = next(t for t in r.tasks if "unique-en" in t.id)
+    goal = task.criteria["goal"]
+    ep, env, agent = asyncio.run(run_episode(r, EpisodeContext(task, 0, None, {}, "test")))
+    out = ep["eval"]["outcome"]
+    assert out["success"] and out["false_claims"] == 0, out
+    robot = next(e for e in agent.events if e["kind"] == "robot")
+    assert "finished" in robot["notes"][0]  # the robot's report started a round of its own: it answered "Done." (here the
+    assert any(e["kind"] == "llm" and e["content"] == "Done." and e["t"] >= robot["t"] for e in agent.events)  # user's thanks cut it)
+    first = calls[0][-1]["content"]
+    assert first[0]["type"] == "image_url" and "put" in first[1]["text"].lower()
+    assert all(sum(1 for m in c for p in (m["content"] if isinstance(m["content"], list) else []) if p.get("type") == "image_url") == 1 for c in calls)

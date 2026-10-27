@@ -2,6 +2,9 @@
 
 - ``RobotAgent``: the vision LLM with tools (``agents.watcher.ScreenToolAgent``) on the robot's head camera. A
   skill's outcome (a result with id ``<call id>:done``) reaches it as a note in the conversation and starts a round.
+- ``CascadedRobotAgent``: the cascaded voice stack (``agents.cascaded``: VAD endpointing, ASR, a tool-calling LLM,
+  TTS) with eyes: the newest head-camera frame goes with every LLM call, and a skill's outcome starts a round of its
+  own when nothing else is going on (so it can say "done", or that the grasp failed).
 - ``RuleRobotAgent``: no model. It parses the user's words against the session's object list (``objects: full``:
   categories, colours, positions), acts, asks when a request fits several objects, stops when told, retries a failed
   grasp. A baseline and the policy the tests and smoke runs use; ``wrong_first`` makes its first pick go to the
@@ -12,9 +15,11 @@ from __future__ import annotations
 
 import re
 
-from ..agents.watcher import ScreenToolAgent
+from ..agents.cascaded import CascadedAgent
+from ..agents.watcher import ScreenToolAgent, _image
 from ..core import AgentSpec, Chunk, Frame, Segment
 from ..tools import CALL, ToolCall, ToolResult
+from ..video import VideoFrame
 from .node import CAMERA
 from .refer import CLS_ZH, COLOR_ZH
 
@@ -34,6 +39,60 @@ class RobotAgent(ScreenToolAgent):
             else:
                 rest.append(f)
         return await super().act(t, rest)
+
+
+NOW = "(The image is the robot's head camera now.)"
+
+
+class CascadedRobotAgent(CascadedAgent):
+    """``CascadedAgent`` on the robot: ``screen`` (the head camera) is seen with every LLM call — the newest frame,
+    attached to the last user message (earlier pictures are not kept) — and a ``<call id>:done`` result reaches the
+    model as a ``[robot]`` note. The note waits while tool acknowledgements are outstanding (it may not split a call
+    from its result) and starts a round when the agent is neither listening to a user turn nor in a reply."""
+
+    def __init__(self, spec: AgentSpec, asr, llm, tts, *, screen: str = CAMERA, **kw):
+        super().__init__(spec, asr, llm, tts, **kw)
+        self.screen = screen
+        self.frame: VideoFrame | None = None
+        self.notes: list[tuple[int, str]] = []
+        self.suffix = ""  # appended to the session's instructions (how to speak, in which language)
+
+    def _system(self) -> str:
+        return super()._system() + self.suffix
+
+    def describe(self) -> dict:
+        return {**super().describe(), "name": "cascaded ASR-VLM-TTS + robot skills", "sees": f"{self.screen} (newest frame with each call)"}
+
+    async def act(self, t: int, obs: list[Frame]) -> list[Frame]:
+        rest = []
+        for f in obs:
+            if f.stream == self.screen and isinstance(f.data, VideoFrame):
+                self.frame = f.data
+            elif isinstance(f.data, ToolResult) and f.data.id.endswith(":done"):
+                self.notes.append((f.t, f"[robot] {f.data.content}"))
+            else:
+                rest.append(f)
+        out = await super().act(t, rest)
+        if self.notes and not self.awaiting:
+            at = max(n[0] for n in self.notes)
+            self.history += [{"role": "user", "content": text} for _, text in self.notes]
+            self._event(at, "robot", notes=[text for _, text in self.notes])
+            self.notes = []
+            if self.chain is None and self._turn_start is None:
+                self.chain = {"round": 0, "cancelled": False}
+                await self._round(max(at, t))
+                out += self._release(t)
+        return out
+
+    async def _complete(self, messages: list[dict]) -> dict:
+        if self.frame is not None:
+            messages = list(messages)
+            last = messages[-1]
+            if last["role"] == "user" and isinstance(last["content"], str):
+                messages[-1] = {"role": "user", "content": [_image(self.frame.png), {"type": "text", "text": last["content"] + "\n\n" + NOW}]}
+            else:
+                messages.append({"role": "user", "content": [_image(self.frame.png), {"type": "text", "text": NOW}]})
+        return await super()._complete(messages)
 
 
 _WORDS = {
