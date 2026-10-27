@@ -216,6 +216,18 @@ def _recolor(b64: str) -> str:
     return base64.b64encode(png.encode(w, h, flat)).decode()
 
 
+def test_colours_are_named_by_hue_whatever_the_light():
+    from interaction_gym.world.render import COLORS, color_name, same_color
+
+    for name, rgb in COLORS.items():
+        for k in (1.0, 0.6):  # lit and in shade
+            dim = tuple(c * k for c in rgb)
+            assert same_color(name, dim), (name, k)
+            if name not in ("brown", "grey", "white", "black"):
+                assert color_name(dim) == name
+    assert not same_color("yellow", COLORS["orange"]) and not same_color("red", COLORS["orange"])
+
+
 def test_cosmos_chunks_that_change_an_objects_colour_are_resampled():
     srv = _Server(recolor=1)
     try:
@@ -241,7 +253,7 @@ def test_a_chunk_that_stays_wrong_is_kept_and_flagged():
         (rep,) = st["renders"]
         assert rep["tries"] == 2 and not rep["check"]["ok"]
         mug = rep["check"]["objects"]["mug_l"]
-        assert mug["expected"] == "red" and mug["seen"] != "red"
+        assert mug["expected"] == "red" and not mug["ok"]
     finally:
         srv.httpd.shutdown()
 
@@ -258,3 +270,25 @@ def test_the_bundle_runs_from_the_cli(tmp_path):
     assert {"events", "views", "motion"} <= set(e["world"]) and e["meta"]["roles"]["user"]["perceives"] == ["policy.speech", EVENT, VIEW]
     for b in ("robot_voice_ab", "robot_voice_vlm"):
         assert main(["run", b, "--dump-config"]) == 0
+
+
+def test_the_ab_bundle_runs_both_arms_against_the_mock_render_server(tmp_path, monkeypatch):
+    from tools.cosmos_render_server import MockSession, serve
+
+    httpd = serve(0, lambda req: MockSession(req, 1))  # every session's first chunk comes back recoloured
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    monkeypatch.setenv("IG_RENDER_URL", f"http://127.0.0.1:{httpd.server_address[1]}")
+    try:
+        assert main(["run", "robot_voice_ab", "--out", str(tmp_path), "--ids", "robot-002-spatial-zh", "--set", "viewer.disabled=true"]) == 0
+    finally:
+        httpd.shutdown()
+    (native,) = [json.loads(x) for x in next(tmp_path.glob("*/native/episodes.jsonl")).read_text().splitlines()]
+    (cosmos,) = [json.loads(x) for x in next(tmp_path.glob("*/cosmos/episodes.jsonl")).read_text().splitlines()]
+    assert native["eval"]["outcome"]["success"] and cosmos["eval"]["outcome"]["success"]
+    renders = cosmos["eval"]["outcome"]["world"]["renders"]
+    assert renders[0]["tries"] == 2 and all(r["check"]["ok"] for r in renders)  # the recoloured first chunk was re-sampled
+    assert cosmos["eval"]["outcome"]["world"]["render"]["name"] == "cosmos_transfer"
+    # the same start: what the user said first is the same in both arms; the frames differ (blurred) and land later
+    assert native["turns"][0]["text"] == cosmos["turns"][0]["text"]
+    assert cosmos["video"][1]["t"] > native["video"][1]["t"]
+

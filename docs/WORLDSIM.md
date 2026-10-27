@@ -365,7 +365,8 @@ What exists, where it departs from the plan above, and what is open.
 |---|---|---|
 | Scene | `world/scene.py` `TabletopScene` | **Kinematic, pure Python** instead of MuJoCo for P0: a gripper moving at 0.3 m/s, grasps attach, seeded miss / slip; forks by copy. The `Scene` interface is the seam for MuJoCo (installs and renders headless on the Mac, 3.17) |
 | Camera | `world/render.py` `rasterize` | ray-cast RGB + depth (mm) + segmentation by object id, 128×96 default; static background cached; < 1 ms per frame |
-| Renderers | `backend/native_render`, `backend/cosmos_transfer` | Cosmos: JSON over HTTP (`/sessions`, `/sessions/{id}/chunk`); colour check per chunk, re-sample up to `retries`, flagged otherwise; **the server is not written yet** |
+| Renderers | `backend/native_render`, `backend/cosmos_transfer` | Cosmos: JSON over HTTP (`/sessions`, `/sessions/{id}/chunk`); colour check per chunk (hue of each mask's interior, so lighting and soft edges do not trip it), re-sample up to `retries`, flagged otherwise |
+| Render server | `tools/cosmos_render_server.py` | `--mock` (tested: the A/B bundle runs both arms against it). Real mode **not yet run on a GPU**: each session runs `transfer_streaming.generate_transfer_batch` in a thread on a `LazyControl` video that blocks until the client sends the frames, so Cosmos's own AR loop and KV cache consume the episode live; one control hint (`seg` default, or `depth`); a re-sample cannot rewind the causal cache yet |
 | Latency | `latency/constant`, `latency/lognormal` | the first implementations of the latency kind |
 | World node | `node/robot_world` | skills `pick`, `place`, `put`, `put_back`, `point`, `home`, `stop` (+ `look`); an ack result at start, `<id>:done` at the end; `objects: ids \| full \| none` sets what the session says |
 | User | `role/user` + `perceives`, `source/robot_lines`, five behaviours | references only via `refer` on the view; `confirm_done` added (thanks after a look, the last turn) |
@@ -388,7 +389,8 @@ What exists, where it departs from the plan above, and what is open.
   the scorer counts moved objects.
 
 **Open.**
-- The Cosmos render server: `tools/cosmos_render_server.py` around `transfer_streaming` on Isambard / an 80 GB GPU.
+- Run the render server's real mode on Isambard / an 80 GB GPU. Measure chunk latency into `latency/lognormal` and
+  the colour-check pass rate. Snapshot the cache per chunk, so that a re-sample is real.
 - A MuJoCo `Scene`.
 - The viewer's motion and event tracks.
 - `robot_voice_vlm` against a real VLM.

@@ -201,31 +201,55 @@ def rasterize(state, cam: Camera = Camera(), cache: dict | None = None) -> Raste
     return Raster(W, H, rgb, depth, seg, ids)
 
 
-def nearest_color(rgb) -> str:
-    return min(COLORS, key=lambda k: sum((a - b) ** 2 for a, b in zip(COLORS[k], rgb)))
+def _hsv(rgb) -> tuple[float, float, float]:
+    import colorsys
+
+    return colorsys.rgb_to_hsv(*(c / 255 for c in rgb))
 
 
-def check_colors(frame_png: bytes, raster: Raster, state, min_px: int = 12) -> dict:
-    """Does a generated frame still show every visible object in its own colour? The frame is decoded at the
-    raster's size (the render server returns frames at the size it was asked for); each object's mean colour inside
-    its mask is matched to the nearest named colour. ``ok`` when all of them match."""
+def color_name(rgb) -> str:
+    """What a person would call a (mean) colour. Lighting scales brightness, not hue: grey-ish colours are named by
+    brightness, the others by the nearest hue of ``COLORS`` (brown is a dark orange and is told apart only when the
+    expected colour is brown, see ``same_color``)."""
+    h, s, v = _hsv(rgb)
+    if s < 0.25:
+        return "black" if v < 0.3 else "white" if v > 0.75 else "grey"
+    named = {k: _hsv(c)[0] for k, c in COLORS.items() if _hsv(c)[1] >= 0.25 and k != "brown"}
+    return min(named, key=lambda k: min(abs(h - named[k]), 1 - abs(h - named[k])))
+
+
+def same_color(expected: str, rgb, tol_deg: float = 15.0) -> bool:
+    h, s, v = _hsv(rgb)
+    eh, es, ev = _hsv(COLORS[expected])
+    if es < 0.25:  # white / grey / black: white in shade is grey, so only black is told apart (by brightness)
+        return s < 0.3 and (expected == "black") == (v < 0.3)
+    return s >= 0.2 and min(abs(h - eh), 1 - abs(h - eh)) * 360 <= tol_deg
+
+
+def check_colors(frame_png: bytes, raster: Raster, state, min_px: int = 8) -> dict:
+    """Does a generated frame still show every visible object in its own colour? Each object's mean colour over the
+    interior of its mask (pixels whose four neighbours are the same object: edges blend into the background) must
+    have the hue of the colour the state says (``same_color``). The frame must be at the raster's size (the render
+    server returns frames at the size it was asked for)."""
     w, h, px = png.decode(frame_png)
     if (w, h) != (raster.w, raster.h):
         return {"ok": False, "reason": f"frame is {w}x{h}, expected {raster.w}x{raster.h}"}
-    spec, sums = state["spec"]["objects"], {}
-    for i, s in enumerate(raster.seg):
-        oid = raster.ids[s]
-        if oid in spec:
-            acc = sums.setdefault(oid, [0, 0, 0, 0])
-            for c in range(3):
-                acc[c] += px[i][c]
-            acc[3] += 1
+    spec, sums, seg = state["spec"]["objects"], {}, raster.seg
+    for i, sid in enumerate(seg):
+        oid = raster.ids[sid]
+        x, y = i % w, i // w
+        if oid not in spec or x in (0, w - 1) or y in (0, h - 1) or not seg[i - 1] == seg[i + 1] == seg[i - w] == seg[i + w] == sid:
+            continue
+        acc = sums.setdefault(oid, [0, 0, 0, 0])
+        for c in range(3):
+            acc[c] += px[i][c]
+        acc[3] += 1
     out = {}
     for oid, (r_, g, b, n) in sums.items():
         if n >= min_px:
-            seen = nearest_color((r_ / n, g / n, b / n))
-            out[oid] = {"expected": spec[oid].color, "seen": seen}
-    return {"ok": all(v["expected"] == v["seen"] for v in out.values()), "objects": out}
+            mean = (r_ / n, g / n, b / n)
+            out[oid] = {"expected": spec[oid].color, "seen": color_name(mean), "ok": same_color(spec[oid].color, mean)}
+    return {"ok": all(v["ok"] for v in out.values()), "objects": out}
 
 
 def scene_prompt(state, setting: str = "a kitchen") -> str:
