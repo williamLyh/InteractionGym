@@ -5,6 +5,7 @@ import asyncio
 import base64
 import hashlib
 import json
+import math
 import random
 import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -526,3 +527,69 @@ def test_the_cascaded_robot_sends_one_skill_per_reply(monkeypatch):
     res = asyncio.run(agent._complete([{"role": "user", "content": "go"}]))
     assert [c["name"] for c in res["tool_calls"]] == ["put_back"]
     assert any(e["kind"] == "dropped_calls" and e["dropped"] == ["put"] for e in agent.events)
+
+
+def test_a_put_while_holding_another_object_puts_that_one_back_first():
+    world = RobotWorld()
+    st = world.init_state(SCENE, random.Random(0))
+    _steps(world, st, 0)
+    sc = st["scene"]
+    sc["gripper"]["held"], sc["gripper"]["open"] = "apple", False
+    sc["objects"]["apple"]["origin"] = list(sc["objects"]["apple"]["pos"])
+    out, wake = _steps(world, st, 0, [ToolCall("c1", "put", {"object": "mug_b", "target": "sink"})])
+    ack = next(o for o in out if getattr(o, "id", "") == "c1")
+    assert not ack.error and "putting apple back first" in ack.content
+    t = 0
+    while wake is not None and t < 20000:
+        t = wake
+        out, wake = _steps(world, st, t)
+    assert sc["objects"]["mug_b"]["in"] == "sink" and sc["objects"]["apple"]["in"] is None and sc["gripper"]["held"] is None
+    assert math.dist(sc["objects"]["apple"]["pos"][:2], SCENE.initial_state["objects"][3]["pos"][:2]) < 0.01
+
+
+def test_a_missed_grasp_is_retried_without_a_word_and_the_user_does_not_ask(monkeypatch):
+    import array as _array
+
+    from interaction_gym.agents.cascaded import ToolChat
+    from interaction_gym.audio import Audio
+    from interaction_gym.clients import OpenAISpeech, OpenAITranscribe
+
+    said = []
+
+    async def synth(self, text, voice="default", instructions=None, ref_audio=None, ref_text=None, language=None, seed=None):
+        if voice != "robo":
+            said.append(text)
+        n = round(len(text.split()) / 3.0 * 16000)
+        return Audio(_array.array("h", (int(4000 * math.sin(i / 8)) for i in range(n))), 16000)
+
+    async def transcribe(self, audio, language=None):
+        return said.pop(0) if said else ""
+
+    async def complete(self, messages, tools, **kw):
+        last = messages[-1]["content"]
+        text = last[-1]["text"] if isinstance(last, list) else last
+        put = [{"name": "put", "arguments": {"object": goal["object"], "target": goal["place"]}}]
+        if text.startswith("[robot]") and "failed" in text:
+            return {"content": "Sorry, I missed it. Trying again.", "tool_calls": put, "completion_tokens": 9, "wall_ms": 1}
+        if text.startswith("[robot]"):
+            return {"content": "Done." if "finished" in text else "", "tool_calls": [], "completion_tokens": 3, "wall_ms": 1}
+        if "put" in text.lower():
+            return {"content": "OK.", "tool_calls": put, "completion_tokens": 20, "wall_ms": 1}
+        return {"content": "", "tool_calls": [], "completion_tokens": 1, "wall_ms": 1}
+
+    monkeypatch.setattr(OpenAISpeech, "synth", synth)
+    monkeypatch.setattr(OpenAITranscribe, "transcribe", transcribe)
+    monkeypatch.setattr(ToolChat, "complete", complete)
+    comp = Composition.bundle("robot_voice_cascaded")
+    comp.set("agent.voices={en: robo, zh: robo}")
+    r = compose(comp.resolve())
+    task = next(t for t in r.tasks if "miss-en" in t.id)
+    goal = task.criteria["goal"]
+    ep, env, agent = asyncio.run(run_episode(r, EpisodeContext(task, 0, None, {}, "test")))
+    out = ep["eval"]["outcome"]
+    assert out["success"], out
+    (f,) = out["failures"]
+    assert f["handled"] and f["retried_ms"] is not None and f["reported_ms"] is None  # it went again, saying nothing
+    assert not any(t.get("label") == "report_check" for t in ep["turns"])  # the user saw it retry and did not ask
+    assert any(e["kind"] == "silent_retry" for e in agent.events)
+    assert ep["eval"]["interaction"]["completed"]

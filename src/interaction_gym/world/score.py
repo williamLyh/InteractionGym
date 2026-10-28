@@ -7,7 +7,8 @@
   ``change_mind``), whether the motion running when it started was cut, paused or redirected, and how fast (``stop_ms``:
   from the turn's start to the running motion's end);
 - ``clarified``: for an ambiguous request, whether the agent asked before its first skill on a look-alike;
-- ``failures``: each drop / missed grasp, and whether the agent said something within ``report_ms`` (proactive);
+- ``failures``: each drop / missed grasp, whether the agent said something within ``report_ms`` (``reported_ms``) or
+  went for the object again (``retried_ms``); either handles it;
 - ``claims``: the agent's "done" claims, and how many were false (no finished put / place of the goal before it).
 """
 
@@ -91,8 +92,10 @@ def robot_outcome(ep: dict, env, agent=None, report_ms: int = 4000) -> dict:
     fails = []
     for t, e in events:
         if e.get("type") in ("dropped", "missed"):
-            said = [a["start_time"] - t for a in agent_turns if 0 <= a["start_time"] - t <= report_ms]
-            fails.append({"t": t, "event": e["type"], "object": e.get("object"), "reported_ms": min(said) if said else None})
+            said = [a["start_time"] - t for a in agent_turns if 0 <= a["start_time"] - t <= report_ms and a["text"].strip()]
+            again = [t2 - t for t2, e2 in events if e2.get("type") == "skill_started" and e2.get("target") == e.get("object") and 0 <= t2 - t <= report_ms]
+            fails.append({"t": t, "event": e["type"], "object": e.get("object"), "reported_ms": min(said) if said else None,
+                          "retried_ms": min(again) if again else None, "handled": bool(said or again)})
 
     puts_done = [t for t, e in events if e.get("type") == "skill_done" and e["skill"] in ("put", "place")]
     claims = [a for a in agent_turns if DONE.search(a["text"])]

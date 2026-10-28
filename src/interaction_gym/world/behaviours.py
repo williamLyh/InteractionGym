@@ -204,7 +204,8 @@ class ChangeMind(_Reacting):
 
 
 class ReportCheck(_Reacting):
-    """An object was dropped or a grasp missed, and the agent has not said anything for ``quiet_ms``: ask."""
+    """An object was dropped or a grasp missed, and for ``quiet_ms`` the agent has neither said anything nor gone for
+    the object again (a robot visibly retrying is an answer): ask."""
 
     name = "report_check"
 
@@ -215,11 +216,14 @@ class ReportCheck(_Reacting):
         track(st, f, t)
         ev = f.data
         if f.stream == EVENT and ev.get("type") in ("dropped", "missed"):
-            st["world_q"][self.name].append((t + self.quiet_ms, {"event": ev["type"], "at": t}))
+            st["world_q"][self.name].append((t + self.quiet_ms, {"event": ev["type"], "at": t, "object": ev.get("object")}))
+        elif f.stream == EVENT and ev.get("type") == "skill_started":
+            st["perceived"]["notes"].setdefault("starts", []).append((t, ev.get("target")))
 
     def still_wanted(self, user, st, t, what):
-        spoke = any(s.t0 >= what["at"] and s.kind is None for s in st["agent"].values())
-        return not spoke
+        spoke = any(s.t0 >= what["at"] and s.kind is None and (s.text or "").strip() for s in st["agent"].values())
+        retried = any(ts >= what["at"] and target == what.get("object") for ts, target in st["perceived"]["notes"].get("starts", []))
+        return not spoke and not retried
 
     def line(self, user, st, t, what):
         from ..user import UserTurn

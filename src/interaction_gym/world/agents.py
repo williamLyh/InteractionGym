@@ -18,6 +18,7 @@
 
 from __future__ import annotations
 
+import json
 import math
 import re
 
@@ -58,14 +59,24 @@ class CascadedRobotAgent(CascadedAgent):
     from its result) and starts a round when the agent is neither listening to a user turn nor in a reply — at most
     ``max_auto`` such rounds per user turn (a model that answers each report with another skill would loop).
 
+    Skills it replaced itself (``... was cancelled (cut by x())``) are noted in the history without starting a round
+    (the model knows; answering each would chain calls that cut each other), and a call of the skill already running,
+    with the same arguments, is dropped. ``silent_retries``: after a failure, that many retries go without a word (a
+    person retrying a grasp does not narrate it); the next failure is spoken about.
+
     ``hold_on_speech``: a barge-in (the endpointer's ``barge_in_ms`` of voiced audio: the decision that cuts the
     agent's speech) while a motion runs sends a ``pause()`` call ``hold_ms`` later; the model is told with a ``[robot]``
     note and decides after the turn (``resume()``, another skill, ``stop()``). A turn too short to be transcribed (a
     cough) resumes the motion. A better barge-in decision (e.g. semantic, on partial transcripts) serves both streams."""
 
     def __init__(self, spec: AgentSpec, asr, llm, tts, *, screen: str = CAMERA, max_auto: int = 2, hold_on_speech: bool = False,
-                 hold_ms: int = 100, **kw):
+                 hold_ms: int = 100, silent_retries: int = 0, **kw):
         super().__init__(spec, asr, llm, tts, **kw)
+        self.silent_retries = silent_retries  # retries after a failure made without a word (then it says what happened)
+        self.fails = 0  # failures in a row since the person last spoke or a skill finished
+        self._after_failure = False
+        self.running: tuple | None = None  # (name, arguments) of the motion running
+        self._quiet: list[str] = []  # outcomes of skills it cut itself: into the history, but they start no round
         self.screen, self.max_auto, self.hold_on_speech, self.hold_ms = screen, max_auto, hold_on_speech, hold_ms
         self.moving = False  # a motion is running (acknowledged as started, its outcome not yet in)
         self.paused = False
@@ -94,12 +105,21 @@ class CascadedRobotAgent(CascadedAgent):
                 self.frame = f.data
             elif isinstance(f.data, ToolResult) and f.data.id.endswith(":done"):
                 self.moving = self.paused = False
+                self.running = None
+                if "was cancelled (cut by" in f.data.content:
+                    self._quiet.append(f"[robot] {f.data.content}")
+                    continue
+                self.fails = self.fails + 1 if f.data.error else 0
+                self._after_failure = bool(f.data.error)
                 self.notes.append((f.t, f"[robot] {f.data.content}"))
             elif isinstance(f.data, ToolResult) and f.data.id.startswith("hold_"):
                 self._on_hold(f)
             else:
                 rest.append(f)
         out = await super().act(t, rest)
+        if self._quiet and not self.awaiting:
+            self.history += [{"role": "user", "content": text} for text in self._quiet]
+            self._quiet = []
         horizon, keep = t + self.spec.chunk_ms, []
         for f in self._holds:
             if f.t >= horizon:
@@ -124,9 +144,17 @@ class CascadedRobotAgent(CascadedAgent):
         if res.id in self.awaiting and not res.error and res.content.startswith("started "):
             self.started.add(res.id)
             self.moving, self.paused = True, False
+            self.running = self._call_of(res.id)
         elif res.id in self.awaiting and not res.error and res.content.startswith(("paused ", "stopped")):
             self.moving, self.paused = False, res.content.startswith("paused ")
         await super()._on_result(f)
+
+    def _call_of(self, call_id: str) -> tuple | None:
+        for m in reversed(self.history):
+            for c in m.get("tool_calls") or []:
+                if c["id"] == call_id:
+                    return c["function"]["name"], json.loads(c["function"]["arguments"] or "{}")
+        return None
 
     # ---- the reflex
 
@@ -170,6 +198,7 @@ class CascadedRobotAgent(CascadedAgent):
 
     async def _on_endpoint(self, t_end: int, start: int, last_voiced: int) -> None:
         self.auto = 0
+        self.fails, self._after_failure = 0, False
         n = len(self.history)
         await super()._on_endpoint(t_end, start, last_voiced)
         if self.paused and len(self.history) == n:  # nothing understood (too short): carry on
@@ -181,6 +210,14 @@ class CascadedRobotAgent(CascadedAgent):
         if len(calls) > 1:  # one skill at a time: a second call would cut the first; the rest waits for its outcome
             self._event(0, "dropped_calls", kept=calls[0].get("name"), dropped=[c.get("name") for c in calls[1:]])
             res = {**res, "tool_calls": calls[:1]}
+            calls = calls[:1]
+        if calls and self.running is not None and (calls[0].get("name"), calls[0].get("arguments") or {}) == self.running:
+            self._event(0, "dropped_calls", kept=None, dropped=[calls[0].get("name")], why="already running")
+            res, calls = {**res, "tool_calls": []}, []
+        if self._after_failure and calls and self.fails <= self.silent_retries:  # retry without a word
+            self._event(0, "silent_retry", fails=self.fails, said=res.get("content"))
+            res = {**res, "content": ""}
+        self._after_failure = False
         return res
 
     async def _complete_seen(self, messages: list[dict]) -> dict:

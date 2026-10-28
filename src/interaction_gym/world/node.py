@@ -216,7 +216,9 @@ class RobotWorld(Node):
         st.pop("next_tick", None)
         st["next_tick"] = t + self.tick_ms
         desc = ", ".join(f"{k}={v}" for k, v in args.items())
-        out.append(Frame(RESULT["agent"], t + self.ack_ms, ToolResult(call.id, name, f"started {name}({desc}); the arm is moving now. You will be told when it finishes or fails "
+        held = st["scene"]["gripper"]["held"]
+        first = f" (putting {held} back first)" if name in ("pick", "put") and held not in (None, args.get("object")) else ""
+        out.append(Frame(RESULT["agent"], t + self.ack_ms, ToolResult(call.id, name, f"started {name}({desc}){first}; the arm is moving now. You will be told when it finishes or fails "
                                                                            f"(a result '{call.id}:done'); calling another skill before that cuts this one")))
         out.append(Frame(MOTION, t, sk["seg"]))
         out.append(Frame(EVENT, t, {"type": "skill_started", "skill": name, "target": target, **({"dest": sk["dest"]} if sk["dest"] else {}),
@@ -277,11 +279,14 @@ class RobotWorld(Node):
             return [], f"no object {oid!r}" + (f" ({dest!r} is a place)" if oid in spec["places"] else "")
         if name in ("place", "put") and dest not in spec["places"]:
             return [], f"no place {dest!r}"
-        if name in ("pick", "put") and g["held"] is not None and g["held"] != oid:
-            return [], f"the gripper is holding {g['held']}; place it first"
         if name in ("place", "put_back") and g["held"] is None:
             return [], "the gripper is empty; pick something up first"
         steps = []
+        if name in ("pick", "put") and g["held"] is not None and g["held"] != oid:  # holding another one: put it back first
+            held = g["held"]
+            o, h = sc["objects"][held].get("origin") or sc["objects"][held]["pos"], spec["objects"][held].height
+            steps += [{"op": "move", "to": (o[0], o[1], CARRY_Z + h)}, {"op": "move", "to": (o[0], o[1], h + 0.02)}, {"op": "release"},
+                      {"op": "move", "to": (o[0], o[1], CARRY_Z + h)}]
         if name in ("pick", "put") and g["held"] != oid:
             o, h = sc["objects"][oid]["pos"], spec["objects"][oid].height
             steps += [{"op": "move", "to": (o[0], o[1], h + 0.10)}, {"op": "move", "to": (o[0], o[1], h)}, {"op": "grasp", "object": oid},
