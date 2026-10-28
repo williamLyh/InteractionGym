@@ -593,3 +593,16 @@ def test_a_missed_grasp_is_retried_without_a_word_and_the_user_does_not_ask(monk
     assert not any(t.get("label") == "report_check" for t in ep["turns"])  # the user saw it retry and did not ask
     assert any(e["kind"] == "silent_retry" for e in agent.events)
     assert ep["eval"]["interaction"]["completed"]
+
+
+def test_the_cascaded_robot_does_not_start_speaking_once_the_person_has_begun():
+    from interaction_gym.agents.cascaded import _Pending
+    from interaction_gym.core import AgentSpec
+    from interaction_gym.world.agents import CascadedRobotAgent
+
+    agent = CascadedRobotAgent(AgentSpec(audio="user.audio", sr=16000), None, None, None)
+    agent.pending = [_Pending(1000, "say", Segment("a1", 1000, 500, None, text="Done."), None)]
+    agent._turn_start = 950  # an onset, not yet a barge-in
+    assert agent._release(1000) == [] and len(agent.pending) == 1
+    agent._turn_start = None  # (it was a click: no turn) the words go out
+    assert [f.data.text for f in agent._release(1100)] == ["Done."]

@@ -149,6 +149,18 @@ class CascadedRobotAgent(CascadedAgent):
             self.moving, self.paused = False, res.content.startswith("paused ")
         await super()._on_result(f)
 
+    def _release(self, t: int) -> list[Frame]:
+        """As ``CascadedAgent``, but speech does not start while the person has begun a turn (the VAD has an onset that
+        is not yet a barge-in): it waits, and a barge-in drops it — no "Do-" cut off by the person's "thanks"."""
+        if self._turn_start is None:
+            return super()._release(t)
+        held = [p for p in self.pending if p.kind == "say"]
+        self.pending = [p for p in self.pending if p.kind != "say"]
+        try:
+            return super()._release(t)
+        finally:
+            self.pending += held
+
     def _call_of(self, call_id: str) -> tuple | None:
         for m in reversed(self.history):
             for c in m.get("tool_calls") or []:
