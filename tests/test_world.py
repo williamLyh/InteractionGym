@@ -597,6 +597,7 @@ def test_a_missed_grasp_is_retried_without_a_word_and_the_user_does_not_ask(monk
 
 def test_the_cascaded_robot_does_not_start_speaking_once_the_person_has_begun():
     from interaction_gym.agents.cascaded import _Pending
+    from interaction_gym.core import Segment
     from interaction_gym.core import AgentSpec
     from interaction_gym.world.agents import CascadedRobotAgent
 
