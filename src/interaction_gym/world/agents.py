@@ -80,8 +80,9 @@ class CascadedRobotAgent(CascadedAgent):
     def _system(self) -> str:
         return super()._system() + self.suffix
 
+    @property
     def busy(self) -> bool:
-        return super().busy() or bool(self._holds)
+        return super().busy or bool(self._holds)
 
     def describe(self) -> dict:
         return {**super().describe(), "name": "cascaded ASR-VLM-TTS + robot skills", "sees": f"{self.screen} (newest frame with each call)"}

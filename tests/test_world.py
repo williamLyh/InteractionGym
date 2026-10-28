@@ -339,6 +339,7 @@ def test_the_cascaded_agent_hears_the_user_sees_the_camera_and_reports(monkeypat
     ep, env, agent = asyncio.run(run_episode(r, EpisodeContext(task, 0, None, {}, "test")))
     out = ep["eval"]["outcome"]
     assert out["success"] and out["false_claims"] == 0, out
+    assert ep["eval"]["interaction"]["completed"] and not agent.busy  # it ends by itself, not at max_ms
     robot = next(e for e in agent.events if e["kind"] == "robot")
     assert "finished" in robot["notes"][0]  # the robot's report started a round of its own: it answered "Done." (here the
     assert any(e["kind"] == "llm" and e["content"] == "Done." and e["t"] >= robot["t"] for e in agent.events)  # user's thanks cut it)

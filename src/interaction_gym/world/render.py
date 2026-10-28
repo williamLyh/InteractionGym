@@ -285,7 +285,7 @@ FRANKA = {
 LOOK_MJ = {  # the lathed shapes of world.mjview
     "mug": "glossy ceramic coffee mug with a rounded handle", "apple": "fresh apple with a short brown stem",
     "bowl": "glazed ceramic bowl", "bottle": "plastic bottle with a narrow neck and a white screw cap",
-    "cube": "painted wooden toy block", "can": "aluminium drink can", "glass": "clear drinking glass"}
+    "cube": "solid-coloured plastic toy block", "can": "aluminium drink can", "glass": "clear drinking glass"}
 PLACE_LOOK = {"sink": "square brushed stainless-steel sink basin set into the table top",
               "tray": "flat plastic serving tray with a low rim", "basket": "shallow woven basket"}
 
