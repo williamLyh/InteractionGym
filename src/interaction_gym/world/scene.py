@@ -77,8 +77,8 @@ class TabletopScene(Scene):
     the nearest movable object within reach (or misses, per the task's seeded failures); a held object follows the
     gripper; ``release`` lets go (on a place: the object is in it; elsewhere: on the table below)."""
 
-    def __init__(self, speed: float = 0.30, reach: float = 0.05):
-        self.speed, self.reach = speed, reach
+    def __init__(self, speed: float = 0.30, reach: float = 0.05, home=HOME):
+        self.speed, self.reach, self.home = speed, reach, tuple(home)
 
     def reset(self, task, rng) -> dict:
         s = task.initial_state
@@ -86,7 +86,7 @@ class TabletopScene(Scene):
         places = {p["id"]: Place(**{**p, "pos": tuple(p["pos"])}) for p in s.get("places", [])}
         return {"objects": {k: {"pos": list(o.pos), "in": None, "fallen": False} for k, o in objs.items()},
                 "spec": {"objects": objs, "places": places},
-                "gripper": {"pos": list(s.get("gripper", HOME)), "target": None, "held": None, "open": True},
+                "gripper": {"pos": list(s.get("gripper", self.home)), "target": None, "held": None, "open": True},
                 "failures": dict(s.get("failures", {})), "t": 0}
 
     def command(self, state, cmd):

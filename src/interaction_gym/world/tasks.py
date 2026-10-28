@@ -28,16 +28,20 @@ CLASSES = ("mug", "apple", "bowl", "bottle", "cube", "can")
 HEIGHT = {"mug": 0.10, "apple": 0.07, "bowl": 0.06, "bottle": 0.16, "cube": 0.05, "can": 0.11, "glass": 0.12}
 PLACES = [("sink", "grey", (0.30, 0.14, 0.0)), ("tray", "blue", (-0.30, 0.14, 0.0)), ("basket", "brown", (0.0, 0.10, 0.0))]
 COLORS = ("red", "blue", "green", "yellow", "white", "orange", "purple")
+NATURAL = {"apple": ("red", "green", "yellow")}  # colours a category comes in (others: any of COLORS)
 
 
 def _obj(oid, cls, color, x, y, **kw) -> dict:
     return {"id": oid, "cls": cls, "color": color, "pos": [round(x, 3), round(y, 3), 0.0], "height": HEIGHT[cls], **kw}
 
 
-def make_task(i: int, kind: str, lang: str, seed: int = 0) -> Task:
+def make_task(i: int, kind: str, lang: str, seed: int = 0, natural: bool = False) -> Task:
     rng = random.Random(f"robot_voice:{seed}:{i}")
     cls_a, cls_b = rng.sample(CLASSES, 2)
     col_a, col_b, col_c = rng.sample(COLORS, 3)
+    if natural:  # a purple apple is drawn red by a generative renderer: keep each category to colours it has
+        col_a, col_b = rng.sample(NATURAL.get(cls_a, COLORS), 2)
+        col_c = rng.choice([c for c in NATURAL.get(cls_b, COLORS) if c not in (col_a, col_b)] or NATURAL.get(cls_b, COLORS))
     xs = [-0.22, -0.07, 0.08, 0.23]
     rng.shuffle(xs)
     y = lambda: rng.uniform(0.30, 0.45)  # noqa: E731
@@ -76,11 +80,11 @@ def make_task(i: int, kind: str, lang: str, seed: int = 0) -> Task:
                 criteria)
 
 
-def make_tasks(n: int = 16, languages=("zh", "en"), kinds=KINDS, seed: int = 0) -> list[Task]:
+def make_tasks(n: int = 16, languages=("zh", "en"), kinds=KINDS, seed: int = 0, natural: bool = False) -> list[Task]:
     """``n`` tasks, kinds cycling, each kind in every language in turn."""
     out = []
     for i in range(n):
         kind = kinds[i % len(kinds)]
         lang = languages[(i // len(kinds)) % len(languages)]
-        out.append(make_task(i, kind, lang, seed))
+        out.append(make_task(i, kind, lang, seed, natural))
     return out

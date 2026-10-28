@@ -273,10 +273,69 @@ def _where(pos) -> str:
     return f"{depth} {side} of the table"
 
 
+FRANKA = {
+    "description": "A Franka Emika Panda robot arm: seven glossy white cast-aluminium links joined by black rotary joints with "
+                   "small dark joint caps, a dark grey base, and at its end a white parallel-jaw hand with two black rubber-padded "
+                   "fingers.",
+    "appearance_details": "Smooth rounded white covers with a soft sheen, thin black seams between the links, a small blue "
+                          "status light ring at the wrist; slight scuffs on the fingers.",
+    "location": "Standing at the far edge of the table, its arm reaching forward over the table top toward the camera",
+    "relative_size": "Large within frame", "orientation": "Facing the camera, hand pointing down at the table",
+    "number_of_subjects": 1, "number_of_arms": 1, "number_of_legs": 0}
+LOOK_MJ = {  # the lathed shapes of world.mjview
+    "mug": "glossy ceramic coffee mug with a rounded handle", "apple": "fresh apple with a short brown stem",
+    "bowl": "glazed ceramic bowl", "bottle": "plastic bottle with a narrow neck and a white screw cap",
+    "cube": "painted wooden toy block", "can": "aluminium drink can", "glass": "clear drinking glass"}
+PLACE_LOOK = {"sink": "square brushed stainless-steel sink basin set into the table top",
+              "tray": "flat plastic serving tray with a low rim", "basket": "shallow woven basket"}
+
+
+def _franka_prompt(state, setting: str) -> str:
+    """For ``geometry: mujoco``: the arm as it is drawn (a Franka Panda), each object by its look and colour — never by
+    its place, which changes as the robot works (a caption saying "on the left" re-binds colours when it moves) —
+    look-alikes counted, and a rich room around the table (the control is black there; the caption fills it)."""
+    spec = state["spec"]
+    groups: dict = {}
+    for o in spec["objects"].values():
+        what = "clear drinking glass" if o.cls == "glass" else f"{o.color} {LOOK_MJ.get(o.cls, o.cls)}"
+        groups[what] = groups.get(what, 0) + 1
+    subjects = [FRANKA]
+    for what, n in groups.items():
+        subjects.append({"description": (_a(what) if n == 1 else f"{n} identical {what}s") + ", standing upright on the table.",
+                         "appearance_details": "Its colour stays the same in every frame, also while the robot holds it.",
+                         "relative_size": "Small within frame", "number_of_subjects": n})
+    for p in spec["places"].values():
+        look = PLACE_LOOK.get(p.cls, p.cls)
+        subjects.append({"description": _a(f"{p.color} {look}." if p.cls != "sink" else f"{look}."),
+                         "relative_size": "Medium within frame", "number_of_subjects": 1})
+    colours = sorted({o.color for o in spec["objects"].values()} | {"white", "warm oak"})
+    caption = {
+        "subjects": subjects,
+        "background_setting": (f"A bright, tidy {setting} with a warm oak work table in the foreground. Behind the robot: pale "
+                               "sage-green shaker cabinets with brass knobs, a white subway-tile backsplash, open oak shelves "
+                               "holding neat rows of glass jars and white ceramic plates, a potted basil plant on the counter and a "
+                               "large window on the left letting in daylight."),
+        "lighting": {"conditions": "Soft natural daylight mixed with warm ceiling light", "direction": "From the upper left",
+                     "shadows": "Soft, short shadows beneath the objects and the robot's hand",
+                     "illumination_effect": "Even and calm; the white robot covers catch gentle highlights"},
+        "aesthetics": {"composition": "The robot arm and the objects on the table are the focus; the kitchen recedes behind them",
+                       "color_scheme": ", ".join(colours), "mood_atmosphere": "Calm, domestic, everyday"},
+        "cinematography": {"framing": "Medium shot of the table top and the robot", "camera_angle": "Slight high angle across the table, facing the robot",
+                           "depth_of_field": "Moderate", "focus": "Sharp focus on the robot hand and the objects on the table",
+                           "lens_focal_length": "Standard 35mm equivalent", "camera_motion": "Static"},
+        "style_medium": "Live-action video",
+        "artistic_style": "Cinematic realistic, natural colours",
+    }
+    return json.dumps(caption)
+
+
 def scene_prompt(state, setting: str = "a kitchen") -> str:
     """The episode's fixed text prompt for a generative renderer: a structured caption (the schema of Cosmos
     Sim-Transfer's example prompts) naming every object's category, colour and place on the table, so that what the
-    user may say ("the red mug on the left") is what the frames must show."""
+    user may say ("the red mug on the left") is what the frames must show. With the MuJoCo geometry (a Franka arm,
+    lathed objects), ``_franka_prompt``."""
+    if state.get("geometry") == "mujoco":
+        return _franka_prompt(state, setting)
     spec = state["spec"]
     subjects = [{"description": "A robot arm seen from its own head camera: a slim light grey metal wrist coming down from the top "
                  "of the frame, ending in a grey two-finger parallel gripper.", "location": "Top centre, reaching down toward the table",

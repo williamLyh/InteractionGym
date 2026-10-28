@@ -91,7 +91,7 @@ class RobotWorld(Node):
 
     def __init__(self, scene: Scene | None = None, render: RenderBackend | None = None, render_latency: Latency | None = None,
                  tick_ms: int = 33, render_every: int = 4, camera: Camera = Camera(), skills=("pick", "place", "put", "put_back", "point", "home", "stop"),
-                 objects: str = "ids", ack_ms: int = 0, min_px: int = 6, actions: str = "skill", action_hold_ms: int = 300):
+                 objects: str = "ids", ack_ms: int = 0, min_px: int = 6, actions: str = "skill", action_hold_ms: int = 300, geometry=None):
         assert objects in ("ids", "full", "none"), objects
         assert actions in ("skill", "chunk"), f"actions is skill | chunk, not {actions!r}"
         unknown = set(skills) - set(SKILLS)
@@ -102,6 +102,7 @@ class RobotWorld(Node):
         self.tick_ms, self.render_every, self.camera = tick_ms, render_every, camera
         self.skills, self.objects, self.ack_ms, self.min_px = tuple(skills), objects, ack_ms, min_px
         self.actions, self.action_hold_ms = actions, action_hold_ms
+        self.geometry = geometry  # None: the native ray-caster (boxes); else e.g. ``mjview.MjView`` (a Franka arm, lathed objects)
         self.reads = (CALL["agent"],) + ((ACTION,) if actions == "chunk" else ())
         self._cache: dict = {}  # the static background per camera: deterministic, shared by every episode
 
@@ -161,8 +162,9 @@ class RobotWorld(Node):
         out: list[Frame] = []
         st["t"] = t
         if st["render"] is None:  # the first picture, at the start
-            st["render"] = await self.render.open({**st["scene"], "camera": st["camera"]}, st["seed"])
-            out += await self._publish(st, t, [rasterize(st["scene"], self.camera, self._cache)])
+            st["render"] = await self.render.open({**st["scene"], "camera": st["camera"],
+                                                   "geometry": "native" if self.geometry is None else self.geometry.name}, st["seed"])
+            out += await self._publish(st, t, [self._raster(st["scene"])])
         if self.actions == "chunk":
             return await self._step_chunk(st, t, inbox, out)
         for f in inbox:
@@ -223,7 +225,7 @@ class RobotWorld(Node):
 
     async def _still(self, st, t) -> list[Frame]:
         """Publish the arm as it halted (with the ticks of the chunk in progress)."""
-        st["chunk"].append(rasterize(st["scene"], self.camera, self._cache))
+        st["chunk"].append(self._raster(st["scene"]))
         out = await self._publish(st, t, st["chunk"])
         st["chunk"] = []
         return out
@@ -299,7 +301,7 @@ class RobotWorld(Node):
             o, h = sc["objects"][oid]["pos"], spec["objects"][oid].height
             steps.append({"op": "move", "to": (o[0], o[1], o[2] + h + 0.12)})
         if name == "home":
-            steps.append({"op": "move", "to": HOME})
+            steps.append({"op": "move", "to": getattr(self.scene, "home", HOME)})
         return steps, None
 
     @staticmethod
@@ -342,7 +344,7 @@ class RobotWorld(Node):
                 failed = f"dropped {ev['object']}" + (" and it broke" if ev.get("broke") else "")
         if failed is None and (step["op"] != "move" or not self.scene.moving(sc)):
             sk["k"] += 1
-        st["chunk"].append(rasterize(sc, self.camera, self._cache))
+        st["chunk"].append(self._raster(sc))
         done = failed is None and sk["k"] >= len(sk["plan"])
         if done or failed:
             if failed:
@@ -374,6 +376,9 @@ class RobotWorld(Node):
         out.append(Frame(EVENT, t, {"type": f"skill_{how}" if how != "done" else "skill_done", "skill": sk["name"], "target": sk["target"],
                                     "call": sk["id"], **({"why": why} if why else {})}))
         return out
+
+    def _raster(self, scene):
+        return rasterize(scene, self.camera, self._cache) if self.geometry is None else self.geometry.raster(scene, self.camera)
 
     # ---- the chunk interface
 
@@ -441,7 +446,7 @@ class RobotWorld(Node):
             if st["intent"]:
                 out.append(Frame(EVENT, te, {"type": "skill_stopped", **st["intent"]}))
                 st["intent"] = None
-        st["chunk"].append(rasterize(sc, self.camera, self._cache))
+        st["chunk"].append(self._raster(sc))
         idle = not moving and not events
         if len(st["chunk"]) >= self.render_every or idle:
             out += await self._publish(st, te, st["chunk"])

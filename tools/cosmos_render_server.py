@@ -5,6 +5,7 @@ Protocol (JSON over HTTP; images are base64 PNG):
 
     POST   /sessions            {prompt, seed, width, height}                 -> {session}
     POST   /sessions/{id}/chunk {depth: [png16], seg: [png8], rgb: [png], t_ms?, seed, retry} -> {frames: [png], compute_ms}
+                         (or {control: [png]}: control frames already encoded, e.g. a model card example)
     DELETE /sessions/{id}
 
 Frames come back at the requested ``width`` x ``height`` (the client checks them against its segmentation map).
@@ -210,11 +211,18 @@ class CosmosSession:
         torch, F = self.torch, self.torch.nn.functional
         H, W = self.server.size
         hint = self.server.hint
-        n = len(req["rgb"])
+        n = len(req.get("control") or req["rgb"])
         frames = []
         for k in range(n):
             get = lambda key: b64.b64decode(req[key][k]) if req.get(key) else None  # noqa: E731
-            a = control_frame(hint, get("seg"), get("depth"), get("rgb"))  # [h,w,3] uint8
+            if req.get("control"):  # already encoded (e.g. a model card example's control video, frame by frame)
+                import io
+
+                from PIL import Image
+
+                a = np.asarray(Image.open(io.BytesIO(get("control"))).convert("RGB"))
+            else:
+                a = control_frame(hint, get("seg"), get("depth"), get("rgb"))  # [h,w,3] uint8
             t = torch.from_numpy(np.ascontiguousarray(a)).permute(2, 0, 1)[None].float()  # [1,3,h,w]
             if hint == "seg":
                 t = F.interpolate(t, size=(H, W), mode="nearest")
@@ -239,7 +247,7 @@ class CosmosSession:
         frames = self._control(req)
         n, have = len(frames), len(self.control.frames)
         if have + n > self.control.total:  # past the horizon: the native picture
-            self.last = [_resize_png(base64.b64decode(x), self.w, self.h) for x in req["rgb"]]
+            self.last = [_resize_png(base64.b64decode(x), self.w, self.h) for x in req.get("rgb") or req["control"]]
             return self.last
         pad = 0 if have == 0 else (-(have - 1 + n)) % 4  # a partial chunk (a stop, a skill's end): hold the last frame to fill the latent
         pad = min(pad, self.control.total - have - n)
@@ -256,7 +264,8 @@ class CosmosSession:
             for k, name in enumerate(names):
                 self._save(got[k], self.dir / "gen" / f"{name}.png")
                 self._save_u8(frames[k], self.dir / "ctl" / f"{name}.png")
-                (self.dir / "rgb" / f"{name}.png").write_bytes(base64.b64decode(req["rgb"][k]))
+                if req.get("rgb"):
+                    (self.dir / "rgb" / f"{name}.png").write_bytes(base64.b64decode(req["rgb"][k]))
         self.last = [self._png(f) for f in got]
         return self.last
 

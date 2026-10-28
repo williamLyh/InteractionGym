@@ -108,6 +108,8 @@ class RobotWorldConfig:
     ack_ms: int = 0
     actions: str = "skill"  # skill (skill calls, expanded by the world) | chunk (a robot.action stream)
     action_hold_ms: int = 300
+    home: list | None = None  # the gripper's rest point (default world.scene.HOME, out of the head camera's way)
+    geometry: str = "native"  # native (boxes, pure Python) | mujoco (a Franka arm and lathed objects; IG_FRANKA_DIR)
 
 
 @plugin("node", "robot_world", config=RobotWorldConfig, refs=("render", "render_latency"))
@@ -119,10 +121,18 @@ def robot_world(ctx, cfg: RobotWorldConfig):
     from ...world.scene import TabletopScene
 
     cam = {k: tuple(v) if isinstance(v, list) else v for k, v in cfg.camera.items()}
+    if cfg.geometry not in ("native", "mujoco"):
+        raise PluginError(f"node/robot_world: geometry is native | mujoco, not {cfg.geometry!r}")
+    geometry = None
+    if cfg.geometry == "mujoco":
+        from ...world.mjview import MjView
+
+        geometry = MjView()
     try:
-        return RobotWorld(TabletopScene(speed=cfg.speed), ctx[cfg.render] if cfg.render else None,
+        return RobotWorld(TabletopScene(speed=cfg.speed, **({"home": cfg.home} if cfg.home else {})), ctx[cfg.render] if cfg.render else None,
                           ctx[cfg.render_latency] if cfg.render_latency else None, cfg.tick_ms, cfg.render_every, Camera(**cam),
-                          tuple(cfg.skills), cfg.objects, cfg.ack_ms, actions=cfg.actions, action_hold_ms=cfg.action_hold_ms)
+                          tuple(cfg.skills), cfg.objects, cfg.ack_ms, actions=cfg.actions, action_hold_ms=cfg.action_hold_ms,
+                          geometry=geometry)
     except (AssertionError, TypeError) as e:
         raise PluginError(f"node/robot_world: {e}") from None
 
@@ -134,6 +144,7 @@ class RobotTasksConfig:
     kinds: list | None = None  # subset of world.tasks.KINDS
     seed: int = 0
     ids: list | None = None
+    natural: bool = False  # each category only in colours it has (no purple apples: a generative renderer redraws them)
 
 
 @plugin("task", "robot_voice", config=RobotTasksConfig)
@@ -145,7 +156,7 @@ def robot_voice(ctx, cfg: RobotTasksConfig):
     bad = set(kinds) - set(KINDS)
     if bad:
         raise PluginError(f"task/robot_voice: unknown kinds {sorted(bad)}; kinds are {', '.join(KINDS)}")
-    tasks = make_tasks(cfg.n, tuple(cfg.languages), kinds, cfg.seed)
+    tasks = make_tasks(cfg.n, tuple(cfg.languages), kinds, cfg.seed, cfg.natural)
     return [t for t in tasks if not cfg.ids or t.id in cfg.ids]
 
 
