@@ -100,7 +100,10 @@ def test_every_kind_of_task_is_solved_by_the_rule_baseline(kind):
     ep, env, agent = run(f"{kind}-en")
     out = ep["eval"]["outcome"]
     assert out["success"], (kind, out)
-    assert ep["turns"][-1]["role"] == "agent" or ep["turns"][-1].get("label") == "confirm_done"
+    assert not any(t["role"] == "user" and t.get("label") == "confirm_done" for t in ep["turns"])  # no thanks
+    users = [t for t in ep["turns"] if t["role"] == "user"]
+    assert all(b["start_time"] - a["end_time"] >= 400 or b.get("label") == "shout_stop"
+               for a, b in zip(users, users[1:]))  # never two lines back to back
     if kind == "ambiguous":
         assert out["clarified"]
     if kind in ("miss", "slip"):
@@ -607,3 +610,28 @@ def test_the_cascaded_robot_does_not_start_speaking_once_the_person_has_begun():
     assert agent._release(1000) == [] and len(agent.pending) == 1
     agent._turn_start = None  # (it was a click: no turn) the words go out
     assert [f.data.text for f in agent._release(1100)] == ["Done."]
+
+
+def test_a_reaction_due_right_after_the_users_own_turn_waits_a_breath():
+    import asyncio
+    import random
+    from types import SimpleNamespace
+
+    from interaction_gym.world import behaviours as B
+
+    class Said(B._Reacting):
+        name = "said"
+
+        def line(self, user, st, t, what):
+            return None
+
+    user = SimpleNamespace(_busy=lambda st, t: False, _last_end=lambda st: SimpleNamespace(end=7049))
+    beh = Said()
+    st = {"world_q": {"said": [(6000, {})]}, "world_rng": {"said": random.Random(0)}, "events": {"said": 0}}
+    assert asyncio.run(beh.act(user, st, 7049)) is None
+    (d, _), = st["world_q"]["said"]
+    assert 7049 + 400 <= d <= 7049 + 1400  # rescheduled, not said back to back
+    beh.gap = None
+    st["world_q"]["said"] = [(6000, {})]
+    asyncio.run(beh.act(user, st, 7049))
+    assert st["world_q"]["said"] == []  # no gap (a stop): taken at once

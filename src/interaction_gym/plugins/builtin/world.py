@@ -275,13 +275,14 @@ LANG = {"zh": ("Chinese", "zh", "serena", "Always speak Chinese (Mandarin)."), "
 SPOKEN = (" Your words are spoken aloud: one or two short sentences, no lists or markdown. Say briefly what you are about "
           "to do, then call the skill (at most one per reply; the next once it has finished); when a skill finishes or fails, tell the person in a few words. Do not call home() or "
           "another skill after a task is done unless the person asks.")
-TERSE = {"en": (" Your words are spoken aloud; keep them very short, a few words. Before a skill, a short \"OK\" (or nothing). "
-                "Speak about an outcome only when a [robot] note reports it: \"Done.\" when the task is finished; if a skill "
+TERSE = {"en": (" Your words are spoken aloud; keep them short: one short sentence, not a lone word (a single word sounds clipped when spoken). Before a skill, a "
+                "short sentence such as \"OK, getting it now.\" (or nothing). Speak about an outcome only when a [robot] note "
+                "reports it: e.g. \"Done, it's in the sink.\" when the task is finished; if a skill "
                 "failed, retry it without a word, and only after it has failed again say briefly what happened. If unsure what "
                 "the person means, ask one short question. Call at most one skill per reply; call the next once it has finished. "
                 "Do not call home() or another skill after a task is done unless the person asks."),
-         "zh": (" 你的话会被念出来，要非常简短，几个字即可。调用技能前说\"好的\"或不说。只有收到 [robot] 通知后才说结果：任务完成说"
-                "\"放好了\"；技能失败时直接重试、不要说话，重试后仍失败才简短说明情况。不确定对方指哪个时只问一句。每次回复最多"
+         "zh": (" 你的话会被念出来，要简短：一句短话，不要只说一两个字（太短念出来很生硬）。调用技能前说一句如\"好，我这就拿。\"或不说。只有收到 "
+                "[robot] 通知后才说结果：任务完成说一句如\"好了，已经放进水槽了。\"；技能失败时直接重试、不要说话，重试后仍失败才简短说明情况。不确定对方指哪个时只问一句。每次回复最多"
                 "调用一个技能，等它完成再调用下一个。任务完成后，除非对方要求，不要再调用 home() 或其他技能。")}
 
 

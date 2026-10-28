@@ -262,7 +262,7 @@ t(ms)    0  user.speech "把红杯子放进水槽" ("put the red mug in the sink
       2233  robot.camera frame at chunk end + render latency    render compute does not move the clock
       2500  user starts "不对，是左边那个" ("no, the one on the left")  +400 ms visual reaction (correct_target)
       3300  policy.tool_call stop() → robot.motion cut at 3300 → pick(red_mug_1)
-       ...  world.event placed(red_mug_1, sink) → "好了谢谢" ("done, thanks") → idle → episode ends
+       ...  world.event placed(red_mug_1, sink) → the user sees it, says nothing more (no thanks to a robot) → idle → episode ends
 ```
 
 What changes in the runner, from least to most:
@@ -369,7 +369,7 @@ What exists, where it departs from the plan above, and what is open.
 | Render server | `tools/cosmos_render_server.py` | `--mock` (tested: the A/B bundle runs both arms against it). Real mode **not yet run on a GPU**: each session runs `transfer_streaming.generate_transfer_batch` in a thread on a `LazyControl` video that blocks until the client sends the frames, so Cosmos's own AR loop and KV cache consume the episode live; one control hint (`seg` default, or `depth`); a re-sample cannot rewind the causal cache yet |
 | Latency | `latency/constant`, `latency/lognormal` | the first implementations of the latency kind |
 | World node | `node/robot_world` | skills `pick`, `place`, `put`, `put_back`, `point`, `home`, `stop` (+ `look`); an ack result at start, `<id>:done` at the end; `objects: ids \| full \| none` sets what the session says |
-| User | `role/user` + `perceives`, `source/robot_lines`, five behaviours | references only via `refer` on the view; `confirm_done` added (thanks after a look, the last turn) |
+| User | `role/user` + `perceives`, `source/robot_lines`, five behaviours | references only via `refer` on the view; `confirm_done` added (after a look the user is done, silently: no thanks to a robot); reactions wait a breath after the user's own turn |
 | Tasks | `task/robot_voice` | generated, 8 kinds × zh/en |
 | Scoring | `scorer/robot_outcome` | success also requires no other object moved |
 | Agents | `agent/robot_vlm`, `agent/robot_rules` | the rule baseline halts the arm on "wait / no / 等一下 / 不对" mid-utterance |

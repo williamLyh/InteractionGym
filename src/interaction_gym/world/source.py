@@ -8,7 +8,7 @@ user's current one (``notes["goal"]``: a change of mind replaces it).
 - the agent asked something: the answer — the unambiguous reference ("the red mug on the left"); "yes, that one"
   when the robot is pointing at the right object;
 - the robot is moving: nothing (the user watches);
-- the goal holds in the view: nothing (``behaviours.ConfirmDone`` thanks the robot once it has had a look);
+- the goal holds in the view: nothing (``behaviours.ConfirmDone`` ends the conversation, silently, once the user has had a look);
 - otherwise a reminder, at most ``max_reminders`` times, then the user gives up.
 
 With ``llm`` (a backend/chat), the LLM words each turn from the same facts: the reference it must use is given to
@@ -48,7 +48,7 @@ class RobotLines:
             place = name(v, g["place"], lg, task)
             return await self._say(task, convo, "request", f"请把{obj}放到{place}里。" if lg == "zh" else f"Please put {obj} in {place}.",
                                    {"object": obj, "place": place})
-        if goal_holds(v, g):  # the user's thanks is confirm_done's, after it has had a look
+        if goal_holds(v, g):  # the end is confirm_done's, after it has had a look
             return UserTurn("")
         agent = [u for u in convo if u.role == "agent" and u.kind is None]
         last = agent[-1].text if agent else ""

@@ -7,7 +7,10 @@
 | ``correct_target``| a skill starts on the wrong object or place; or the robot points at one | "No, <the right one>" / "Yes, that one" (``intent="correction"``) |
 | ``change_mind``  | the first skill on the goal starts (tasks that say so) | a new goal                       |
 | ``report_check`` | an object was dropped / a grasp missed, and the agent said nothing for ``quiet_ms`` | "What happened?" |
-| ``confirm_done`` | the goal holds in the picture                         | "Thanks" (the last turn)         |
+| ``confirm_done`` | the goal holds in the picture                         | nothing: the user is done (no thanks to a robot) |
+
+A reaction that comes due right after the user's own turn waits a short gap (``_Reacting.gap``) so two lines are not
+said back to back; a stop is shouted at once.
 
 Every reference to an object is ``refer`` on the latest view: what the user names is visible in the agent's picture.
 The goal the user currently wants is ``st["perceived"]["notes"]["goal"]`` (from ``task.criteria["goal"]``; a change of
@@ -53,6 +56,7 @@ class _Reacting(Behaviour):
     """Shared plumbing: ``perceive`` queues ``(due, what)``; ``act`` says the first due one when the user is free."""
 
     reaction = Reaction()
+    gap = Reaction(700, 0.3, 400, 1400)  # after the user's own last turn; None: no gap
 
     def init(self, user, st):
         st.setdefault("world_q", {})[self.name] = []
@@ -80,6 +84,11 @@ class _Reacting(Behaviour):
         if user._busy(st, t):  # already saying something: right after it
             return None
         d, what = min(ready, key=lambda x: x[0])
+        last = user._last_end(st)
+        if self.gap is not None and last is not None and t - last.end < self.gap.lo:  # just finished speaking: a breath
+            q.remove((d, what))
+            q.append((last.end + self.gap.sample(st["world_rng"][self.name]), what))
+            return None
         q.remove((d, what))
         if not self.still_wanted(user, st, t, what):
             return None
@@ -117,6 +126,7 @@ class ShoutStop(_Reacting):
 
     name = "shout_stop"
     reaction = Reaction(300, 0.3, 200, 900)
+    gap = None
     LINES = {"zh": "停！别碰那个！", "en": "Stop! Not that one!"}
 
     def perceive(self, user, st, t, f):
@@ -241,7 +251,8 @@ def goal_holds(v: dict, g: dict) -> bool:
 
 
 class ConfirmDone(_Reacting):
-    """The user sees the goal hold (the object in its place, let go): thanks, and the conversation ends."""
+    """The user sees the goal hold (the object in its place, let go): the conversation ends without a word (people
+    do not thank a robot arm, and a "thanks" only draws a "you're welcome")."""
 
     name = "confirm_done"
     reaction = Reaction(600, 0.3, 300, 1500)
@@ -258,8 +269,15 @@ class ConfirmDone(_Reacting):
         st["perceived"]["notes"]["done_seen"] = False  # undone meanwhile (a change of mind, a drop): look again later
         return False
 
-    def line(self, user, st, t, what):
-        from ..user import UserTurn
-
-        return UserTurn("好了，谢谢！" if lang(st) == "zh" else "Great, thank you!", final=True, label=self.name)
+    async def act(self, user, st, t):
+        q = st["world_q"][self.name]
+        ready = [x for x in q if x[0] <= t]
+        if not ready or user._busy(st, t):
+            return None
+        q[:] = [x for x in q if x not in ready]
+        if not self.still_wanted(user, st, t, ready[0][1]):
+            return None
+        st["events"][self.name] += 1
+        st["done"] = True  # said everything: the conversation winds down by itself
+        return [], None
 
