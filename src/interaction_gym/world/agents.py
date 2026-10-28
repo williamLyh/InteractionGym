@@ -22,7 +22,9 @@ import json
 import math
 import re
 
-from ..agents.cascaded import CascadedAgent
+import time
+
+from ..agents.cascaded import CascadedAgent, _key
 from ..agents.watcher import ScreenToolAgent, _image
 from ..core import AgentSpec, Chunk, Frame, Segment
 from ..tools import CALL, ToolCall, ToolResult
@@ -59,10 +61,13 @@ class CascadedRobotAgent(CascadedAgent):
     from its result) and starts a round when the agent is neither listening to a user turn nor in a reply — at most
     ``max_auto`` such rounds per user turn (a model that answers each report with another skill would loop).
 
-    Skills it replaced itself (``... was cancelled (cut by x())``) are noted in the history without starting a round
+    Skills it replaced or stopped itself (``... was cancelled (cut by x())``; ``... was stopped`` after its own
+    ``stop()``) are noted in the history without starting a round
     (the model knows; answering each would chain calls that cut each other), and a call of the skill already running,
     with the same arguments, is dropped. ``silent_retries``: after a failure, that many retries go without a word (a
-    person retrying a grasp does not narrate it); the next failure is spoken about.
+    person retrying a grasp does not narrate it); the next failure is spoken about. ``min_cps``: a Chinese take
+    slower than that many characters a second (the TTS sometimes drawls: 17 characters in 8 s) is synthesized again,
+    up to ``slow_retries`` times, and the quickest take kept; 0: off.
 
     ``hold_on_speech``: a barge-in (the endpointer's ``barge_in_ms`` of voiced audio: the decision that cuts the
     agent's speech) while a motion runs sends a ``pause()`` call ``hold_ms`` later; the model is told with a ``[robot]``
@@ -70,8 +75,10 @@ class CascadedRobotAgent(CascadedAgent):
     cough) resumes the motion. A better barge-in decision (e.g. semantic, on partial transcripts) serves both streams."""
 
     def __init__(self, spec: AgentSpec, asr, llm, tts, *, screen: str = CAMERA, max_auto: int = 2, hold_on_speech: bool = False,
-                 hold_ms: int = 100, silent_retries: int = 0, **kw):
+                 hold_ms: int = 100, silent_retries: int = 0, min_cps: float = 0.0, slow_retries: int = 2, **kw):
         super().__init__(spec, asr, llm, tts, **kw)
+        self.min_cps, self.slow_retries = min_cps, slow_retries
+        self._stopping = False  # it called stop() on a running skill: that skill's outcome is quiet
         self.silent_retries = silent_retries  # retries after a failure made without a word (then it says what happened)
         self.fails = 0  # failures in a row since the person last spoke or a skill finished
         self._after_failure = False
@@ -106,7 +113,8 @@ class CascadedRobotAgent(CascadedAgent):
             elif isinstance(f.data, ToolResult) and f.data.id.endswith(":done"):
                 self.moving = self.paused = False
                 self.running = None
-                if "was cancelled (cut by" in f.data.content:
+                if "was cancelled (cut by" in f.data.content or (self._stopping and f.data.content.endswith(" was stopped")):
+                    self._stopping = False
                     self._quiet.append(f"[robot] {f.data.content}")
                     continue
                 self.fails = self.fails + 1 if f.data.error else 0
@@ -160,6 +168,25 @@ class CascadedRobotAgent(CascadedAgent):
             return super()._release(t)
         finally:
             self.pending += held
+
+    async def _synth(self, text: str):
+        audio, wall = await super()._synth(text)
+        n = len(_CJK.findall(text))
+        if not self.min_cps or n < 4 or n / (audio.dur_ms / 1000) >= self.min_cps:
+            return audio, wall
+        k = _key("tts", getattr(self.tts, "model", ""), text, self.voice, self.language)
+        for i in range(self.slow_retries):
+            t0 = time.monotonic()
+            again = await self.tts.synth(text, self.voice, None, language=self.language)
+            if again.sr != self.out_sr:
+                again = again.resample(self.out_sr)
+            wall += round((time.monotonic() - t0) * 1000)
+            self._event(0, "slow_take", text=text, audio_ms=audio.dur_ms, again_ms=again.dur_ms)
+            audio = min(audio, again, key=lambda a: a.dur_ms)
+            if n / (audio.dur_ms / 1000) >= self.min_cps:
+                break
+        self.cache[k] = (audio, wall)
+        return audio, wall
 
     def _call_of(self, call_id: str) -> tuple | None:
         for m in reversed(self.history):
@@ -225,7 +252,9 @@ class CascadedRobotAgent(CascadedAgent):
             calls = calls[:1]
         if calls and self.running is not None and (calls[0].get("name"), calls[0].get("arguments") or {}) == self.running:
             self._event(0, "dropped_calls", kept=None, dropped=[calls[0].get("name")], why="already running")
-            res, calls = {**res, "tool_calls": []}, []
+            res, calls = {**res, "tool_calls": [], "content": ""}, []  # nor said again
+        if calls and calls[0].get("name") == "stop" and self.running is not None:  # (its outcome comes with the result)
+            self._stopping = True
         if self._after_failure and calls and self.fails <= self.silent_retries:  # retry without a word
             self._event(0, "silent_retry", fails=self.fails, said=res.get("content"))
             res = {**res, "content": ""}
@@ -242,6 +271,8 @@ class CascadedRobotAgent(CascadedAgent):
                 messages.append({"role": "user", "content": [_image(self.frame.png), {"type": "text", "text": NOW}]})
         return await super()._complete(messages)
 
+
+_CJK = re.compile(r"[\u4e00-\u9fff]")
 
 _WORDS = {
     "left": ("left", "左"), "right": ("right", "右"), "middle": ("middle", "中间"),

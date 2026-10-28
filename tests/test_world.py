@@ -635,3 +635,81 @@ def test_a_reaction_due_right_after_the_users_own_turn_waits_a_breath():
     st["world_q"]["said"] = [(6000, {})]
     asyncio.run(beh.act(user, st, 7049))
     assert st["world_q"]["said"] == []  # no gap (a stop): taken at once
+
+
+def test_a_skill_the_robot_stopped_itself_starts_no_reply(monkeypatch):
+    """Seen on Isambard (change-zh): after a change of mind the VLM calls stop(), then put(); the stopped put's outcome
+    ("put was stopped") started one more round: "Stopped. Shall I go on?" after the robot had already moved on."""
+    import array as _array
+
+    from interaction_gym.agents.cascaded import ToolChat
+    from interaction_gym.audio import Audio
+    from interaction_gym.clients import OpenAISpeech, OpenAITranscribe
+
+    said, spoken = [], []
+
+    async def synth(self, text, voice="default", instructions=None, ref_audio=None, ref_text=None, language=None, seed=None):
+        (spoken if voice == "robo" else said).append(text)
+        n = round(len(text.split()) / 3.0 * 16000)
+        return Audio(_array.array("h", (int(4000 * math.sin(i / 8)) for i in range(n))), 16000)
+
+    async def transcribe(self, audio, language=None):
+        return said.pop(0) if said else ""
+
+    async def complete(self, messages, tools, **kw):
+        from interaction_gym.world.agents import NOW
+
+        last = messages[-1]["content"]
+        m = messages[-2] if isinstance(last, list) and last[-1]["text"] == NOW else messages[-1]  # (a picture follows a result)
+        if m["role"] == "tool":
+            if m["content"] == "stopped":
+                return {"content": "OK, the other one.", "tool_calls": [{"name": "put", "arguments": {"object": new["object"], "target": new["place"]}}],
+                        "completion_tokens": 9, "wall_ms": 1}
+            return {"content": "", "tool_calls": [], "completion_tokens": 1, "wall_ms": 1}
+        text = m["content"][-1]["text"] if isinstance(m["content"], list) else m["content"]
+        if text.startswith("[robot]"):
+            reply = "Stopped. Shall I go on?" if "was stopped" in text else "Done, it is there." if "finished" in text else ""
+            return {"content": reply, "tool_calls": [], "completion_tokens": 3, "wall_ms": 1}
+        low = text.lower()
+        if "instead" in low or "changed my mind" in low or "actually" in low:
+            return {"content": "", "tool_calls": [{"name": "stop", "arguments": {}}], "completion_tokens": 3, "wall_ms": 1}
+        if "put" in low or "move" in low:
+            return {"content": "OK.", "tool_calls": [{"name": "put", "arguments": {"object": first["object"], "target": first["place"]}}],
+                    "completion_tokens": 20, "wall_ms": 1}
+        return {"content": "", "tool_calls": [], "completion_tokens": 1, "wall_ms": 1}
+
+    monkeypatch.setattr(OpenAISpeech, "synth", synth)
+    monkeypatch.setattr(OpenAITranscribe, "transcribe", transcribe)
+    monkeypatch.setattr(ToolChat, "complete", complete)
+    comp = Composition.bundle("robot_voice_cascaded")
+    comp.set("agent.voices={en: robo, zh: robo}")
+    r = compose(comp.resolve())
+    task = next(t for t in r.tasks if "change-en" in t.id)
+    first = task.criteria["goal"]
+    new = {**first, **task.scenario["change_mind"]}
+    ep, env, agent = asyncio.run(run_episode(r, EpisodeContext(task, 0, None, {}, "test")))
+    assert ep["eval"]["outcome"]["success"]
+    assert "OK, the other one." in spoken and "Stopped. Shall I go on?" not in spoken, spoken
+    assert any("was stopped" in (m.get("content") or "") for m in agent.history if m["role"] == "user")  # it knows
+
+
+def test_a_drawled_chinese_take_is_synthesized_again():
+    import array as _array
+
+    from interaction_gym.audio import Audio
+    from interaction_gym.core import AgentSpec
+    from interaction_gym.world.agents import CascadedRobotAgent
+
+    durs = [8.0, 6.0, 3.5]
+
+    class TTS:
+        model = "fake"
+
+        async def synth(self, text, voice, instructions=None, language=None):
+            return Audio(_array.array("h", [0] * int(16000 * durs.pop(0))), 16000)
+
+    agent = CascadedRobotAgent(AgentSpec(audio="user.audio", sr=16000), None, None, TTS(), min_cps=3.0)
+    agent.out_sr = 16000
+    audio, _ = asyncio.run(agent._synth("好了，左边那个红苹果已经放进水槽了。"))  # 15 characters
+    assert audio.dur_ms == 3500 and not durs  # 8 s and 6 s are too slow; the third take is kept
+    assert asyncio.run(agent._synth("好了，左边那个红苹果已经放进水槽了。"))[0].dur_ms == 3500  # cached
