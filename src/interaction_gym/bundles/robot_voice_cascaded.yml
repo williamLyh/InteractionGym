@@ -1,6 +1,8 @@
 # robot_voice_cascaded: the robot as a cascaded voice agent — VAD + ASR + a vision LLM with the skills as tools + TTS
 # (agent/robot_cascaded) — and a user who speaks (Qwen3-TTS) instead of typing. The vision LLM sees the head camera
-# (the newest frame with each call); the session names objects by id, category and colour only (objects: ids).
+# (the newest frame with each call); the session names objects by id, category and colour only (objects: ids). It
+# speaks in fixed few-word phrases (style: terse); a barge-in pauses the arm as it cuts the speech (hold_on_speech),
+# then the VLM resumes, changes or stops it once it has heard the words.
 #
 #   ig run robot_voice_cascaded --out runs/robot_cascaded --seeds 0
 #   ig run robot_voice_cascaded --set render.url=... (see robot_voice_ab for the Cosmos-Transfer renderer)
@@ -44,9 +46,16 @@
     tts: tts
     endpointing: {silence_ms: 700}
     latency: {}
+    style: terse
+    hold_on_speech: true
 
 - id: world
-  config: {render: render, render_latency: render_latency, objects: ids, camera: {width: 256, height: 192}}
+  config:
+    render: render
+    render_latency: render_latency
+    objects: ids
+    camera: {width: 256, height: 192}
+    skills: [pick, place, put, put_back, point, home, stop, pause, resume]
 
 - id: controlled
   config: {name: agent, chunk_ms: 100, obs: [user.speech, robot.camera, tool.result], audio: user.audio, sr: 16000}

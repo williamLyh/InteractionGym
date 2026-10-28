@@ -252,6 +252,11 @@ LANG = {"zh": ("Chinese", "zh", "serena", "Always speak Chinese (Mandarin)."), "
 SPOKEN = (" Your words are spoken aloud: one or two short sentences, no lists or markdown. Say briefly what you are about "
           "to do, then call the skill; when a skill finishes or fails, tell the person in a few words. Do not call home() or "
           "another skill after a task is done unless the person asks.")
+TERSE = {"en": (" Your words are spoken aloud; keep them very short, a few words: \"OK.\" before a skill, \"Done.\" when it "
+                "finishes, \"I missed it, trying again.\" after a failure, one short question when unsure. Do not call home() or "
+                "another skill after a task is done unless the person asks."),
+         "zh": (" 你的话会被念出来，要非常简短，几个字即可：调用技能前说\"好的\"，完成后说\"放好了\"，失败后说\"没抓住，我再试一次\"，"
+                "不确定时只问一句。任务完成后，除非对方要求，不要再调用 home() 或其他技能。")}
 
 
 @plugin("agent", "robot_cascaded", requires=("controlled",), refs=("asr", "llm", "tts"))
@@ -259,7 +264,9 @@ def robot_cascaded(ctx, kw: dict):
     """The cascaded voice stack with eyes (``CascadedRobotAgent``): VAD + ASR (``asr``), a vision LLM with the skills
     as tools (``llm``: a backend/tool_chat row) seeing the head camera, TTS (``tts``). Per task language (the task's
     ``scenario.language``): the TTS language and voice, the ASR language, and a line on the system prompt.
-    ``endpointing`` / ``latency``: dicts of ``Endpointing`` / ``LatencyModel`` fields, as ``agent/cascaded``."""
+    ``endpointing`` / ``latency``: dicts of ``Endpointing`` / ``LatencyModel`` fields, as ``agent/cascaded``.
+    ``style``: ``short`` (a sentence or two) or ``terse`` (fixed few-word phrases). ``hold_on_speech``: the barge-in that cuts
+    its speech also pauses a running motion (the world must offer ``pause`` and ``resume``)."""
     from ...agents.cascaded import Endpointing, LatencyModel
     from ...world.agents import CascadedRobotAgent
 
@@ -271,11 +278,15 @@ def robot_cascaded(ctx, kw: dict):
     if isinstance(kw.get("latency"), dict):
         kw["latency"] = LatencyModel(**kw["latency"])
     voices = kw.pop("voices", {})
+    style = kw.pop("style", "short")
+    if style not in ("short", "terse"):
+        raise PluginError(f"agent/robot_cascaded: style is short | terse, not {style!r}")
 
     def make(ep: EpisodeContext):
-        language, asr_language, voice, line = LANG[ep.task.scenario.get("language", "en")]
+        lang = ep.task.scenario.get("language", "en")
+        language, asr_language, voice, line = LANG[lang]
         agent = CascadedRobotAgent(spec, asr, llm, tts, seed=ep.seed, cache=ep.cache, language=language, asr_language=asr_language,
                                    voice=voices.get(asr_language, voice), **kw)
-        agent.suffix = SPOKEN + " " + line
+        agent.suffix = (TERSE[lang] if style == "terse" else SPOKEN) + " " + line
         return agent
     return Factory(make, name=label)

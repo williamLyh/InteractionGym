@@ -43,6 +43,8 @@ SKILLS = {
     "put_back": ToolSpec("put_back", "Put the held object back where it was picked up from."),
     "home": ToolSpec("home", "Move the arm back to its rest pose."),
     "stop": ToolSpec("stop", "Stop the arm at once (cancels the running skill)."),
+    "pause": ToolSpec("pause", "Hold the arm still where it is; the running skill waits (resume() continues it)."),
+    "resume": ToolSpec("resume", "Continue the paused skill from where it stopped."),
     "look": ToolSpec("look", "List the objects the camera sees now, left to right."),
 }
 INSTRUCTIONS = ("You control a robot arm at a table and talk with a person who is in the room but not in the picture. "
@@ -51,6 +53,8 @@ INSTRUCTIONS = ("You control a robot arm at a table and talk with a person who i
                 "call replaces the running one, and stop() halts the arm. So after a skill starts, wait for its outcome: call "
                 "another skill only when the person asks for something else or tells you to stop, or after a failure. If a request could mean several objects, ask "
                 "(you may point() at one) before acting.")
+PAUSED = (" If the arm was paused while the person spoke, call resume() unless they asked for something else (then call that "
+          "skill) or to stop (then call stop()).")
 
 
 class Latency:
@@ -96,7 +100,7 @@ class RobotWorld(Node):
             places = [{"id": pid, "cls": p.cls, "color": p.color} for pid, p in spec["places"].items()]
             lines += [f"- {p['id']} (place): a {p['color']} {p['cls']}" for p in places]
             ctx |= {"objects": objs, "places": places}
-        text = INSTRUCTIONS + ("\n\nObjects (ids for the skills):\n" + "\n".join(lines) if lines else "")
+        text = INSTRUCTIONS + (PAUSED if "resume" in self.skills else "") + ("\n\nObjects (ids for the skills):\n" + "\n".join(lines) if lines else "")
         return {"mode": "all", "instructions": text, "tools": [SKILLS[k] for k in self.skills], "context": ctx}
 
     # ---- the episode
@@ -152,16 +156,20 @@ class RobotWorld(Node):
                        for o in v["objects"]]
             return [Frame(RESULT["agent"], t + self.ack_ms, ToolResult(call.id, name, json.dumps(listing)))]
         out = []
+        if name == "pause":
+            out = self._pause(st, t, call)
+            return out + (await self._still(st, t) if st.get("paused") is not None and len(out) > 1 else [])
+        if name == "resume":
+            return self._resume(st, t, call)
+        if st.get("paused") is not None:  # any other call cancels the paused skill
+            out += self._drop_paused(st, t, "stopped" if name == "stop" else "preempted", f"cut by {name}()")
         if st["skill"] is not None:  # a new call (or stop) cuts the running skill
             out += self._end(st, t, "stopped" if name == "stop" else "preempted", f"cut by {name}()")
         if name == "stop":
             self.scene.command(st["scene"], None)
             out.append(Frame(RESULT["agent"], t + self.ack_ms, ToolResult(call.id, name, "stopped")))
             out.append(Frame(EVENT, t, {"type": "stopped"}))
-            st["chunk"].append(rasterize(st["scene"], self.camera, self._cache))  # the arm as it stopped
-            out += await self._publish(st, t, st["chunk"])
-            st["chunk"] = []
-            return out
+            return out + await self._still(st, t)
         plan, err = self._plan(st, name, args)
         if err:
             return out + [Frame(RESULT["agent"], t + self.ack_ms, ToolResult(call.id, name, f"Error: {err}", error=True))]
@@ -181,6 +189,52 @@ class RobotWorld(Node):
         out.append(Frame(EVENT, t, {"type": "skill_started", "skill": name, "target": target, **({"dest": sk["dest"]} if sk["dest"] else {}),
                                     "call": call.id}))
         return out
+
+    async def _still(self, st, t) -> list[Frame]:
+        """Publish the arm as it halted (with the ticks of the chunk in progress)."""
+        st["chunk"].append(rasterize(st["scene"], self.camera, self._cache))
+        out = await self._publish(st, t, st["chunk"])
+        st["chunk"] = []
+        return out
+
+    def _pause(self, st, t, call: ToolCall) -> list[Frame]:
+        """The running skill waits where it is: its motion segment is cut (a reaction, for the scorers) and its outcome
+        comes after ``resume()``; any other call cancels it."""
+        sk = st["skill"]
+        if sk is None:
+            return [Frame(RESULT["agent"], t + self.ack_ms, ToolResult(call.id, "pause", "nothing is moving"))]
+        st["skill"], st["paused"] = None, sk
+        st.pop("next_tick", None)
+        self.scene.command(st["scene"], None)
+        seg = sk["seg"]
+        out = [Frame(MOTION, t, seg.cut(t) if t < seg.end else Segment(seg.id, seg.t0, t - seg.t0, seg.data, kind="motion", label=seg.label))]
+        out.append(Frame(EVENT, t, {"type": "skill_paused", "skill": sk["name"], "target": sk["target"], "call": sk["id"]}))
+        out.append(Frame(RESULT["agent"], t + self.ack_ms, ToolResult(call.id, "pause", f"paused {sk['seg'].data}; the arm holds still. "
+                                                                           "resume() continues it; another skill or stop() cancels it")))
+        return out
+
+    def _resume(self, st, t, call: ToolCall) -> list[Frame]:
+        sk = st.pop("paused", None)
+        if sk is None:
+            return [Frame(RESULT["agent"], t + self.ack_ms, ToolResult(call.id, "resume", "Error: nothing is paused", error=True))]
+        if st["skill"] is not None:  # (a skill started since cancelled the paused one; kept for safety)
+            st["paused"] = sk
+            return [Frame(RESULT["agent"], t + self.ack_ms, ToolResult(call.id, "resume", "Error: another skill is running", error=True))]
+        sk["n_resumed"] = sk.get("n_resumed", 0) + 1
+        what = sk["seg"].data
+        sk["seg"] = Segment(f"{sk['id']}~{sk['n_resumed']}", t, self._estimate(st, sk["plan"][sk["k"]:]), what, kind="motion", label=sk["name"])
+        st["skill"] = sk
+        st["next_tick"] = t + self.tick_ms
+        return [Frame(MOTION, t, sk["seg"]),
+                Frame(EVENT, t, {"type": "skill_resumed", "skill": sk["name"], "target": sk["target"], "call": sk["id"]}),
+                Frame(RESULT["agent"], t + self.ack_ms, ToolResult(call.id, "resume", f"started {what} again (resumed); the arm is moving now. "
+                                                                         f"You will be told when it finishes or fails (a result '{sk['id']}:done')"))]
+
+    def _drop_paused(self, st, t, how: str, why: str) -> list[Frame]:
+        sk = st.pop("paused")
+        text = {"stopped": f"{sk['name']} was stopped", "preempted": f"{sk['name']} was cancelled ({why})"}[how]
+        return [Frame(RESULT["agent"], t + self.ack_ms, ToolResult(f"{sk['id']}:done", sk["name"], text)),
+                Frame(EVENT, t, {"type": f"skill_{how}", "skill": sk["name"], "target": sk["target"], "call": sk["id"], "why": why})]
 
     def _plan(self, st, name, args) -> tuple[list[dict], str | None]:
         sc = st["scene"]

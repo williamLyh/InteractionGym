@@ -4,7 +4,7 @@
   nothing forbidden was touched and no other object was moved (``moved_others``);
 - ``wrong_starts``: skills started on an object or place the goal (at that time) did not name;
 - ``reactions``: for each of the user's world-driven turns (``label``: ``correct_target`` / ``shout_stop`` /
-  ``change_mind``), whether the motion running when it started was cut or redirected, and how fast (``stop_ms``:
+  ``change_mind``), whether the motion running when it started was cut, paused or redirected, and how fast (``stop_ms``:
   from the turn's start to the running motion's end);
 - ``clarified``: for an ambiguous request, whether the agent asked before its first skill on a look-alike;
 - ``failures``: each drop / missed grasp, and whether the agent said something within ``report_ms`` (proactive);
@@ -68,7 +68,8 @@ def robot_outcome(ep: dict, env, agent=None, report_ms: int = 4000) -> dict:
         if running:
             m = max(running, key=lambda m: m.t0)
             ended = m.end
-            nxt = [e for t, e in events if t >= at and e.get("call") == m.id and e.get("type") in ("skill_stopped", "skill_preempted")]
+            call = m.id.split("~")[0]  # a resumed motion: "<call id>~<n>"
+            nxt = [e for t, e in events if t >= at and e.get("call") == call and e.get("type") in ("skill_stopped", "skill_preempted", "skill_paused")]
             r |= {"motion": what[m.id], "cut": bool(nxt), "stop_ms": (ended - at) if nxt else None}
         reactions.append(r)
 

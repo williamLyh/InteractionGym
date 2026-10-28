@@ -366,3 +366,99 @@ def test_the_render_session_is_closed_when_the_episode_ends(monkeypatch):
         assert ep["eval"]["outcome"]["success"] and [c for c in srv.calls if c[0] == "DELETE"] == [("DELETE", "/sessions/s1")]
     finally:
         srv.httpd.shutdown()
+
+
+def _steps(world, st, t, calls=()):
+    out, wake = asyncio.run(world.step(st, t, [Frame("policy.tool_call", t, c) for c in calls]))
+    return [f.data for f in out if f.stream not in (CAMERA, VIEW)], wake
+
+
+def test_a_paused_skill_holds_still_and_resumes_or_is_cancelled():
+    skills = ("put", "pick", "stop", "pause", "resume")
+    world = RobotWorld(skills=skills)
+    st = world.init_state(SCENE, random.Random(0))
+    _steps(world, st, 0)
+    _steps(world, st, 0, [ToolCall("c1", "put", {"object": "apple", "target": "sink"})])
+    t = 0
+    for _ in range(10):
+        t += 33
+        _steps(world, st, t)
+    out, wake = _steps(world, st, t, [ToolCall("p1", "pause", {})])
+    assert wake is None and st["skill"] is None and st["paused"]["id"] == "c1"
+    assert any(getattr(o, "content", "").startswith("paused put(") for o in out)
+    assert any(isinstance(o, dict) and o["type"] == "skill_paused" for o in out)
+    pos = list(st["scene"]["gripper"]["pos"])
+    assert "call resume()" in world.session(SCENE)["instructions"]
+    out, wake = _steps(world, st, t + 500, [ToolCall("r1", "resume", {})])
+    assert wake is not None and "started put(" in next(o.content for o in out if getattr(o, "id", "") == "r1")
+    t += 500
+    while wake is not None:  # it carries on from where it stopped and finishes under the original call id
+        t = wake
+        out, wake = _steps(world, st, t)
+    assert pos != list(st["scene"]["gripper"]["pos"]) and st["scene"]["objects"]["apple"]["in"] == "sink"
+    assert any(getattr(o, "id", "") == "c1:done" and "finished" in o.content for o in out)
+
+    st = world.init_state(SCENE, random.Random(0))
+    _steps(world, st, 0)
+    _steps(world, st, 0, [ToolCall("c1", "put", {"object": "apple", "target": "sink"})])
+    _steps(world, st, 33)
+    _steps(world, st, 66, [ToolCall("p1", "pause", {})])
+    out, _ = _steps(world, st, 99, [ToolCall("c2", "put", {"object": "mug_b", "target": "sink"})])
+    assert [o.id for o in out if hasattr(o, "id")][:2] == ["c1:done", "c2"] and "cancelled" in out[0].content and "paused" not in st
+
+
+def test_a_barge_in_pauses_the_arm_like_it_cuts_speech(monkeypatch):
+    """change-en with fake servers: the user changes their mind while the first put runs; the barge-in that would cut
+    the agent's speech pauses the arm (before the words are transcribed), then the VLM redirects it."""
+    import array as _array
+    import math
+
+    from interaction_gym.agents.cascaded import ToolChat
+    from interaction_gym.audio import Audio
+    from interaction_gym.clients import OpenAISpeech, OpenAITranscribe
+
+    said, calls = [], []
+
+    async def synth(self, text, voice="default", instructions=None, ref_audio=None, ref_text=None, language=None, seed=None):
+        if voice != "robo":
+            said.append(text)
+        n = round(len(text.split()) / 3.0 * 16000)
+        return Audio(_array.array("h", (int(4000 * math.sin(i / 8)) for i in range(n))), 16000)
+
+    async def transcribe(self, audio, language=None):
+        return said.pop(0) if said else ""
+
+    async def complete(self, messages, tools, **kw):
+        calls.append(messages)
+        last = messages[-1]["content"]
+        text = last[-1]["text"] if isinstance(last, list) else last
+        if text.startswith("[robot]"):
+            return {"content": "Done." if "finished" in text else "", "tool_calls": [], "completion_tokens": 3, "wall_ms": 1}
+        g = None
+        if "instead" in text.lower() or "changed my mind" in text.lower() or "actually" in text.lower():
+            g = new
+        elif "put" in text.lower() or "move" in text.lower():
+            g = first
+        if g is None:
+            return {"content": "", "tool_calls": [], "completion_tokens": 1, "wall_ms": 1}
+        return {"content": "OK.", "tool_calls": [{"name": "put", "arguments": {"object": g["object"], "target": g["place"]}}],
+                "completion_tokens": 20, "wall_ms": 1}
+
+    monkeypatch.setattr(OpenAISpeech, "synth", synth)
+    monkeypatch.setattr(OpenAITranscribe, "transcribe", transcribe)
+    monkeypatch.setattr(ToolChat, "complete", complete)
+    comp = Composition.bundle("robot_voice_cascaded")
+    comp.set("agent.voices={en: robo, zh: robo}")
+    r = compose(comp.resolve())
+    task = next(t for t in r.tasks if "change-en" in t.id)
+    first = task.criteria["goal"]
+    new = {**first, **task.scenario["change_mind"]}
+    ep, env, agent = asyncio.run(run_episode(r, EpisodeContext(task, 0, None, {}, "test")))
+    out = ep["eval"]["outcome"]
+    turn = next(t for t in ep["turns"] if t.get("label") == "change_mind")
+    reflex = next(e for e in agent.events if e["kind"] == "reflex")
+    barge = agent.ep.barge_in_ms + agent.hold_ms
+    assert reflex["name"] == "pause" and barge - 40 <= reflex["t"] - turn["start_time"] <= barge + 100  # (20 ms VAD frames)
+    (r,) = out["reactions"]
+    assert out["success"] and r["cut"] and r["stop_ms"] <= barge + 100, r
+    assert any(e["type"] == "skill_paused" for e in ep["world"]["events"])

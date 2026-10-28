@@ -4,7 +4,9 @@
   skill's outcome (a result with id ``<call id>:done``) reaches it as a note in the conversation and starts a round.
 - ``CascadedRobotAgent``: the cascaded voice stack (``agents.cascaded``: VAD endpointing, ASR, a tool-calling LLM,
   TTS) with eyes: the newest head-camera frame goes with every LLM call, and a skill's outcome starts a round of its
-  own when nothing else is going on (so it can say "done", or that the grasp failed).
+  own when nothing else is going on (so it can say "done", or that the grasp failed). With ``hold_on_speech`` the
+  motion is an output stream like its speech: the same barge-in decision that cuts its speech pauses a running motion
+  (before the words are understood), and the model then resumes it, changes it or stops it.
 - ``RuleRobotAgent``: no model. It parses the user's words against the session's object list (``objects: full``:
   categories, colours, positions), acts, asks when a request fits several objects, stops when told, retries a failed
   grasp. A baseline and the policy the tests and smoke runs use; ``wrong_first`` makes its first pick go to the
@@ -49,11 +51,21 @@ class CascadedRobotAgent(CascadedAgent):
     attached to the last user message (earlier pictures are not kept) — and a ``<call id>:done`` result reaches the
     model as a ``[robot]`` note. The note waits while tool acknowledgements are outstanding (it may not split a call
     from its result) and starts a round when the agent is neither listening to a user turn nor in a reply — at most
-    ``max_auto`` such rounds per user turn (a model that answers each report with another skill would loop)."""
+    ``max_auto`` such rounds per user turn (a model that answers each report with another skill would loop).
 
-    def __init__(self, spec: AgentSpec, asr, llm, tts, *, screen: str = CAMERA, max_auto: int = 2, **kw):
+    ``hold_on_speech``: a barge-in (the endpointer's ``barge_in_ms`` of voiced audio: the decision that cuts the
+    agent's speech) while a motion runs sends a ``pause()`` call ``hold_ms`` later; the model is told with a ``[robot]``
+    note and decides after the turn (``resume()``, another skill, ``stop()``). A turn too short to be transcribed (a
+    cough) resumes the motion. A better barge-in decision (e.g. semantic, on partial transcripts) serves both streams."""
+
+    def __init__(self, spec: AgentSpec, asr, llm, tts, *, screen: str = CAMERA, max_auto: int = 2, hold_on_speech: bool = False,
+                 hold_ms: int = 100, **kw):
         super().__init__(spec, asr, llm, tts, **kw)
-        self.screen, self.max_auto = screen, max_auto
+        self.screen, self.max_auto, self.hold_on_speech, self.hold_ms = screen, max_auto, hold_on_speech, hold_ms
+        self.moving = False  # a motion is running (acknowledged as started, its outcome not yet in)
+        self.paused = False
+        self._holds: list[Frame] = []  # reflex calls (pause / resume) to send; their results never enter the history
+        self._n_holds = 0
         self.auto = 0  # rounds the robot's reports started since the user last spoke
         self.started: set[str] = set()  # calls acknowledged as a motion that started
         self.frame: VideoFrame | None = None
@@ -62,6 +74,9 @@ class CascadedRobotAgent(CascadedAgent):
 
     def _system(self) -> str:
         return super()._system() + self.suffix
+
+    def busy(self) -> bool:
+        return super().busy() or bool(self._holds)
 
     def describe(self) -> dict:
         return {**super().describe(), "name": "cascaded ASR-VLM-TTS + robot skills", "sees": f"{self.screen} (newest frame with each call)"}
@@ -72,10 +87,20 @@ class CascadedRobotAgent(CascadedAgent):
             if f.stream == self.screen and isinstance(f.data, VideoFrame):
                 self.frame = f.data
             elif isinstance(f.data, ToolResult) and f.data.id.endswith(":done"):
+                self.moving = self.paused = False
                 self.notes.append((f.t, f"[robot] {f.data.content}"))
+            elif isinstance(f.data, ToolResult) and f.data.id.startswith("hold_"):
+                self._on_hold(f)
             else:
                 rest.append(f)
         out = await super().act(t, rest)
+        horizon, keep = t + self.spec.chunk_ms, []
+        for f in self._holds:
+            if f.t >= horizon:
+                keep.append(f)
+            else:
+                out.append(f if f.t >= t else Frame(f.stream, t, f.data))
+        self._holds = keep
         if self.notes and not self.awaiting:
             at = max(n[0] for n in self.notes)
             self.history += [{"role": "user", "content": text} for _, text in self.notes]
@@ -92,7 +117,37 @@ class CascadedRobotAgent(CascadedAgent):
         res: ToolResult = f.data
         if res.id in self.awaiting and not res.error and res.content.startswith("started "):
             self.started.add(res.id)
+            self.moving, self.paused = True, False
+        elif res.id in self.awaiting and not res.error and res.content.startswith(("paused ", "stopped")):
+            self.moving, self.paused = False, res.content.startswith("paused ")
         await super()._on_result(f)
+
+    # ---- the reflex
+
+    def _hold(self, t: int, name: str) -> None:
+        self._n_holds += 1
+        self._holds.append(Frame(CALL["agent"], t, ToolCall(f"hold_{self._n_holds}", name, {})))
+        self._event(t, "reflex", name=name)
+
+    def _hear(self, audio):
+        events = super()._hear(audio)
+        if self.hold_on_speech and self.moving and not self.paused:
+            barge = next((e[1] for e in events if e[0] == "barge"), None)
+            if barge is not None:
+                self._hold(barge + self.hold_ms, "pause")
+                self.paused = True
+        return events
+
+    def _on_hold(self, f: Frame) -> None:
+        res: ToolResult = f.data
+        if res.error or res.content == "nothing is moving":
+            self.paused = False if res.name == "pause" else self.paused
+            return
+        if res.name == "pause":
+            self.moving, self.paused = False, True
+            self.notes.append((f.t, f"[robot] {res.content} (you paused it because the person started to speak)"))
+        else:
+            self.moving, self.paused = True, False
 
     async def _round(self, t0: int) -> None:
         """A round on the results of the calls just made — unless they only say the motions started: then the reply is
@@ -109,7 +164,10 @@ class CascadedRobotAgent(CascadedAgent):
 
     async def _on_endpoint(self, t_end: int, start: int, last_voiced: int) -> None:
         self.auto = 0
+        n = len(self.history)
         await super()._on_endpoint(t_end, start, last_voiced)
+        if self.paused and len(self.history) == n:  # nothing understood (too short): carry on
+            self._hold(t_end, "resume")
 
     async def _complete(self, messages: list[dict]) -> dict:
         if self.frame is not None:
