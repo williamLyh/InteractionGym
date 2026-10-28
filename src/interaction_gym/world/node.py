@@ -10,6 +10,17 @@ ticks the scene while something moves (idle otherwise), renders a chunk every ``
 | ``robot.motion``| ``Segment`` (``kind="motion"``) per skill, cut when stopped or pre-empted | scorers |
 | ``world.event`` | ``{"type": skill_started / grasped / missed / dropped / released / skill_done / skill_failed / stopped, ...}`` | the user, scorers |
 | ``user.view``   | ``refer.view``: what the picture shows, as data | the user, scorers (never the agent) |
+| ``robot.state`` | ``{"pos", "open", "holding"}``: proprioception (``actions: chunk``) | the agent |
+
+Two action interfaces (``actions``), as two granularities of the agent's action stream:
+
+- ``skill``: the agent calls skills (``put(object, target)``); the world expands each into a motion of seconds, as a
+  TTS expands a sentence into seconds of audio. Interrupting it takes a call (``stop`` / ``pause`` / another skill).
+- ``chunk``: the agent streams ``robot.action`` frames, one per step or whenever it changes: ``{"v": [vx, vy, vz]}``
+  (the gripper's velocity in m/s, capped at the scene's speed) and/or ``{"grip": "open" | "close"}``. A frame holds
+  until the next one, for at most ``action_hold_ms`` (then the arm stops: a stalled policy does not drive on). No skill
+  events exist here, so the world reads intent off the motion as an onlooker would — the gripper coming down on an
+  object (``pick``) or, holding one, over a place (``put``) — and reports it as ``skill_started`` (``inferred``).
 
 A rendered chunk lands ``render_latency`` after the chunk's last tick; the compute time of the renderer never moves the
 simulated clock. The camera picture and the user's view of it are published at the same time, from the same raster:
@@ -31,6 +42,8 @@ from .render import Camera, NativeRender, RenderBackend, rasterize
 from .scene import CARRY_Z, HOME, Scene, TabletopScene
 
 CAMERA, MOTION, EVENT, VIEW = "robot.camera", "robot.motion", "world.event", "user.view"
+ACTION, PROPRIO = "robot.action", "robot.state"
+WORKSPACE = ((-0.5, 0.5), (-0.1, 0.8), (0.0, 0.6))  # x, y, z bounds of the gripper (m)
 
 _OBJ = {"type": "object", "properties": {"object": {"type": "string", "description": "an object id"}}, "required": ["object"]}
 SKILLS = {
@@ -53,6 +66,12 @@ INSTRUCTIONS = ("You control a robot arm at a table and talk with a person who i
                 "call replaces the running one, and stop() halts the arm. So after a skill starts, wait for its outcome: call "
                 "another skill only when the person asks for something else or tells you to stop, or after a failure. If a request could mean several objects, ask "
                 "(you may point() at one) before acting.")
+CHUNK_INSTRUCTIONS = ("You control a robot arm at a table and talk with a person who is in the room but not in the picture. "
+                      "You see the robot's head camera and feel the arm (robot.state: the gripper's position, whether it is "
+                      "open and whether it holds something). You move the arm by streaming actions on robot.action: "
+                      "{\"v\": [vx, vy, vz]} sets the gripper's velocity (m/s; x to the robot's right, y away from it, z up) "
+                      "and {\"grip\": \"open\" | \"close\"} opens or closes it. An action holds until the next one for "
+                      "at most {hold} ms. If a request could mean several objects, ask before acting.")
 PAUSED = (" If the arm was paused while the person spoke, call resume() unless they asked for something else (then call that "
           "skill) or to stop (then call stop()).")
 
@@ -72,8 +91,9 @@ class RobotWorld(Node):
 
     def __init__(self, scene: Scene | None = None, render: RenderBackend | None = None, render_latency: Latency | None = None,
                  tick_ms: int = 33, render_every: int = 4, camera: Camera = Camera(), skills=("pick", "place", "put", "put_back", "point", "home", "stop"),
-                 objects: str = "ids", ack_ms: int = 0, min_px: int = 6):
+                 objects: str = "ids", ack_ms: int = 0, min_px: int = 6, actions: str = "skill", action_hold_ms: int = 300):
         assert objects in ("ids", "full", "none"), objects
+        assert actions in ("skill", "chunk"), f"actions is skill | chunk, not {actions!r}"
         unknown = set(skills) - set(SKILLS)
         assert not unknown, f"unknown skills {sorted(unknown)}; the skills are {', '.join(SKILLS)}"
         self.scene = scene or TabletopScene()
@@ -81,7 +101,8 @@ class RobotWorld(Node):
         self.render_latency = render_latency or Latency()
         self.tick_ms, self.render_every, self.camera = tick_ms, render_every, camera
         self.skills, self.objects, self.ack_ms, self.min_px = tuple(skills), objects, ack_ms, min_px
-        self.reads = (CALL["agent"],)
+        self.actions, self.action_hold_ms = actions, action_hold_ms
+        self.reads = (CALL["agent"],) + ((ACTION,) if actions == "chunk" else ())
         self._cache: dict = {}  # the static background per camera: deterministic, shared by every episode
 
     # ---- the session
@@ -95,11 +116,18 @@ class RobotWorld(Node):
             for oid, o in spec["objects"].items():
                 pos = state["scene"]["objects"][oid]["pos"]
                 full = self.objects == "full"
-                objs.append({"id": oid, "cls": o.cls, "color": o.color, **({"x": round(pos[0], 3), "y": round(pos[1], 3)} if full else {})})
+                objs.append({"id": oid, "cls": o.cls, "color": o.color, **({"x": round(pos[0], 3), "y": round(pos[1], 3), "h": o.height} if full else {})})
                 lines.append(f"- {oid}: a {o.color} {o.cls}" + (f" at x={pos[0]:+.2f} m, y={pos[1]:.2f} m (x < 0: on the left of the picture)" if full else ""))
-            places = [{"id": pid, "cls": p.cls, "color": p.color} for pid, p in spec["places"].items()]
+            places = [{"id": pid, "cls": p.cls, "color": p.color, **({"x": p.pos[0], "y": p.pos[1]} if self.objects == "full" else {})}
+                      for pid, p in spec["places"].items()]
             lines += [f"- {p['id']} (place): a {p['color']} {p['cls']}" for p in places]
             ctx |= {"objects": objs, "places": places}
+        if self.actions == "chunk":
+            ctx["action"] = {"stream": ACTION, "v_max": getattr(self.scene, "speed", 0.3), "hold_ms": self.action_hold_ms,
+                             "frame": "x right, y away from the robot, z up (m); the table top is z = 0", "workspace": WORKSPACE,
+                             "grip": ["open", "close"], "state": PROPRIO}
+            text = CHUNK_INSTRUCTIONS.replace("{hold}", str(self.action_hold_ms)) + ("\n\nObjects:\n" + "\n".join(lines) if lines else "")
+            return {"mode": "all", "instructions": text, "tools": [], "context": ctx}
         text = INSTRUCTIONS + (PAUSED if "resume" in self.skills else "") + ("\n\nObjects (ids for the skills):\n" + "\n".join(lines) if lines else "")
         return {"mode": "all", "instructions": text, "tools": [SKILLS[k] for k in self.skills], "context": ctx}
 
@@ -108,7 +136,8 @@ class RobotWorld(Node):
     def init_state(self, task, rng):
         st = {"scene": self.scene.reset(task, rng), "rng": rng, "skill": None, "ticks": 0, "chunk": [], "render": None,
               "camera": {"width": self.camera.width, "height": self.camera.height}, "t": 0, "seed": rng.getrandbits(31),
-              "lang": task.scenario.get("language", "en"), "last_view": None, "n_events": 0, "renders": []}
+              "lang": task.scenario.get("language", "en"), "last_view": None, "n_events": 0, "renders": [],
+              "act": None, "seg": None, "intent": None, "n_motions": 0}
         return st
 
     async def close(self, st):
@@ -134,6 +163,8 @@ class RobotWorld(Node):
         if st["render"] is None:  # the first picture, at the start
             st["render"] = await self.render.open({**st["scene"], "camera": st["camera"]}, st["seed"])
             out += await self._publish(st, t, [rasterize(st["scene"], self.camera, self._cache)])
+        if self.actions == "chunk":
+            return await self._step_chunk(st, t, inbox, out)
         for f in inbox:
             if isinstance(f.data, ToolCall):
                 out += await self._call(st, t, f.data)
@@ -344,6 +375,109 @@ class RobotWorld(Node):
                                     "call": sk["id"], **({"why": why} if why else {})}))
         return out
 
+    # ---- the chunk interface
+
+    async def _step_chunk(self, st, t, inbox, out) -> tuple[list[Frame], int | None]:
+        for f in inbox:
+            if f.stream == ACTION and isinstance(f.data, dict):
+                prev = (st["act"] or {}).get("v", [0.0, 0.0, 0.0])
+                v = f.data["v"] if "v" in f.data else prev  # a grip alone keeps the velocity
+                st["act"] = {"v": list(v), "grip": f.data.get("grip"), "t": f.t}
+                st.setdefault("next_tick", t)
+            elif isinstance(f.data, ToolCall):
+                out.append(Frame(RESULT["agent"], t + self.ack_ms, ToolResult(f.data.id, f.data.name, f"Error: this robot takes actions on {ACTION}, not skill calls", error=True)))
+        if st.get("next_tick") is not None and st["next_tick"] <= t:
+            out += await self._tick_chunk(st, t)
+        return out, st.get("next_tick")
+
+    def _velocity(self, st, t) -> list[float]:
+        a = st["act"]
+        if a is None or t - a["t"] > self.action_hold_ms:
+            return [0.0, 0.0, 0.0]
+        v = [float(x) for x in a["v"]][:3] + [0.0] * (3 - len(a["v"][:3]))
+        speed, vmax = math.hypot(*v), getattr(self.scene, "speed", 0.3)
+        return [x * vmax / speed for x in v] if speed > vmax else v
+
+    async def _tick_chunk(self, st, t) -> list[Frame]:
+        sc, out = st["scene"], []
+        g, a = sc["gripper"], st["act"] or {}
+        if a.get("grip") == "close" and g["open"]:
+            self.scene.command(sc, {"op": "grasp"})
+        elif a.get("grip") == "open" and not g["open"]:
+            self.scene.command(sc, {"op": "release"})
+        a.pop("grip", None)  # a grip is an event, not a hold
+        v = self._velocity(st, t)
+        to = [min(max(p + x * self.tick_ms / 1000, lo), hi) for p, x, (lo, hi) in zip(g["pos"], v, WORKSPACE)]
+        moving = math.dist(to, g["pos"]) > 1e-9
+        self.scene.command(sc, {"op": "move", "to": to} if moving else None)
+        events = self.scene.tick(sc, self.tick_ms)
+        st["ticks"] += 1
+        te = t + self.tick_ms
+        if moving and st["seg"] is None:
+            st["n_motions"] += 1
+            st["seg"] = Segment(f"m{st['n_motions']}", t, self.action_hold_ms, "move", kind="motion", label="move")
+            out.append(Frame(MOTION, t, st["seg"]))
+            held = g["held"]
+            out += self._intent(st, t, {"skill": "put", "target": held, "dest": None} if held else {"skill": "move", "target": None})
+        for ev in events:
+            it = st["intent"] or {}
+            out.append(Frame(EVENT, t, {**ev, "skill": it.get("skill", "move")}))
+            if ev["type"] == "grasped":
+                if it:
+                    out.append(Frame(EVENT, t, {"type": "skill_done", **it}))
+                out += self._intent(st, t, {"skill": "put", "target": ev["object"], "dest": None})  # carrying it somewhere
+            elif ev["type"] == "released" and it.get("skill") == "put":
+                out.append(Frame(EVENT, t, {"type": "skill_done", **it, "dest": ev.get("place") or it.get("dest")}))
+                st["intent"] = None
+            elif ev["type"] in ("missed", "grasp_empty", "dropped") and it:
+                out.append(Frame(EVENT, t, {"type": "skill_failed", **it, "why": ev["type"]}))
+                st["intent"] = None
+        out += self._infer(st, t, v)
+        if not moving and st["seg"] is not None:  # the arm came to rest: the motion ends here
+            seg = st["seg"]
+            st["seg"] = None
+            out.append(Frame(MOTION, te, Segment(seg.id, seg.t0, te - seg.t0, seg.data, kind="motion", label=seg.label)))
+            out.append(Frame(EVENT, te, {"type": "motion_stopped", "call": seg.id}))
+            if st["intent"]:
+                out.append(Frame(EVENT, te, {"type": "skill_stopped", **st["intent"]}))
+                st["intent"] = None
+        st["chunk"].append(rasterize(sc, self.camera, self._cache))
+        idle = not moving and not events
+        if len(st["chunk"]) >= self.render_every or idle:
+            out += await self._publish(st, te, st["chunk"])
+            st["chunk"] = []
+        if idle:
+            st.pop("next_tick", None)
+        else:
+            st["next_tick"] = te
+        return out
+
+    def _intent(self, st, t, what: dict, call: str | None = None) -> list[Frame]:
+        if call is None:
+            st["n_events"] += 1
+            call = f"i{st['n_events']}"
+        st["intent"] = {**what, "call": call, "inferred": True}
+        return [Frame(EVENT, t, {"type": "skill_started", **st["intent"]})]
+
+    def _infer(self, st, t, v) -> list[Frame]:
+        """What an onlooker reads off the motion (``skill_started``, ``inferred``): any motion is ``move``; coming down
+        on an object, ``pick`` it; holding one, ``put`` it — and where, once it comes down over a place."""
+        sc = st["scene"]
+        g, spec, it = sc["gripper"], sc["spec"], st["intent"] or {}
+        if v[2] >= 0 or -v[2] < math.hypot(v[0], v[1]):  # coming down, not passing by
+            return []
+        x, y, z = g["pos"]
+        if g["held"] is None and g["open"] and it.get("skill") in (None, "move"):
+            for k, o in sc["objects"].items():
+                top = o["pos"][2] + spec["objects"][k].height
+                if spec["objects"][k].movable and math.hypot(x - o["pos"][0], y - o["pos"][1]) < 0.06 and z < top + 0.12:
+                    return self._intent(st, t, {"skill": "pick", "target": k})
+        elif g["held"] is not None and it.get("skill") == "put" and it.get("dest") is None:
+            for k, p in spec["places"].items():
+                if math.hypot(x - p.pos[0], y - p.pos[1]) < p.radius:
+                    return self._intent(st, t, {"skill": "put", "target": g["held"], "dest": k}, call=it["call"])
+        return []
+
     # ---- pictures
 
     async def _publish(self, st, t, rasters) -> list[Frame]:
@@ -355,6 +489,9 @@ class RobotWorld(Node):
         if info:
             st["renders"].append({"t": t, **info})
         out = [Frame(CAMERA, at, VideoFrame(frames[-1], self.render.name, info.get("note", "")))]
+        if self.actions == "chunk":
+            g = st["scene"]["gripper"]
+            out.append(Frame(PROPRIO, t, {"pos": [round(p, 4) for p in g["pos"]], "open": g["open"], "holding": g["held"] is not None}))
         if v != st["last_view"]:
             st["last_view"] = v
             out.append(Frame(VIEW, at, v))

@@ -374,6 +374,25 @@ What exists, where it departs from the plan above, and what is open.
 | Scoring | `scorer/robot_outcome` | success also requires no other object moved |
 | Agents | `agent/robot_vlm`, `agent/robot_rules` | the rule baseline halts the arm on "wait / no / 等一下 / 不对" mid-utterance |
 | Kernel-side | `user.py`, `behaviours.py`, `traj.py` | `UserSim(perceives=)`, `Behaviour.perceive`, `perceived` passed to sources, `ep["world"]`; motions are not turns |
+| Action granularity | `node/robot_world` `actions: skill \| chunk` | see §10.1 |
+| Interrupting a motion | `pause` / `resume` skills; `agent/robot_cascaded` `hold_on_speech` | the barge-in that cuts the cascade's speech pauses its running motion; the VLM resumes, changes or stops it once it has the words |
+
+### 10.1 The action stream and its granularity
+
+The agent has two output streams, speech and action, on the same step (`chunk_ms` of the controlled role, set by
+what the agent model needs). Both are interrupted by the same barge-in decision. What differs between agents is how
+much one decision covers:
+
+| `actions` | the agent emits | expanded by | fits |
+|---|---|---|---|
+| `skill` | a skill call, `put(apple, sink)` | the world: a motion of seconds, as a TTS expands a sentence | a cascaded LLM (~1 s a call) |
+| `chunk` | `robot.action` every step: `{"v": [vx, vy, vz]}` (m/s), `{"grip": "open" \| "close"}`; feels the arm on `robot.state` | nothing: the world applies it each tick; an action holds at most `action_hold_ms`, then the arm stops | an end-to-end omni / VLA model emitting action tokens with its audio |
+
+With `chunk` there are no skill events, so the world reads intent off the motion as an onlooker would (any motion is
+`move`; coming down on an object is `pick`; holding one is `put`, and where once it comes down over a place) and
+reports it as `skill_started` with `inferred: true`. The user's behaviours and the scorer run unchanged.
+`agent/robot_servo` (bundle `robot_voice_chunk`) is the rule agent servoing its own skills on `robot.state`; it solves
+all eight task kinds. A step-level `primitive` granularity (`move_to`, `grasp`) can sit between the two if needed.
 
 **Results so far** (rule baseline, `ig run robot_voice --seeds 0,1`): 32/32 episodes succeed, ~1 s wall each. With
 `agent.wrong_first=true`: the user corrects after ~0.6 s; the arm stops ~0.6 s later.

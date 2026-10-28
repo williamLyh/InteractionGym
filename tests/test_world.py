@@ -462,3 +462,51 @@ def test_a_barge_in_pauses_the_arm_like_it_cuts_speech(monkeypatch):
     (r,) = out["reactions"]
     assert out["success"] and r["cut"] and r["stop_ms"] <= barge + 100, r
     assert any(e["type"] == "skill_paused" for e in ep["world"]["events"])
+
+
+# ---------------------------------------------------------------- the chunk interface (actions: chunk)
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_every_kind_of_task_is_solved_streaming_actions(kind):
+    """The rule agent servoing its own skills on robot.state, one robot.action per step: the same tasks as with skill
+    calls, the user reacting to what it reads off the motion."""
+    ep, env, agent = run(f"{kind}-en", bundle="robot_voice_chunk")
+    out = ep["eval"]["outcome"]
+    assert out["success"], (kind, out)
+    assert not any(t.get("text", "").startswith("It's not done yet") for t in ep["turns"])  # it saw the arm working
+    calls = [f for f in env.log if f.stream == "policy.tool_call"]
+    assert not calls and any(f.stream == "robot.action" for f in env.log)
+    if kind == "ambiguous":
+        assert out["clarified"]
+    if kind in ("miss", "slip"):
+        (f,) = out["failures"]
+        assert f["reported_ms"] is not None and f["reported_ms"] < 4000
+    if kind == "change":
+        (r,) = out["reactions"]
+        assert r["label"] == "change_mind" and r["cut"] and r["stop_ms"] < 1000
+
+
+def test_streaming_actions_a_wrong_pick_is_corrected_and_put_back():
+    ep, env, agent = run("spatial-zh", "agent.wrong_first=true", bundle="robot_voice_chunk")
+    out = ep["eval"]["outcome"]
+    (r,) = out["reactions"]
+    assert out["success"] and r["label"] == "correct_target" and r["cut"] and r["stop_ms"] < 1000
+    inferred = [e for e in ep["world"]["events"] if e["type"] == "skill_started" and e.get("skill") == "pick"]
+    assert inferred[0]["inferred"] and inferred[0]["target"] != out["goal"]["object"]  # read off the motion
+
+
+def test_a_stalled_action_stream_stops_the_arm():
+    world = RobotWorld(actions="chunk", action_hold_ms=300)
+    st = world.init_state(SCENE, random.Random(0))
+    asyncio.run(world.step(st, 0, []))
+    out, wake = asyncio.run(world.step(st, 0, [Frame("robot.action", 0, {"v": [0.2, 0.0, 0.0]})]))
+    assert any(f.stream == "robot.state" for f in out) or wake is not None
+    x0 = st["scene"]["gripper"]["pos"][0]
+    t = wake
+    while wake is not None and t < 2000:
+        out, wake = asyncio.run(world.step(st, t, []))
+        t = wake if wake is not None else t
+    moved = st["scene"]["gripper"]["pos"][0] - x0
+    assert wake is None and 0.05 < moved < 0.2 * 0.40  # ~300 ms at 0.2 m/s, then it holds still
+    assert world.session(SCENE, st)["tools"] == [] and world.session(SCENE, st)["context"]["action"]["hold_ms"] == 300

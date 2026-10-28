@@ -106,6 +106,8 @@ class RobotWorldConfig:
     objects: str = "ids"  # what the session says about the objects: ids | full | none
     speed: float = 0.30  # m/s
     ack_ms: int = 0
+    actions: str = "skill"  # skill (skill calls, expanded by the world) | chunk (a robot.action stream)
+    action_hold_ms: int = 300
 
 
 @plugin("node", "robot_world", config=RobotWorldConfig, refs=("render", "render_latency"))
@@ -120,7 +122,7 @@ def robot_world(ctx, cfg: RobotWorldConfig):
     try:
         return RobotWorld(TabletopScene(speed=cfg.speed), ctx[cfg.render] if cfg.render else None,
                           ctx[cfg.render_latency] if cfg.render_latency else None, cfg.tick_ms, cfg.render_every, Camera(**cam),
-                          tuple(cfg.skills), cfg.objects, cfg.ack_ms)
+                          tuple(cfg.skills), cfg.objects, cfg.ack_ms, actions=cfg.actions, action_hold_ms=cfg.action_hold_ms)
     except (AssertionError, TypeError) as e:
         raise PluginError(f"node/robot_world: {e}") from None
 
@@ -231,6 +233,16 @@ def robot_rules(ctx, cfg: RulesConfig):
 
     spec = ctx["controlled"].spec
     return Factory(lambda ep: RuleRobotAgent(spec, cfg.think_ms, cfg.wps, cfg.wrong_first, cfg.retries), name="RuleRobotAgent")
+
+
+@plugin("agent", "robot_servo", requires=("controlled",), config=RulesConfig)
+def robot_servo(ctx, cfg: RulesConfig):
+    """``agent/robot_rules`` streaming actions (``node/robot_world`` with ``actions: chunk``): it servos its own skills
+    on ``robot.state`` (needs ``objects: full``)."""
+    from ...world.agents import ServoRobotAgent
+
+    spec = ctx["controlled"].spec
+    return Factory(lambda ep: ServoRobotAgent(spec, cfg.think_ms, cfg.wps, cfg.wrong_first, cfg.retries), name="ServoRobotAgent")
 
 
 @plugin("agent", "robot_vlm", requires=("controlled",), refs=("llm", "tts"))

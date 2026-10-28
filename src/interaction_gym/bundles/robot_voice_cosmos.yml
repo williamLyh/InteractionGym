@@ -7,7 +7,12 @@
 - extends: robot_voice_cascaded
 
 - id: world
-  config: {render: render, render_latency: render_latency, objects: ids, camera: {width: 736, height: 544}}
+  config:
+    render: render
+    render_latency: render_latency
+    objects: ids
+    camera: {width: 736, height: 544}
+    skills: [pick, place, put, put_back, point, home, stop, pause, resume]
 
 - id: driver
   config:

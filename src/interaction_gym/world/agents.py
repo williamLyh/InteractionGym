@@ -7,6 +7,9 @@
   own when nothing else is going on (so it can say "done", or that the grasp failed). With ``hold_on_speech`` the
   motion is an output stream like its speech: the same barge-in decision that cuts its speech pauses a running motion
   (before the words are understood), and the model then resumes it, changes it or stops it.
+- ``ServoRobotAgent``: ``RuleRobotAgent`` on the chunk interface (``actions: chunk``): it expands its own skills into
+  a velocity / grip action every step, servoing on the arm's proprioception (``robot.state``) — the expansion the
+  world does for skill calls, moved into the agent. A baseline for agents that stream actions.
 - ``RuleRobotAgent``: no model. It parses the user's words against the session's object list (``objects: full``:
   categories, colours, positions), acts, asks when a request fits several objects, stops when told, retries a failed
   grasp. A baseline and the policy the tests and smoke runs use; ``wrong_first`` makes its first pick go to the
@@ -15,6 +18,7 @@
 
 from __future__ import annotations
 
+import math
 import re
 
 from ..agents.cascaded import CascadedAgent
@@ -22,7 +26,8 @@ from ..agents.watcher import ScreenToolAgent, _image
 from ..core import AgentSpec, Chunk, Frame, Segment
 from ..tools import CALL, ToolCall, ToolResult
 from ..video import VideoFrame
-from .node import CAMERA
+from .node import ACTION, CAMERA, PROPRIO
+from .scene import CARRY_Z, HOME
 from .refer import CLS_ZH, COLOR_ZH
 
 
@@ -329,3 +334,120 @@ class RuleRobotAgent:
         out.append(self._say(t, "好的。" if zh else "Okay."))
         out.append(self._call(t, "put", object=objs[0]["id"], target=place["id"]))
         return out
+
+
+class ServoRobotAgent(RuleRobotAgent):
+    """``RuleRobotAgent`` streaming actions: a skill becomes waypoints (above the object, down, close, lift, over the
+    place, down, open, lift) that it servos to, one ``robot.action`` per step, on the latest ``robot.state``. A grasp
+    that closes on nothing, or a held object that is no longer held, fails the skill (as the world's skill would).
+    Needs ``objects: full`` (positions and heights)."""
+
+    def __init__(self, spec: AgentSpec, *a, tol: float = 0.004, **kw):
+        super().__init__(spec, *a, **kw)
+        self.tol = tol
+        self.arm: dict | None = None  # the latest robot.state
+        self.plan: list[dict] = []
+        self.job: ToolCall | None = None
+        self.wait = 0  # steps to let a grip settle
+        self.vmax = 0.3
+        self.carrying: tuple | None = None  # (id, x, y, h): what it picked, and from where
+
+    def describe(self) -> dict:
+        return {**super().describe(), "name": "ServoRobotAgent", "actions": "chunk"}
+
+    def _call(self, t: int, name: str, **args) -> Frame:
+        frame = super()._call(t, name, **args)  # (the trace and ``running``)
+        self.job, self.plan, self.wait = (None, [], 0) if name == "stop" else (frame.data, self._waypoints(name, args), 0)
+        return Frame(ACTION, t, {})  # a placeholder: the step's action is computed from the plan
+
+    def _waypoints(self, name: str, args: dict) -> list[dict]:
+        objs = {o["id"]: o for o in self.objects}
+        places = {p["id"]: p for p in self.places}
+        held = self.carrying[0] if self.carrying and (self.arm or {}).get("holding") else None
+        steps, oid = [], args.get("object")
+        if self.arm is not None and not self.arm["open"] and held is None:  # closed on nothing (a miss, a slip): open first
+            steps.append({"grip": "open"})
+        if held is not None and held != oid and name in ("pick", "put", "put_back"):  # holding the wrong one: put it back
+            _, x, y, h = self.carrying
+            steps += [{"to": (x, y, CARRY_Z + h), "holds": True}, {"to": (x, y, h + 0.02), "holds": True},
+                      {"grip": "open", "moved": (held, x, y)}, {"to": (x, y, CARRY_Z + h)}]
+            held = None
+        if name in ("pick", "put") and oid in objs and held is None:
+            o = objs[oid]
+            steps += [{"to": (o["x"], o["y"], o["h"] + 0.10)}, {"to": (o["x"], o["y"], o["h"])}, {"grip": "close", "obj": oid},
+                      {"to": (o["x"], o["y"], CARRY_Z + o["h"]), "holds": True}]
+        if name in ("place", "put") and args.get("target") in places:
+            p, h = places[args["target"]], (objs.get(oid) or {}).get("h", 0.1)
+            steps += [{"to": (p["x"], p["y"], CARRY_Z + h), "holds": True}, {"to": (p["x"], p["y"], h + 0.02), "holds": True},
+                      {"grip": "open", "moved": (oid or held, p["x"], p["y"])}, {"to": (p["x"], p["y"], CARRY_Z + h)}]
+        if name == "point" and oid in objs:
+            o = objs[oid]
+            steps.append({"to": (o["x"], o["y"], o["h"] + 0.12)})
+        if name == "home":
+            steps.append({"to": HOME})
+        return steps
+
+    def act(self, t: int, obs: list[Frame]) -> list[Frame]:
+        rest = []
+        for f in obs:
+            if f.stream == PROPRIO:
+                self.arm = f.data
+            elif f.stream == "session" and (f.data.context or {}).get("action"):
+                self.vmax = f.data.context["action"].get("v_max", self.vmax)
+                rest.append(f)
+            else:
+                rest.append(f)
+        done = self._servo(t)
+        out = super().act(t, rest + (done or []))
+        return [f for f in out if f.stream != ACTION] + [self._action(t)]  # one action a step, from the plan as it now is
+
+    def _servo(self, t: int) -> list[Frame] | None:
+        """Advance the plan on the latest state; a finished or failed job comes back as its ``:done`` result."""
+        if self.job is None or self.arm is None:
+            return None
+        if self.plan and self.plan[0].get("holds") and self.wait == 0 and not self.arm["holding"] and "grip" not in self.plan[0]:
+            return self._finish(t, f"{self.job.name} failed: the gripper is empty", error=True)
+        while self.plan:
+            s = self.plan[0]
+            if "grip" in s:
+                if self.wait == 0:
+                    self.wait = 2
+                    return None
+                self.wait -= 1
+                if self.wait > 0:
+                    return None
+                if s["grip"] == "close" and not self.arm["holding"]:
+                    return self._finish(t, f"{self.job.name} failed: the grasp missed", error=True)
+                if s["grip"] == "close":
+                    o = next(o for o in self.objects if o["id"] == s["obj"])
+                    self.carrying = (o["id"], o["x"], o["y"], o["h"])
+                if s["grip"] == "open":
+                    self.carrying = None
+                if "moved" in s:
+                    oid, x, y = s["moved"]
+                    for o in self.objects:
+                        if o["id"] == oid:
+                            o["x"], o["y"] = x, y
+                self.plan.pop(0)
+                continue
+            if math.dist(self.arm["pos"], s["to"]) <= self.tol:
+                self.plan.pop(0)
+                continue
+            return None
+        return self._finish(t, f"{self.job.name} finished")
+
+    def _finish(self, t: int, text: str, error: bool = False) -> list[Frame]:
+        job, self.job, self.plan, self.wait = self.job, None, [], 0
+        return [Frame("tool.result", t, ToolResult(f"{job.id}:done", job.name, text, error=error))]
+
+    def _action(self, t: int) -> Frame:
+        if self.job is None or not self.plan or self.arm is None:
+            return Frame(ACTION, t, {"v": [0.0, 0.0, 0.0]})
+        s = self.plan[0]
+        if "grip" in s:
+            return Frame(ACTION, t, {"v": [0.0, 0.0, 0.0], **({"grip": s["grip"]} if self.wait == 2 else {})})
+        e = [b - a for a, b in zip(self.arm["pos"], s["to"])]
+        d = math.hypot(*e)
+        step_s = self.spec.chunk_ms / 1000
+        speed = min(self.vmax, d / step_s)
+        return Frame(ACTION, t, {"v": [x / d * speed for x in e] if d > 0 else [0.0, 0.0, 0.0]})

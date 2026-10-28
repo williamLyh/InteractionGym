@@ -69,7 +69,7 @@ def robot_outcome(ep: dict, env, agent=None, report_ms: int = 4000) -> dict:
             m = max(running, key=lambda m: m.t0)
             ended = m.end
             call = m.id.split("~")[0]  # a resumed motion: "<call id>~<n>"
-            nxt = [e for t, e in events if t >= at and e.get("call") == call and e.get("type") in ("skill_stopped", "skill_preempted", "skill_paused")]
+            nxt = [e for t, e in events if t >= at and e.get("call") == call and e.get("type") in ("skill_stopped", "skill_preempted", "skill_paused", "motion_stopped")]
             r |= {"motion": what[m.id], "cut": bool(nxt), "stop_ms": (ended - at) if nxt else None}
         reactions.append(r)
 

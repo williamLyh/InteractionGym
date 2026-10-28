@@ -1600,6 +1600,9 @@ class UserSim(Node):
                     break
         frames, wake = out if out is not None else await self._react(st, t)
         nxt = None if st["done"] else min((d for d in (beh.due(st, t) for beh in self.behaviours) if d is not None), default=None)
+        if nxt is not None and nxt <= t and self._busy(st, t):  # due but the user is busy: retry when its own turn ends
+            last = self._last_end(st)  # (pending / planned turns wake it by themselves); never a wake at t, which spins
+            nxt = last.end if last is not None and last.end > t else None
         if nxt is not None:
             wake = nxt if wake is None else min(wake, nxt)
         return sounds + frames, wake
