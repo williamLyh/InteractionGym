@@ -273,13 +273,14 @@ def robot_vlm(ctx, kw: dict):
 
 LANG = {"zh": ("Chinese", "zh", "serena", "Always speak Chinese (Mandarin)."), "en": ("English", "en", "aiden", "Always speak English.")}
 SPOKEN = (" Your words are spoken aloud: one or two short sentences, no lists or markdown. Say briefly what you are about "
-          "to do, then call the skill; when a skill finishes or fails, tell the person in a few words. Do not call home() or "
+          "to do, then call the skill (at most one per reply; the next once it has finished); when a skill finishes or fails, tell the person in a few words. Do not call home() or "
           "another skill after a task is done unless the person asks.")
 TERSE = {"en": (" Your words are spoken aloud; keep them very short, a few words: \"OK.\" before a skill, \"Done.\" when it "
-                "finishes, \"I missed it, trying again.\" after a failure, one short question when unsure. Do not call home() or "
+                "finishes, \"I missed it, trying again.\" after a failure, one short question when unsure. Call at most one skill per "
+                "reply; call the next once it has finished. Do not call home() or "
                 "another skill after a task is done unless the person asks."),
          "zh": (" 你的话会被念出来，要非常简短，几个字即可：调用技能前说\"好的\"，完成后说\"放好了\"，失败后说\"没抓住，我再试一次\"，"
-                "不确定时只问一句。任务完成后，除非对方要求，不要再调用 home() 或其他技能。")}
+                "不确定时只问一句。每次回复最多调用一个技能，等它完成再调用下一个。任务完成后，除非对方要求，不要再调用 home() 或其他技能。")}
 
 
 @plugin("agent", "robot_cascaded", requires=("controlled",), refs=("asr", "llm", "tts"))

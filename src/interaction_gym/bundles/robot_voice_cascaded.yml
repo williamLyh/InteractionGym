@@ -48,6 +48,7 @@
     latency: {}
     style: terse
     hold_on_speech: true
+    max_auto: 3   # rounds the robot's reports may start per user turn (a put_back, then the put)
 
 - id: world
   config:

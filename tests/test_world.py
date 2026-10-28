@@ -510,3 +510,18 @@ def test_a_stalled_action_stream_stops_the_arm():
     moved = st["scene"]["gripper"]["pos"][0] - x0
     assert wake is None and 0.05 < moved < 0.2 * 0.40  # ~300 ms at 0.2 m/s, then it holds still
     assert world.session(SCENE, st)["tools"] == [] and world.session(SCENE, st)["context"]["action"]["hold_ms"] == 300
+
+
+def test_the_cascaded_robot_sends_one_skill_per_reply(monkeypatch):
+    from interaction_gym.core import AgentSpec
+    from interaction_gym.world.agents import CascadedRobotAgent
+
+    async def seen(self, messages):
+        return {"content": "OK.", "tool_calls": [{"name": "put_back", "arguments": {}}, {"name": "put", "arguments": {"object": "a", "target": "b"}}],
+                "completion_tokens": 5, "wall_ms": 1}
+
+    monkeypatch.setattr(CascadedRobotAgent, "_complete_seen", seen)
+    agent = CascadedRobotAgent(AgentSpec(audio="user.audio", sr=16000), None, None, None)
+    res = asyncio.run(agent._complete([{"role": "user", "content": "go"}]))
+    assert [c["name"] for c in res["tool_calls"]] == ["put_back"]
+    assert any(e["kind"] == "dropped_calls" and e["dropped"] == ["put"] for e in agent.events)

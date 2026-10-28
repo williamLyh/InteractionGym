@@ -175,6 +175,14 @@ class CascadedRobotAgent(CascadedAgent):
             self._hold(t_end, "resume")
 
     async def _complete(self, messages: list[dict]) -> dict:
+        res = await self._complete_seen(messages)
+        calls = res.get("tool_calls") or []
+        if len(calls) > 1:  # one skill at a time: a second call would cut the first; the rest waits for its outcome
+            self._event(0, "dropped_calls", kept=calls[0].get("name"), dropped=[c.get("name") for c in calls[1:]])
+            res = {**res, "tool_calls": calls[:1]}
+        return res
+
+    async def _complete_seen(self, messages: list[dict]) -> dict:
         if self.frame is not None:
             messages = list(messages)
             last = messages[-1]
