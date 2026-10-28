@@ -196,17 +196,19 @@ def _first_sentence_frac(text: str) -> float:
 class CascadedAgent:
     """See the module docstring. ``asr``: a ``Transcriber``; ``llm``: a ``ToolChat``; ``tts``: a ``Speech``.
     ``instructions`` replaces the session's instructions as the system prompt (the session's tools are used
-    either way). ``seed`` goes into every LLM request."""
+    either way). ``seed`` goes into every LLM request. ``speak``: how the TTS says every line (its ``instructions``,
+    e.g. the pace); None: as the voice does by default."""
 
     def __init__(self, spec: AgentSpec, asr, llm: ToolChat, tts, *, instructions: str | None = None, voice: str = "aiden",
                  language: str | None = "English", endpointing: Endpointing = Endpointing(), latency: LatencyModel = LatencyModel(),
                  seed: int = 0, cache: dict | None = None, max_rounds: int = 6, asr_language: str | None = "en",
-                 out_sr: int = 16000):
+                 out_sr: int = 16000, speak: str | None = None):
         assert spec.audio, "the cascaded agent listens to the microphone: AgentSpec(audio=...)"
         self.spec, self.asr, self.llm, self.tts = spec, asr, llm, tts
         self.instructions, self.voice, self.language, self.asr_language = instructions, voice, language, asr_language
         self.ep, self.lat, self.seed, self.max_rounds, self.out_sr = endpointing, latency, seed, max_rounds, out_sr
         self.cache = cache if cache is not None else {}
+        self.speak = speak
         self.session = Session()
         self.history: list[dict] = []
         self.events: list[dict] = []
@@ -238,7 +240,7 @@ class CascadedAgent:
         return {"name": "cascaded ASR-LLM-TTS", "kind": "cascaded", "model": getattr(self.llm, "model", type(self.llm).__name__),
                 "type": "cascaded", "endpointing": self.ep.__dict__, "latency_model": self.lat.__dict__,
                 "llm": self.llm.describe(), "asr": getattr(self.asr, "model", type(self.asr).__name__),
-                "tts": {"model": getattr(self.tts, "model", type(self.tts).__name__), "voice": self.voice},
+                "tts": {"model": getattr(self.tts, "model", type(self.tts).__name__), "voice": self.voice, **({"speak": self.speak} if self.speak else {})},
                 "seed": self.seed, "max_rounds": self.max_rounds, "system_prompt": self._system()}
 
     def _event(self, t: int, kind: str, **kw) -> None:
@@ -264,11 +266,14 @@ class CascadedAgent:
             self.cache[k] = await self.llm.complete(messages, tools, seed=self.seed)
         return self.cache[k]
 
+    def _tts_key(self, text: str) -> str:
+        return _key("tts", getattr(self.tts, "model", ""), text, self.voice, self.language, *([self.speak] if self.speak else []))
+
     async def _synth(self, text: str) -> tuple[Audio, int]:
-        k = _key("tts", getattr(self.tts, "model", ""), text, self.voice, self.language)
+        k = self._tts_key(text)
         if k not in self.cache:
             t0 = time.monotonic()
-            audio = await self.tts.synth(text, self.voice, None, language=self.language)
+            audio = await self.tts.synth(text, self.voice, self.speak, language=self.language)
             if audio.sr != self.out_sr:
                 audio = audio.resample(self.out_sr)
             self.cache[k] = (audio, round((time.monotonic() - t0) * 1000))

@@ -24,7 +24,7 @@ import re
 
 import time
 
-from ..agents.cascaded import CascadedAgent, _key
+from ..agents.cascaded import CascadedAgent
 from ..agents.watcher import ScreenToolAgent, _image
 from ..core import AgentSpec, Chunk, Frame, Segment
 from ..tools import CALL, ToolCall, ToolResult
@@ -174,10 +174,10 @@ class CascadedRobotAgent(CascadedAgent):
         n = len(_CJK.findall(text))
         if not self.min_cps or n < 4 or n / (audio.dur_ms / 1000) >= self.min_cps:
             return audio, wall
-        k = _key("tts", getattr(self.tts, "model", ""), text, self.voice, self.language)
+        k = self._tts_key(text)
         for i in range(self.slow_retries):
             t0 = time.monotonic()
-            again = await self.tts.synth(text, self.voice, None, language=self.language)
+            again = await self.tts.synth(text, self.voice, self.speak, language=self.language)
             if again.sr != self.out_sr:
                 again = again.resample(self.out_sr)
             wall += round((time.monotonic() - t0) * 1000)
