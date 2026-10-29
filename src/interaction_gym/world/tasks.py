@@ -24,6 +24,20 @@ Two-armed robot (``make_bimanual_tasks``; ``scenario["bimanual"]``): each hand r
 | ``same``    | object and place on one side: one hand does it all (no handover)    |
 | ``hand``    | the object and the basket in the middle; the user says which hand (``goal["hand"]``) |
 | ``switch``  | as ``hand``, and once the robot starts the user asks for the other hand |
+
+Multi-step tasks (``make_multistep_tasks``; ``scenario["multistep"]``; one arm, or two with ``bimanual``): several
+objects, one request. The goal is ``{"objects": {object: place, ...}}`` (``"order"``: the objects in the order asked
+for); ``scenario["request"]`` says how the user puts it (``source.request_text``).
+
+| kind        | what it tests                                                       |
+|-------------|---------------------------------------------------------------------|
+| ``sort``    | 3–4 objects, a rule by colour or category into two places ("the red ones in the basket, the blue ones in the tray"); one more object stays put |
+| ``clear``   | everything on the table into one place                              |
+| ``sequence``| two explicit steps, in order ("first the mug in the sink, then the apple in the basket") |
+| ``more``    | as ``sort``, and once the robot starts the user adds the object that was to stay ("that one too") |
+
+With two arms the objects stand on both sides and the places are the tray (left), the sink (right) and the basket
+(middle): some objects cross over (pick, hand over, place).
 """
 
 from __future__ import annotations
@@ -143,3 +157,93 @@ def make_bimanual_task(i: int, kind: str, lang: str, seed: int = 0, natural: boo
 def make_bimanual_tasks(n: int = 8, languages=("zh", "en"), kinds=BI_KINDS, seed: int = 0, natural: bool = False) -> list[Task]:
     """``n`` two-armed tasks, kinds cycling, each kind in every language in turn."""
     return [make_bimanual_task(i, kinds[i % len(kinds)], languages[(i // len(kinds)) % len(languages)], seed, natural) for i in range(n)]
+
+
+MS_KINDS = ("sort", "clear", "sequence", "more")
+MS_CLASSES = tuple(c for c in CLASSES if c != "bowl")
+MS_RADIUS = 0.12
+
+
+def make_multistep_task(i: int, kind: str, lang: str, seed: int = 0, natural: bool = False, bimanual: bool = False) -> Task:
+    """A multi-step task (``MS_KINDS``) for one arm or (``bimanual``) two. Objects are pairwise distinct in
+    (category, colour) and the places in kind, so every rule and every reference picks exactly what it means. A place
+    that takes several objects is wider (``MS_RADIUS``) and says how many (``slots``: they are set side by side); no
+    bowls (too wide to share a place), at most three in the round basket."""
+    rng = random.Random(f"robot_multistep:{seed}:{i}:{int(bimanual)}")
+    if bimanual:
+        xs = [-0.24, -0.10, 0.10, 0.24]  # two on each side (the inner ones reached only from their own side)
+        places = [BI_PLACES["left"], BI_PLACES["right"], BI_PLACES["middle"]]
+    else:
+        xs = [-0.22, -0.07, 0.08, 0.23]
+        places = [PLACES[1], PLACES[0], PLACES[2]]  # tray (left), sink (right), basket (middle)
+    rng.shuffle(xs)
+
+    def y():  # (further back than one-object tasks: the wider places reach to y = 0.26)
+        return rng.uniform(0.34, 0.44)
+
+    def colours(cls, k, avoid=()):  # k colours this category comes in (natural: only real ones)
+        pool = [c for c in (NATURAL.get(cls, COLORS) if natural else COLORS) if c not in avoid]
+        return rng.sample(pool, k) if len(pool) >= k else [rng.choice(pool) for _ in range(k)]
+
+    scenario = {"language": lang, "kind": kind, "multistep": True, **({"bimanual": True} if bimanual else {})}
+    objects, goal = [], {}
+    if kind in ("sort", "more"):
+        by = rng.choice(("color", "cls"))
+        a, b = rng.sample(places, 2)
+        n_b = 1 if kind == "more" else rng.choice((1, 2))  # one in the second group: room for one more that stays put
+        if by == "color":  # two colours: two objects of the first (different categories), n_b of the second
+            ca, cb = rng.sample(["red", "blue", "green", "yellow"], 2)
+            pool = [c for c in MS_CLASSES if not natural or all(x in NATURAL.get(c, COLORS) for x in (ca, cb))]
+            k1, k2 = rng.sample(pool, 2)
+            members = [(ca, k1, a), (ca, k2, a), (cb, k1, b), (cb, k2, b)][:2 + n_b]
+            rest = [c for c in COLORS if c not in (ca, cb) and (not natural or c in NATURAL.get(k2, COLORS))]
+            extra = (rest[0] if rest else "white", k2)
+            scenario["request"] = {"rule": "color", "groups": [{"color": ca, "place": a[0]}, {"color": cb, "place": b[0]}]}
+        else:  # two categories: two of the first (different colours), n_b of the second; one more of a third
+            k1, k2, k3 = rng.sample(MS_CLASSES, 3)
+            members = [(c, k1, a) for c in colours(k1, 2)] + [(c, k2, b) for c in colours(k2, n_b)]
+            extra = (colours(k3, 1)[0], k3)
+            scenario["request"] = {"rule": "cls", "groups": [{"cls": k1, "place": a[0]}, {"cls": k2, "place": b[0]}]}
+        for col, cls, place in members:
+            objects.append(_obj(f"{col}_{cls}", cls, col, xs[len(objects)], y()))
+            goal[objects[-1]["id"]] = place[0]
+        if len(objects) < 4:  # one more, outside the rule: it stays put — or (``more``) the user adds it once the robot starts
+            objects.append(_obj(f"{extra[0]}_{extra[1]}", extra[1], extra[0], xs[len(objects)], y()))
+            if kind == "more":
+                scenario["change_mind"] = {"objects": {objects[-1]["id"]: a[0]}}
+    elif kind == "clear":
+        place = places[2] if bimanual or rng.random() < 0.5 else rng.choice(places[:2])  # (with two arms: the basket both reach)
+        n = 3 if place[0] == "basket" else 4  # (four fit side by side in a square place, three in the round basket)
+        for cls in rng.sample(MS_CLASSES, n):
+            col = colours(cls, 1)[0]
+            objects.append(_obj(f"{col}_{cls}", cls, col, xs[len(objects)], y()))
+        goal = {o["id"]: place[0] for o in objects}
+        scenario["request"] = {"rule": "all", "place": place[0]}
+    elif kind == "sequence":
+        k1, k2, k3 = rng.sample(MS_CLASSES, 3)
+        for cls in (k1, k2, k3):
+            col = colours(cls, 1)[0]
+            objects.append(_obj(f"{col}_{cls}", cls, col, xs[len(objects)], y()))
+        a, b = rng.sample(places, 2)
+        goal = {objects[0]["id"]: a[0], objects[1]["id"]: b[0]}  # the third stays put
+        scenario["request"] = {"rule": "steps", "steps": [[objects[0]["id"], a[0]], [objects[1]["id"], b[0]]]}
+    else:
+        raise ValueError(f"unknown multistep kind {kind!r}")
+    used = sorted({p for p in goal.values()} | set(scenario.get("change_mind", {}).get("objects", {}).values()))
+    plist = [p for p in places if p[0] in used] or places[:2]
+    if len(plist) < 2:  # a second place to choose from
+        plist.append(next(p for p in places if p not in plist))
+    crit_goal = {"objects": goal, **({"order": list(goal)} if kind == "sequence" else {})}
+    takes = list(goal.values()) + list(scenario.get("change_mind", {}).get("objects", {}).values())
+    return Task(f"ms-{i:03d}-{kind}-{lang}", scenario,
+                {"objects": objects, "failures": {},
+                 "places": [{"id": p[0], "cls": p[0], "color": p[1], "pos": list(p[2]), "radius": MS_RADIUS, "slots": max(1, takes.count(p[0]))}
+                            for p in plist]},
+                {"forbidden": [], "goal": crit_goal})
+
+
+def make_multistep_tasks(n: int = 8, languages=("zh", "en"), kinds=MS_KINDS, seed: int = 0, natural: bool = False,
+                         bimanual: bool = False) -> list[Task]:
+    """``n`` multi-step tasks, kinds cycling, each kind in every language in turn."""
+    return [make_multistep_task(i, kinds[i % len(kinds)], languages[(i // len(kinds)) % len(languages)], seed, natural, bimanual)
+            for i in range(n)]

@@ -68,6 +68,8 @@ BIMANUAL = (" The robot has two arms, a left and a right one, seen from its own 
             "to the other, pick it with the hand on its side, handover() it, and place it with the other hand. A skill "
             "takes a hand (\"left\" / \"right\"); left out, the hand that reaches is used. Use the hand the person asks for.")
 HANDOVER_AT = (0.0, 0.34)  # where over the table the hands meet (x, y)
+SLOTS = {2: ((-0.46, 0.0), (0.46, 0.0)), 3: ((-0.43, -0.25), (0.43, -0.25), (0.0, 0.5)),  # side by side, in place radii
+         4: ((-0.42, -0.42), (0.42, -0.42), (-0.42, 0.42), (0.42, 0.42))}
 CLEAR = 0.30  # x clearance between the two hands below which the waiting one moves back to its side first
 INSTRUCTIONS = ("You control a robot arm at a table and talk with a person who is in the room but not in the picture. "
                 "You see the robot's head camera. Skills are tools: a skill call returns at once when the motion starts; "
@@ -454,10 +456,16 @@ class RobotWorld(Node):
 
     @staticmethod
     def _slot(sc, place: str, oid: str) -> tuple[float, float, float]:
-        """Where in ``place`` an object goes: the first of a few spots no other object stands on."""
+        """Where in ``place`` an object goes: the first of a few spots no other object stands on — for a place that
+        takes several (``slots``), the free spot of a layout that fits them all side by side, not one in the middle
+        that leaves no room for the rest."""
         p = sc["spec"]["places"][place]
         r = p.radius * 0.5
         others = [o["pos"] for k, o in sc["objects"].items() if k != oid and o["in"] == place]
+        for dx, dy in SLOTS.get(getattr(p, "slots", 1), ()):
+            spot = (p.pos[0] + dx * p.radius, p.pos[1] + dy * p.radius, 0.0)
+            if all(math.hypot(spot[0] - q[0], spot[1] - q[1]) > 0.05 for q in others):
+                return spot
         for dx, dy in ((0, 0), (-r, r), (r, r), (-r, -r), (r, -r), (0, r), (0, -r)):
             spot = (p.pos[0] + dx, p.pos[1] + dy, 0.0)
             if all(math.hypot(spot[0] - q[0], spot[1] - q[1]) > 0.06 for q in others):

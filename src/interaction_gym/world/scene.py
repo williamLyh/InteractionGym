@@ -37,13 +37,15 @@ class Obj:
 
 @dataclass(frozen=True)
 class Place:
-    """A region objects are put in: ``pos`` its centre on the table, ``radius`` its half-width."""
+    """A region objects are put in: ``pos`` its centre on the table, ``radius`` its half-width; ``slots``: how many
+    objects the task puts in it (more than one: they are set side by side, ``node.RobotWorld._slot``)."""
 
     id: str
     cls: str
     color: str
     pos: tuple[float, float, float]
     radius: float = 0.10
+    slots: int = 1
 
 
 COLORS = {  # name -> RGB as rendered natively; the zh name is what the user says

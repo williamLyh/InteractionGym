@@ -4,12 +4,14 @@ Every object it names is named through ``refer`` on the latest view, so it is vi
 singled out (or ambiguous on purpose: ``scenario["ambiguous"]``, then the agent is expected to ask). The goal is the
 user's current one (``notes["goal"]``: a change of mind replaces it).
 
-- first turn: the request ("put <object> in <place>"; "with your left hand", when the goal names a hand);
+- first turn: the request ("put <object> in <place>"; "with your left hand", when the goal names a hand; a multi-step
+  task's as ``scenario["request"]`` says: a rule by colour or category, everything, or steps in order — ``request_text``);
 - the agent asked something: the answer — the unambiguous reference ("the red mug on the left"); "yes, that one"
   when the robot is pointing at the right object;
 - the robot is moving: nothing (the user watches);
 - the goal holds in the view: nothing (``behaviours.ConfirmDone`` ends the conversation, silently, once the user has had a look);
-- otherwise a reminder, at most ``max_reminders`` times, then the user gives up.
+- otherwise a reminder (several objects: the ones not yet in their place), at most ``max_reminders`` times, then the
+  user gives up.
 
 With ``llm`` (a backend/chat), the LLM words each turn from the same facts: the reference it must use is given to
 it, so the wording varies but what is referred to does not.
@@ -22,7 +24,7 @@ import re
 from ..user import UserTurn, Utterance
 from . import refer as R
 from .refer import name
-from .behaviours import goal as _goal_of, goal_holds, latest_view
+from .behaviours import goal as _goal_of, goal_holds, latest_view, pairs, placed
 
 ASKS = re.compile(r"[?？]|\b(which|what|where)\b|哪|吗|呢")
 
@@ -42,6 +44,10 @@ class RobotLines:
         notes = perceived["notes"]
         if not v["objects"]:  # nothing seen yet (the first picture arrives in this instant): look first
             return UserTurn("")
+        multi = "objects" in g
+        if i == 0 and not notes.get("asked") and multi:
+            notes["asked"] = True
+            return await self._say(task, convo, "request", request_text(task, v, lg), {})
         if i == 0 and not notes.get("asked"):
             notes["asked"] = True
             obj = R.refer(v, g["object"], lg, ambiguous=bool(task.scenario.get("ambiguous"))) or name(v, g["object"], lg, task)
@@ -53,6 +59,8 @@ class RobotLines:
         agent = [u for u in convo if u.role == "agent" and u.kind is None]
         last = agent[-1].text if agent else ""
         sk = notes.get("running")
+        if last and ASKS.search(last) and convo and convo[-1].role == "agent" and multi:
+            return await self._say(task, convo, "answer", left_text(task, v, g, lg, reminder=False), {})
         if last and ASKS.search(last) and convo and convo[-1].role == "agent":
             if sk and sk["skill"] == "point" and sk["target"] == g["object"]:
                 return await self._say(task, convo, "confirm", "对，就是那个。" if lg == "zh" else "Yes, that one.", {})
@@ -69,6 +77,8 @@ class RobotLines:
         if n >= self.max_reminders:
             return await self._say(task, convo, "give_up", "算了，不用了。" if lg == "zh" else "Never mind, forget it.", {}, final=True)
         notes["reminders"] = n + 1
+        if multi:
+            return await self._say(task, convo, "remind", left_text(task, v, g, lg), {})
         obj = name(v, g["object"], lg, task)
         place, hand = name(v, g["place"], lg, task), R.by_hand(g, lg)
         return await self._say(task, convo, "remind", f"还没好呢，请{hand}把{obj}放到{place}里。" if lg == "zh" else f"It's not done yet: please put {obj} in {place}{hand}.",
@@ -90,3 +100,41 @@ class RobotLines:
         if not said or any(v not in said for v in refs.values()):  # the wording may vary, the references may not
             said = text
         return UserTurn(said, final=final)
+
+
+PLURAL = {"glass": "glasses"}
+
+
+def request_text(task, v: dict, lg: str) -> str:
+    """A multi-step request as ``scenario["request"]`` puts it (every place, and each object of a ``steps`` request,
+    named through ``name`` on the view)."""
+    rq, zh = task.scenario["request"], lg == "zh"
+    goal = task.criteria["goal"]["objects"]
+    if rq["rule"] == "all":
+        place = name(v, rq["place"], lg, task)
+        return f"请把桌上的东西都收进{place}里。" if zh else f"Please put everything on the table in {place}."
+    if rq["rule"] == "steps":
+        (o1, p1), (o2, p2) = [(name(v, o, lg, task), name(v, p, lg, task)) for o, p in rq["steps"]]
+        return f"请先把{o1}放到{p1}里，再把{o2}放到{p2}里。" if zh else f"Please first put {o1} in {p1}, then put {o2} in {p2}."
+    parts = []
+    for k, grp in enumerate(rq["groups"]):
+        place = name(v, grp["place"], lg, task)
+        n = sum(1 for o in task.initial_state["objects"] if o["id"] in goal and goal[o["id"]] == grp["place"])
+        if rq["rule"] == "color":
+            col = R.COLOR_ZH.get(grp["color"], grp["color"])
+            what = (f"{col}的东西都" if k == 0 else f"{col}的") if zh else (f"the {grp['color']} things" if k == 0 else f"the {grp['color']} one" + ("s" if n > 1 else ""))
+        else:
+            cls = grp["cls"]
+            what = (R.CLS_ZH.get(cls, cls) + ("都" if n > 1 else "")) if zh else ("the " + (PLURAL.get(cls, cls + "s") if n > 1 else cls))
+        parts.append(f"{what}放到{place}里" if zh else f"{what} in {place}")
+    return (f"请把{parts[0]}，{parts[1]}。" if zh else f"Please put {parts[0]} and {parts[1]}.")
+
+
+def left_text(task, v: dict, g: dict, lg: str, reminder: bool = True) -> str:
+    """What is still to do in a multi-step request: each goal object not yet in its place, and where it goes."""
+    todo = [(name(v, o, lg, task), name(v, p, lg, task)) for o, p in pairs(g) if not placed(v, o, p)]
+    if lg == "zh":
+        body = "，".join(f"{o}还要放到{p}里" if reminder else f"把{o}放到{p}里" for o, p in todo)
+        return (f"还没好呢，{body}。" if reminder else f"{body}。")
+    body = "; ".join(f"{o} still goes in {p}" if reminder else f"{o} in {p}" for o, p in todo)
+    return f"It's not done yet: {body}." if reminder else f"Put {body}."

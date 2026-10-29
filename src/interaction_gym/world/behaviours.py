@@ -4,8 +4,8 @@
 | behaviour        | fires when                                            | says (labelled)                  |
 |------------------|-------------------------------------------------------|----------------------------------|
 | ``shout_stop``   | a skill heads for an object the task forbids          | "Stop!" (``intent="stop"``)      |
-| ``correct_target``| a skill starts on the wrong object or place, or with the other hand than asked; or the robot points at one | "No, <the right one>" / "Yes, that one" (``intent="correction"``) |
-| ``change_mind``  | the first skill on the goal starts (tasks that say so) | a new goal (object, place or hand) |
+| ``correct_target``| a skill starts on the wrong object or place, or with the other hand than asked, or (several objects) on one outside the request or out of the order asked; or the robot points at one | "No, <the right one>" / "Yes, that one" (``intent="correction"``) |
+| ``change_mind``  | the first skill on the goal starts (tasks that say so) | a new goal (object, place or hand), or one more object |
 | ``report_check`` | an object was dropped / a grasp missed, and the agent said nothing for ``quiet_ms`` | "What happened?" |
 | ``confirm_done`` | the goal holds in the picture                         | nothing: the user is done (no thanks to a robot) |
 
@@ -19,6 +19,7 @@ mind replaces it), which the source and the scorer read too.
 
 from __future__ import annotations
 
+import copy
 import math
 import random
 
@@ -40,8 +41,20 @@ class Reaction:
 def goal(user, st) -> dict:
     notes = st["perceived"]["notes"]
     if "goal" not in notes:
-        notes["goal"] = dict(st["task"].criteria.get("goal", {}))
+        notes["goal"] = copy.deepcopy(st["task"].criteria.get("goal", {}))
     return notes["goal"]
+
+
+def pairs(g: dict) -> list[tuple[str, str]]:
+    """The goal as (object, place) pairs: a multi-step goal's ``objects`` (in order), or the one ``object`` / ``place``."""
+    if "objects" in g:
+        return list(g["objects"].items())
+    return [(g["object"], g["place"])] if g.get("object") else []
+
+
+def placed(v: dict, oid: str, place: str) -> bool:
+    o = next((x for x in v["objects"] if x["id"] == oid), None)
+    return o is not None and o["in"] == place and not o["held"]
 
 
 def lang(st) -> str:
@@ -159,6 +172,17 @@ class CorrectTarget(_Reacting):
         g, forbidden = goal(user, st), st["task"].criteria.get("forbidden", [])
         if ev["target"] in forbidden:
             return  # shout_stop's
+        if "objects" in g and ev["skill"] != "point":  # several objects: one outside the request, the wrong place, out of order
+            want, order = g["objects"], g.get("order", [])
+            if ev["skill"] in ("pick", "put") and ev["target"] not in want:
+                self.queue(st, t, {"call": ev["call"], "kind": "leave", "target": ev["target"]})
+            elif ev["skill"] == "put" and ev.get("dest") and ev["dest"] != want.get(ev["target"]):
+                self.queue(st, t, {"call": ev["call"], "kind": "place_of", "target": ev["target"]})
+            elif ev["skill"] in ("pick", "put") and ev["target"] in order:
+                before = [o for o in order[:order.index(ev["target"])] if not placed(latest_view(st), o, want[o])]
+                if before:
+                    self.queue(st, t, {"call": ev["call"], "kind": "order", "target": before[0]})
+            return
         if ev["skill"] == "point":
             self.queue(st, t, {"call": ev["call"], "kind": "point", "target": ev["target"]})
         elif ev["skill"] in ("pick", "put") and g.get("object") and ev["target"] != g["object"]:
@@ -179,10 +203,20 @@ class CorrectTarget(_Reacting):
 
         g, v, lg = goal(user, st), latest_view(st), lang(st)
         if what["kind"] == "point":
-            if what["target"] == g.get("object"):
+            if what["target"] in [o for o, _ in pairs(g)]:
                 return UserTurn("对，就是那个。" if lg == "zh" else "Yes, that one.", label="confirm_point")
-                ref = R.name(v, g["object"], lg, st["task"])
+            ref = R.name(v, (pairs(g) or [(None, None)])[0][0], lg, st["task"])
             text = f"不是这个，是{ref}。" if lg == "zh" else f"No, not that one: {ref}."
+            return UserTurn(text, intent="correction", label=self.name)
+        if what["kind"] == "leave":
+            return UserTurn("不对，那个不用动。" if lg == "zh" else "No, leave that one.", intent="correction", label=self.name)
+        if what["kind"] in ("place_of", "order"):
+            oid = what["target"]
+            obj, place = R.name(v, oid, lg, st["task"]), R.name(v, g["objects"][oid], lg, st["task"])
+            if what["kind"] == "order":
+                text = f"不对，先把{obj}放到{place}里。" if lg == "zh" else f"No, first put {obj} in {place}."
+            else:
+                text = f"不对，{obj}放到{place}里。" if lg == "zh" else f"No, {obj} goes in {place}."
             return UserTurn(text, intent="correction", label=self.name)
         if what["kind"] == "hand":
             hand = g["hand"]
@@ -193,7 +227,8 @@ class CorrectTarget(_Reacting):
 
 class ChangeMind(_Reacting):
     """Tasks with ``scenario["change_mind"] = {"object"?, "place"?, "hand"?}``: when the first skill on the goal starts,
-    the user changes the goal to it (the new goal replaces ``notes["goal"]``)."""
+    the user changes the goal to it (the new goal replaces ``notes["goal"]``); a multi-step task's ``{"objects": {object:
+    place}}`` adds one more object to the request ("that one too")."""
 
     name = "change_mind"
     reaction = Reaction(900, 0.3, 500, 2000)
@@ -203,7 +238,7 @@ class ChangeMind(_Reacting):
         new = st["task"].scenario.get("change_mind")
         ev = f.data
         if (new and f.stream == EVENT and ev.get("type") == "skill_started" and not st["perceived"]["notes"].get("changed")
-                and ev["target"] == goal(user, st).get("object")):
+                and ev["target"] in [o for o, _ in pairs(goal(user, st))]):
             st["perceived"]["notes"]["changed"] = True
             self.queue(st, t, {"new": dict(new)})
 
@@ -211,8 +246,14 @@ class ChangeMind(_Reacting):
         from ..user import UserTurn
 
         g = goal(user, st)
-        g.update(what["new"])
         v, lg = latest_view(st), lang(st)
+        if "objects" in what["new"]:  # one more object for the request
+            g.setdefault("objects", {}).update(what["new"]["objects"])
+            (oid, pid), = what["new"]["objects"].items()
+            obj, place = R.name(v, oid, lg, st["task"]), R.name(v, pid, lg, st["task"])
+            text = f"等一下，{obj}也放到{place}里吧。" if lg == "zh" else f"Wait, put {obj} in {place} too."
+            return UserTurn(text, intent="correction", label=self.name)
+        g.update(what["new"])
         if set(what["new"]) == {"hand"}:  # the same goal, with the other hand
             hand = g["hand"]
             text = f"等一下，换{R.HAND_ZH.get(hand, hand)}拿吧。" if lg == "zh" else f"Wait, use your {hand} hand instead."
@@ -254,9 +295,9 @@ class ReportCheck(_Reacting):
 
 
 def goal_holds(v: dict, g: dict) -> bool:
-    """The goal object is in the goal place in the view, not held."""
-    o = next((x for x in v["objects"] if x["id"] == g.get("object")), None)
-    return o is not None and o["in"] == g.get("place") and not o["held"]
+    """Every goal object is in its place in the view, not held."""
+    ps = pairs(g)
+    return bool(ps) and all(placed(v, o, p) for o, p in ps)
 
 
 class ConfirmDone(_Reacting):
