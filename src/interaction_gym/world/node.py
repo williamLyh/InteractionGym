@@ -345,16 +345,19 @@ class RobotWorld(Node):
         if name == "point":
             o, h = sc["objects"][oid]["pos"], spec["objects"][oid].height
             steps.append({"op": "move", "hand": hand, "to": (o[0], o[1], o[2] + h + 0.12)})
+        if self.bimanual and name in ("place", "put", "put_back"):  # done: the hand goes back to rest, the result in view
+            steps.append({"op": "move", "hand": hand, "to": self._rest(sc, hand, low=True)})
         aside = self._make_way(sc, hand, steps) if self.bimanual else None
         if aside:
             steps = [{"op": "move", "hand": aside, "to": self._rest(sc, aside)}] + steps
         return steps, None, {"hand": hand, "first": first, **({"aside": aside} if aside else {})}
 
     @staticmethod
-    def _rest(sc, hand) -> tuple[float, float, float]:
-        """Where a hand waits out of the other's way: its home, no lower than it is (it may hold something)."""
+    def _rest(sc, hand, low: bool = False) -> tuple[float, float, float]:
+        """Where a hand waits out of the other's way: its home, no lower than it is (it may hold something; ``low``:
+        it is empty, home as it is)."""
         home, g = sc["hands"][hand].home, sc["grippers"][hand]["pos"]
-        return (home[0], home[1], max(home[2], g[2]))
+        return home if low else (home[0], home[1], max(home[2], g[2]))
 
     @staticmethod
     def _make_way(sc, hand, steps) -> str | None:

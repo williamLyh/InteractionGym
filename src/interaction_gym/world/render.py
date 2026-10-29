@@ -232,14 +232,15 @@ def same_color(expected: str, rgb) -> bool:
 
 
 def check_colors(frame_png: bytes, raster: Raster, state, min_px: int = 8) -> dict:
-    """Does a generated frame still show every visible object in its own colour? Each object's mean colour over the
-    interior of its mask (pixels whose four neighbours are the same object: edges blend into the background) must
-    have the hue of the colour the state says (``same_color``). The frame must be at the raster's size (the render
-    server returns frames at the size it was asked for)."""
+    """Does a generated frame still show every visible object — and every place — in its own colour? Each one's mean
+    colour over the interior of its mask (pixels whose four neighbours are the same: edges blend into the background)
+    must have the hue of the colour the state says (``same_color``); a place that turns into another kind changes
+    colour too (a blue tray drawn as a steel sink or a wicker basket). The frame must be at the raster's size (the
+    render server returns frames at the size it was asked for)."""
     w, h, px = png.decode(frame_png)
     if (w, h) != (raster.w, raster.h):
         return {"ok": False, "reason": f"frame is {w}x{h}, expected {raster.w}x{raster.h}"}
-    spec, sums, seg = state["spec"]["objects"], {}, raster.seg
+    spec, sums, seg = {**state["spec"]["places"], **state["spec"]["objects"]}, {}, raster.seg
     for i, sid in enumerate(seg):
         oid = raster.ids[sid]
         x, y = i % w, i // w
@@ -249,12 +250,13 @@ def check_colors(frame_png: bytes, raster: Raster, state, min_px: int = 8) -> di
         for c in range(3):
             acc[c] += px[i][c]
         acc[3] += 1
-    out = {}
+    out, places = {}, {}
     for oid, (r_, g, b, n) in sums.items():
         if n >= min_px:
             mean = (r_ / n, g / n, b / n)
-            out[oid] = {"expected": spec[oid].color, "seen": color_name(mean), "ok": same_color(spec[oid].color, mean)}
-    return {"ok": all(v["ok"] for v in out.values()), "objects": out}
+            (places if oid in state["spec"]["places"] else out)[oid] = {"expected": spec[oid].color, "seen": color_name(mean),
+                                                                       "ok": same_color(spec[oid].color, mean)}
+    return {"ok": all(v["ok"] for v in (out | places).values()), "objects": out, **({"places": places} if places else {})}
 
 
 LOOK = {  # how each category looks (the colour comes from the task)
@@ -297,14 +299,16 @@ LOOK_MJ = {  # the lathed shapes of world.mjview
     "bowl": "glazed ceramic bowl", "bottle": "plastic bottle with a narrow neck and a white screw cap",
     "cube": "solid-coloured plastic toy block", "can": "aluminium drink can", "glass": "clear drinking glass"}
 PLACE_LOOK = {"sink": "square brushed stainless-steel sink basin set into the table top",
-              "tray": "flat plastic serving tray with a low rim", "basket": "deep woven wicker basket with tall sides"}
+              "tray": "flat plastic serving tray with a low rim", "basket": "round, deep woven wicker basket with tall sides"}
 
 
 def _franka_prompt(state, setting: str) -> str:
     """For ``geometry: mujoco``: the arm as it is drawn (a Franka Panda; two from the robot's head, for a two-armed
     robot), each object by its look and colour — never by
     its place, which changes as the robot works (a caption saying "on the left" re-binds colours when it moves) —
-    look-alikes counted, and a rich room around the table (the control is black there; the caption fills it)."""
+    look-alikes counted; each place by its look and where it is (places never move; without it a segmentation control,
+    flat regions in arbitrary colours, left Cosmos to guess which region is the tray and which the basket, and it
+    swapped them); and a rich room around the table (the control is black there; the caption fills it)."""
     spec = state["spec"]
     groups: dict = {}
     for o in spec["objects"].values():
@@ -316,9 +320,10 @@ def _franka_prompt(state, setting: str) -> str:
         subjects.append({"description": (_a(what) if n == 1 else f"{n} identical {what}s") + ", standing upright on the table.",
                          "appearance_details": "Its colour stays the same in every frame, also while the robot holds it.",
                          "relative_size": "Small within frame", "number_of_subjects": n})
-    for p in spec["places"].values():
+    for p in spec["places"].values():  # (places never move: where each one is binds its look to its region)
         look = PLACE_LOOK.get(p.cls, p.cls)
         subjects.append({"description": _a(f"{p.color} {look}." if p.cls != "sink" else f"{look}."),
+                         "location": f"On the {_where(p.pos)}; it stays there in every frame",
                          "relative_size": "Medium within frame", "number_of_subjects": 1})
     colours = sorted({o.color for o in spec["objects"].values()} | {"white", "warm oak"})
     caption = {

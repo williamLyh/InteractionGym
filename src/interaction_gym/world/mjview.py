@@ -3,7 +3,7 @@ MuJoCo only gives it a body. A Franka Panda arm (MuJoCo Menagerie, Apache-2.0) i
 kinematics so that its fingertips are where the state's gripper is, fingers open or closed as the state says; objects
 are lathed meshes of their category (an apple, a mug with a handle, a bottle with a neck and a cap, a bowl, a can, a
 glass) at the state's size, height and colour; the sink is a basin sunk into the table, the tray a rimmed plate, the basket a deep
-box of woven bands.
+round ring of woven slats.
 
 ``MjView.raster(scene, camera)`` returns the same ``Raster`` as ``render.rasterize`` (RGB, depth in mm with 0 for
 the void, segmentation labels), so the user's view, the colour check and the renderers run unchanged. Labels: ``""``
@@ -39,7 +39,7 @@ ARM_LINKS = ("link0", "link1", "link2", "link3", "link4", "link5", "link6", "lin
 HAND = ("hand", "left_finger", "right_finger")
 HOME_Q = (0.0, -0.3, 0.0, -2.2, 0.0, 1.9, 0.785)
 STEM, PLACE_RGB = (0.35, 0.25, 0.12), {"sink": (0.62, 0.64, 0.66), "tray": None, "basket": None}
-BASKET_H = 0.07  # a basket's walls: tall (a tray's rim is 2 cm), so the two differ in shape, not only in colour
+BASKET_H = 0.08  # a basket's walls: tall and round (a tray is square with a 2 cm rim): they differ in shape, not only colour
 
 
 def _lathe(profile: list[tuple[float, float]], n: int = 28, closed_bottom: bool = True) -> tuple[list[float], list[int]]:
@@ -169,14 +169,19 @@ class MjView:
                     geoms.append(f'<geom type="box" size="{sx} {sy} {d / 2}" pos="{px} {py} {-d / 2}" rgba="{_rgb(rgb)}" material="metal"/>')
                 geoms.append(f'<geom type="box" size="{R + 0.012} {R + 0.012} 0.0015" pos="0 0 0.0015" rgba="{_rgb(rgb)}" material="metal"/>')
                 geoms.append(f'<geom type="box" size="{R - 2 * t} {R - 2 * t} 0.002" pos="0 0 0.0035" rgba="0.30 0.31 0.33 1" material="metal"/>')
-            elif p.cls == "basket":  # a deep woven basket: tall walls of bands in two shades, a dark weave inside
-                t, n, hb = 0.008, 4, BASKET_H / 4
+            elif p.cls == "basket":  # a round, deep woven basket: a ring of slats in two shades, checkered like a weave
+                n, rows, hb, t = 24, 4, BASKET_H / 4, 0.007
                 dark = tuple(c * 0.62 for c in rgb)
-                geoms = [f'<geom type="box" size="{R} {R} 0.004" pos="0 0 0.004" rgba="{_rgb(dark)}" material="plastic"/>']
-                for b in range(n):
-                    col = rgb if b % 2 == 0 else dark
-                    for sx, sy, px, py in ((R, t, 0, R - t), (R, t, 0, -R + t), (t, R, R - t, 0), (t, R, -R + t, 0)):
-                        geoms.append(f'<geom type="box" size="{sx} {sy} {hb / 2}" pos="{px} {py} {hb * (b + 0.5)}" rgba="{_rgb(col)}" material="wood"/>')
+                rr = R * 0.95
+                half = rr * math.sin(math.pi / n) + 0.002
+                geoms = [f'<geom type="cylinder" size="{rr} 0.004" pos="0 0 0.004" rgba="{_rgb(dark)}" material="wood"/>']
+                for m in range(n):
+                    a = 2 * math.pi * m / n
+                    q = f"{math.cos(a / 2)} 0 0 {math.sin(a / 2)}"
+                    for b in range(rows):
+                        col = rgb if (m + b) % 2 == 0 else dark
+                        geoms.append(f'<geom type="box" size="{t} {half} {hb / 2}" pos="{rr * math.cos(a):.4f} {rr * math.sin(a):.4f} {hb * (b + 0.5):.4f}" '
+                                     f'quat="{q}" rgba="{_rgb(col)}" material="wood"/>')
             else:  # a tray: a flat plate with a low rim
                 t, rim = 0.008, 0.02
                 geoms = [f'<geom type="box" size="{R} {R} 0.004" pos="0 0 0.004" rgba="{_rgb(rgb)}" material="plastic"/>']
