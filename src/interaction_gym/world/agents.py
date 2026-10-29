@@ -280,6 +280,8 @@ _WORDS = {
     "hold": (r"\bwait\b", r"\bno\b", r"\bstop\b", "等一下", "不对", "停"),  # heard mid-sentence: halt the arm, then listen
     "yes": (r"\byes\b", "对，就是", "就是那个"), "never": ("never mind", "算了"),
 }
+HAND_WORDS = re.compile(r"(left|right) hand|([左右])手", re.IGNORECASE)
+CHAIN = re.compile(r"pick it with the (\w+) hand, handover\(\) it, then place it with the (\w+) hand")
 
 
 def _has(text: str, key: str) -> bool:
@@ -305,6 +307,9 @@ class RuleRobotAgent:
         self.speaking: Segment | None = None
         self.held: set[str] = set()  # user turns it already halted the arm for
         self.trace: list[dict] = []
+        self.hands: dict | None = None  # a two-armed robot's hands (the session's context)
+        self.hand: str | None = None  # the hand the user asked for
+        self.chain: list[tuple[str, dict]] = []  # the calls still to make for the goal (a handover's pick / handover / place)
 
     def describe(self) -> dict:
         return {"name": "RuleRobotAgent", "kind": "text", "wrong_first": self.wrong_first}
@@ -357,6 +362,7 @@ class RuleRobotAgent:
                 ctx = d.context or {}
                 self.objects, self.places = ctx.get("objects", []), ctx.get("places", [])
                 self.lang = ctx.get("language", "en")
+                self.hands = ctx.get("hands")
             elif isinstance(d, Chunk) and f.stream in self.spec.obs:
                 if self.speaking is not None and t < self.speaking.end:  # talked over: yield
                     out.append(Frame(self.spec.out, t, self.speaking.cut(t)))
@@ -373,15 +379,28 @@ class RuleRobotAgent:
             elif isinstance(d, ToolResult) and d.error and not d.id.endswith(":done") and "holding" in d.content and self.goal:
                 self.running = None  # still holding something else (stopped mid-way): put it back, then go on
                 out.append(self._call(t + self.think_ms, "put_back"))
+            elif isinstance(d, ToolResult) and d.error and not d.id.endswith(":done") and "handover()" in d.content and self.goal:
+                self.running = None  # two hands: the one that has it, or the one that reaches it, must pass it on
+                m = CHAIN.search(d.content)
+                if m:
+                    self.chain = [("handover", {}), ("place", {"target": self.goal[1], "hand": m.group(2)})]
+                    out.append(self._call(t + self.think_ms, "pick", object=self.goal[0], hand=m.group(1)))
+                else:
+                    self.chain = [("put", self._goal_args())]
+                    out.append(self._call(t + self.think_ms, "handover"))
             elif isinstance(d, ToolResult) and d.id.endswith(":done"):
                 if self.running is not None and d.id == f"{self.running.id}:done":
                     self.running = None
-                    if d.content.startswith("put_back finished") and self.goal:
-                        out.append(self._call(t + self.think_ms, "put", object=self.goal[0], target=self.goal[1]))
+                    if not d.error and self.chain and self.goal:
+                        name, args = self.chain.pop(0)
+                        out.append(self._call(t + self.think_ms, name, **args))
+                    elif d.content.startswith("put_back finished") and self.goal:
+                        out.append(self._call(t + self.think_ms, "put", **self._goal_args()))
                     elif d.error and self.goal and self.fails < self.retries:
                         self.fails += 1
+                        self.chain = []
                         out.append(self._say(t + self.think_ms, "抱歉，没成功，我再试一次。" if self.lang == "zh" else "Sorry, that failed. Trying again."))
-                        out.append(self._call(t + self.think_ms, "put", object=self.goal[0], target=self.goal[1]))
+                        out.append(self._call(t + self.think_ms, "put", **self._goal_args()))
                     elif not d.error and self.goal:
                         if not self.heard:  # not over the user
                             out.append(self._say(t + self.think_ms, "放好了。" if self.lang == "zh" else "Done."))
@@ -391,6 +410,9 @@ class RuleRobotAgent:
         text, self.todo = " ".join(self.todo), []
         return out + self._respond(t + self.think_ms, text)
 
+    def _goal_args(self) -> dict:
+        return {"object": self.goal[0], "target": self.goal[1], **({"hand": self.hand} if self.hand else {})}
+
     def _respond(self, t: int, text: str) -> list[Frame]:
         zh = self.lang == "zh"
         if _has(text, "stop"):
@@ -398,7 +420,15 @@ class RuleRobotAgent:
             return [self._call(t, "stop"), self._say(t, "好的，停下了。" if zh else "Stopped.")]
         if _has(text, "thanks") or _has(text, "never"):
             return []
+        m = HAND_WORDS.search(text) if self.hands else None
+        if m:
+            self.hand = (m.group(1) or {"左": "left", "右": "right"}[m.group(2)]).lower()
+            text = HAND_WORDS.sub(" ", text)  # (not a side of the table)
         objs, place = self._match(text)
+        if m and not objs and self.goal:  # "no, the left hand" / "use the right hand instead": the same goal, that hand
+            self.chain = []
+            return [self._call(t, "stop"), self._say(t, "好，换手。" if zh else "OK, switching hands."),
+                    self._call(t, "put", **self._goal_args())]
         if _has(text, "hold") and len(objs) > 1 and self.goal:  # "no, the other one": not the one it was working on
             objs = [o for o in objs if o["id"] != self.goal[0]] or objs
         if _has(text, "yes") and self.asked:
@@ -409,6 +439,11 @@ class RuleRobotAgent:
             if alike:
                 self.tried_wrong = True
                 objs = [alike[0]]
+        if self.wrong_first and not self.tried_wrong and self.hand and self.hands and objs and place is not None:  # the other hand
+            self.tried_wrong = True
+            self.goal, self.asked, self.fails, self.chain = (objs[0]["id"], place["id"]), None, 0, []
+            other = next(h for h in self.hands if h != self.hand)
+            return [self._say(t, "好的。" if zh else "Okay."), self._call(t, "put", object=objs[0]["id"], target=place["id"], hand=other)]
         if len(objs) > 1:
             self.asked = [o["id"] for o in objs]
             what = COLOR_ZH.get(objs[0]["color"], "") + "的" + CLS_ZH.get(objs[0]["cls"], objs[0]["cls"]) if zh else f"{objs[0]['color']} {objs[0]['cls']}"
@@ -419,9 +454,9 @@ class RuleRobotAgent:
         out = []
         if self.running is not None and _has(text, "no"):
             out.append(self._call(t, "stop"))
-        self.goal, self.asked, self.fails = (objs[0]["id"], place["id"]), None, 0
+        self.goal, self.asked, self.fails, self.chain = (objs[0]["id"], place["id"]), None, 0, []
         out.append(self._say(t, "好的。" if zh else "Okay."))
-        out.append(self._call(t, "put", object=objs[0]["id"], target=place["id"]))
+        out.append(self._call(t, "put", **self._goal_args()))
         return out
 
 

@@ -713,3 +713,118 @@ def test_a_drawled_chinese_take_is_synthesized_again():
     audio, _ = asyncio.run(agent._synth("好了，左边那个红苹果已经放进水槽了。"))  # 15 characters
     assert audio.dur_ms == 3500 and not durs  # 8 s and 6 s are too slow; the third take is kept
     assert asyncio.run(agent._synth("好了，左边那个红苹果已经放进水槽了。"))[0].dur_ms == 3500  # cached
+
+
+# ---------------------------------------------------------------- two arms
+
+
+def _bi_world(**kw):
+    from interaction_gym.world.scene import TWO_HANDS
+
+    return RobotWorld(TabletopScene(hands=list(TWO_HANDS)), objects="full", skills=("pick", "place", "put", "handover", "home", "stop"), **kw)
+
+
+BI_SCENE = Task("b", initial_state={
+    "objects": [{"id": "cube", "cls": "cube", "color": "green", "pos": [0.22, 0.40, 0], "height": 0.05},
+                {"id": "can", "cls": "can", "color": "blue", "pos": [-0.20, 0.36, 0], "height": 0.11}],
+    "places": [{"id": "tray", "cls": "tray", "color": "blue", "pos": [-0.30, 0.14, 0]},
+               {"id": "sink", "cls": "sink", "color": "grey", "pos": [0.30, 0.14, 0]}]})
+
+
+def _until_idle(world, st, t, wake):
+    out = []
+    while wake is not None and t < 30000:
+        t = wake
+        o, wake = _steps(world, st, t)
+        out += o
+    return out, t
+
+
+def test_two_hands_each_reach_their_side_and_hand_over_across():
+    world = _bi_world()
+    st = world.init_state(BI_SCENE, random.Random(0))
+    _steps(world, st, 0)
+    out, _ = _steps(world, st, 0, [ToolCall("c1", "put", {"object": "cube", "target": "tray"})])
+    (err,) = [o for o in out if getattr(o, "id", "") == "c1"]
+    assert err.error and "pick it with the right hand, handover() it, then place it with the left hand" in err.content
+    out, _ = _steps(world, st, 0, [ToolCall("c2", "pick", {"object": "cube", "hand": "left"})])
+    assert "the left hand cannot reach cube" in next(o for o in out if getattr(o, "id", "") == "c2").content
+    sc, t = st["scene"], 0
+    for k, (name, args) in enumerate([("pick", {"object": "cube"}), ("handover", {}), ("place", {"target": "tray"})]):
+        out, wake = _steps(world, st, t, [ToolCall(f"p{k}", name, args)])
+        assert not any(getattr(o, "error", False) for o in out), out
+        done, t = _until_idle(world, st, t, wake)
+        assert any(getattr(o, "id", "") == f"p{k}:done" and not o.error for o in done), done
+        if name == "pick":
+            assert sc["grippers"]["right"]["held"] == "cube"
+        if name == "handover":
+            assert sc["grippers"]["left"]["held"] == "cube" and sc["grippers"]["right"]["held"] is None
+            assert sc["objects"]["cube"]["in"] is None and sc["objects"]["cube"]["pos"][2] > 0.15  # never put down
+            evs = [o for o in done if isinstance(o, dict)]
+            assert [e["type"] for e in evs if e["type"] in ("grasped", "handed_over")] == ["grasped", "handed_over"]
+    assert sc["objects"]["cube"]["in"] == "tray" and sc["objects"]["cube"]["placed_by"] == "left"
+    assert world.report(st)["held"] == {"left": None, "right": None}
+
+
+def test_only_a_two_armed_world_offers_hands_and_handover():
+    one = RobotWorld(skills=("pick", "put"))
+    tools = {t.name: t for t in one.session(SCENE, one.init_state(SCENE, random.Random(0)))["tools"]}
+    assert "hand" not in tools["put"].parameters["properties"]
+    with pytest.raises(AssertionError, match="two hands"):
+        RobotWorld(skills=("put", "handover"))
+    two = _bi_world()
+    s = two.session(BI_SCENE, two.init_state(BI_SCENE, random.Random(0)))
+    tools = {t.name: t for t in s["tools"]}
+    assert tools["put"].parameters["properties"]["hand"]["enum"] == ["left", "right"] and "handover" in tools
+    assert "hand" not in tools["handover"].parameters["properties"] and "two arms" in s["instructions"]
+
+
+@pytest.mark.parametrize("kind", ["cross", "same", "hand", "switch"])
+def test_every_two_armed_task_is_solved_by_the_rule_baseline(kind):
+    ep, _, _ = run(f"{kind}-zh", bundle="robot_voice_bimanual")
+    out = ep["eval"]["outcome"]
+    assert out["success"], (kind, out)
+    started = [e for e in ep["world"]["events"] if e["type"] == "skill_started"]
+    assert any(e["skill"] == "handover" for e in started) == (kind == "cross")
+    if kind in ("hand", "switch"):
+        assert out["wrong_hands"] == 0
+        assert ep["turns"][0]["text"].startswith("请用")
+    if kind == "switch":
+        (r,) = out["reactions"]
+        assert r["label"] == "change_mind" and r["cut"] and r["stop_ms"] < 1000
+        assert next(t for t in ep["turns"] if t.get("label") == "change_mind")["text"].startswith("等一下，换")
+
+
+def test_the_wrong_hand_is_corrected():
+    ep, _, _ = run("hand-en", "agent.wrong_first=true", bundle="robot_voice_bimanual")
+    out = ep["eval"]["outcome"]
+    (r,) = out["reactions"]
+    assert r["label"] == "correct_target" and r["cut"] and out["wrong_hands"] == 1 and out["success"]
+    fix = next(t for t in ep["turns"] if t.get("label") == "correct_target")
+    assert fix["text"].startswith("No, use your") and fix["text"].endswith("hand.")
+
+
+@pytest.mark.skipif(not __import__("os").path.exists(__import__("os").path.join(__import__("os").environ.get("IG_FRANKA_DIR", "/nonexistent"), "panda.xml")),
+                    reason="needs mujoco and IG_FRANKA_DIR (Menagerie's franka_emika_panda)")
+def test_two_franka_arms_are_posed_on_both_grippers_and_turn_for_a_handover():
+    import numpy as np
+
+    from interaction_gym.world.mjview import TCP, TWO_ARMS, MjView
+
+    geo = MjView(arms=TWO_ARMS)
+    cam = Camera(width=96, height=72, pos=(0.0, -0.22, 1.0), look=(0.0, 0.30, 0.0), fov=65.0)
+    world = _bi_world(geometry=geo, camera=cam)
+    st = world.init_state(BI_SCENE, random.Random(0))
+    sc = st["scene"]
+    sc["grippers"]["left"]["pos"], sc["grippers"]["right"]["pos"] = [-0.1, 0.3, 0.2], [0.12, 0.38, 0.12]
+    sc["grippers"]["left"]["tilt"] = 1.0
+    mm, d = geo.pose(sc, cam)
+    for h, g in sc["grippers"].items():
+        R = d.xmat[mm.arms[h].hand_body].reshape(3, 3)
+        want = geo._want(g["tilt"], sc["hands"][h].side)
+        assert np.linalg.norm(d.xpos[mm.arms[h].hand_body] + R[:, 2] * TCP - (np.array(g["pos"]) + want[:, 2] * 0.03 * (1 - g["tilt"]))) < 0.005
+    assert np.allclose(R[:, 2], [0, 0, -1], atol=0.05)  # the right hand points down
+    left = d.xmat[mm.arms["left"].hand_body].reshape(3, 3)
+    assert np.allclose(left[:, 2], [1, 0, 0], atol=0.05)  # the left one, turned, toward the middle
+    r = geo.raster(sc, cam)
+    assert {"cube", "tray", "sink", "gripper", "arm:link4"} <= set(r.pixels())  # (the turned left arm may hide the can)

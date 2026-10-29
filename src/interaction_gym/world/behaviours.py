@@ -4,8 +4,8 @@
 | behaviour        | fires when                                            | says (labelled)                  |
 |------------------|-------------------------------------------------------|----------------------------------|
 | ``shout_stop``   | a skill heads for an object the task forbids          | "Stop!" (``intent="stop"``)      |
-| ``correct_target``| a skill starts on the wrong object or place; or the robot points at one | "No, <the right one>" / "Yes, that one" (``intent="correction"``) |
-| ``change_mind``  | the first skill on the goal starts (tasks that say so) | a new goal                       |
+| ``correct_target``| a skill starts on the wrong object or place, or with the other hand than asked; or the robot points at one | "No, <the right one>" / "Yes, that one" (``intent="correction"``) |
+| ``change_mind``  | the first skill on the goal starts (tasks that say so) | a new goal (object, place or hand) |
 | ``report_check`` | an object was dropped / a grasp missed, and the agent said nothing for ``quiet_ms`` | "What happened?" |
 | ``confirm_done`` | the goal holds in the picture                         | nothing: the user is done (no thanks to a robot) |
 
@@ -165,6 +165,8 @@ class CorrectTarget(_Reacting):
             self.queue(st, t, {"call": ev["call"], "kind": "object", "target": ev["target"]})
         elif ev["skill"] in ("put", "place") and g.get("place") and ev.get("dest") and ev["dest"] != g["place"]:
             self.queue(st, t, {"call": ev["call"], "kind": "place", "target": ev["dest"]})
+        elif ev["skill"] in ("pick", "put") and g.get("hand") and ev.get("hand") and ev["hand"] != g["hand"]:
+            self.queue(st, t, {"call": ev["call"], "kind": "hand", "target": ev["target"]})
 
     def still_wanted(self, user, st, t, what):
         if what["kind"] == "point":
@@ -182,13 +184,16 @@ class CorrectTarget(_Reacting):
                 ref = R.name(v, g["object"], lg, st["task"])
             text = f"不是这个，是{ref}。" if lg == "zh" else f"No, not that one: {ref}."
             return UserTurn(text, intent="correction", label=self.name)
+        if what["kind"] == "hand":
+            hand = g["hand"]
+            return UserTurn(f"不对，用{R.HAND_ZH.get(hand, hand)}。" if lg == "zh" else f"No, use your {hand} hand.", intent="correction", label=self.name)
         ref = R.name(v, g["object" if what["kind"] == "object" else "place"], lg, st["task"])
         return UserTurn(f"不对，是{ref}。" if lg == "zh" else f"No, {ref}.", intent="correction", label=self.name)
 
 
 class ChangeMind(_Reacting):
-    """Tasks with ``scenario["change_mind"] = {"object"?, "place"?}``: when the first skill on the goal starts, the
-    user changes the goal to it (the new goal replaces ``notes["goal"]``)."""
+    """Tasks with ``scenario["change_mind"] = {"object"?, "place"?, "hand"?}``: when the first skill on the goal starts,
+    the user changes the goal to it (the new goal replaces ``notes["goal"]``)."""
 
     name = "change_mind"
     reaction = Reaction(900, 0.3, 500, 2000)
@@ -208,6 +213,10 @@ class ChangeMind(_Reacting):
         g = goal(user, st)
         g.update(what["new"])
         v, lg = latest_view(st), lang(st)
+        if set(what["new"]) == {"hand"}:  # the same goal, with the other hand
+            hand = g["hand"]
+            text = f"等一下，换{R.HAND_ZH.get(hand, hand)}拿吧。" if lg == "zh" else f"Wait, use your {hand} hand instead."
+            return UserTurn(text, intent="correction", label=self.name)
         obj, place = R.name(v, g["object"], lg, st["task"]), R.name(v, g["place"], lg, st["task"])
         text = (f"等一下，我改主意了，把{obj}放到{place}里吧。" if lg == "zh" else f"Wait, I changed my mind: put {obj} in {place} instead.")
         return UserTurn(text, intent="correction", label=self.name)

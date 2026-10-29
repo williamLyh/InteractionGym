@@ -9,6 +9,10 @@ the void, segmentation labels), so the user's view, the colour check and the ren
 the table, the places and objects by id, ``gripper`` the hand and fingers, ``arm:<link>`` each arm link (its own
 colour in a segmentation control, as the robot's parts are in Sim-Transfer's examples).
 
+``arms``: where the arms stand, by hand name (the state's ``grippers``): one arm across the table facing the camera
+(``ONE_ARM``), or two side by side at the near edge facing away, the camera between them (``TWO_ARMS``; both arms
+share the labels). A hand the state turns sideways (``tilt``, a handover's receiving grasp) points toward the middle.
+
 Needs ``mujoco`` and the Menagerie ``franka_emika_panda`` directory (``IG_FRANKA_DIR``). Headless: ``MUJOCO_GL=egl``
 on a GPU node, ``osmesa`` on a CPU.
 """
@@ -17,18 +21,20 @@ from __future__ import annotations
 
 import math
 import os
-import tempfile
+import warnings
 from dataclasses import dataclass
 
 from .render import TABLE, Camera, Raster
-from .scene import COLORS
+from .scene import ARM, COLORS
 
 BASE = (0.0, 0.62, 0.0)  # the arm's base: the far edge of the table, facing the camera
+ONE_ARM = {ARM: (BASE, -90.0)}  # hand -> (base, yaw in degrees: the arm's forward x turned toward -y)
+TWO_ARMS = {"left": ((-0.42, -0.10, 0.0), 90.0), "right": ((0.42, -0.10, 0.0), 90.0)}  # the near corners, facing +y
 HOME = (0.0, 0.42, 0.40)  # a rest point for this layout: above the table, near the base (the scene's ``home``)
 CAMERA = {"pos": (0.0, -0.52, 0.62), "look": (0.0, 0.36, 0.12), "fov": 60.0}  # facing the arm across the table
 TCP = 0.1034  # the fingertips' centre, along the hand's z axis (m)
 GRIP_DEPTH = 0.03  # the fingertips close this far below the state's gripper point (the object's top)
-ARM = ("link0", "link1", "link2", "link3", "link4", "link5", "link6", "link7")
+ARM_LINKS = ("link0", "link1", "link2", "link3", "link4", "link5", "link6", "link7")
 HAND = ("hand", "left_finger", "right_finger")
 HOME_Q = (0.0, -0.3, 0.0, -2.2, 0.0, 1.9, 0.785)
 STEM, PLACE_RGB = (0.35, 0.25, 0.12), {"sink": (0.62, 0.64, 0.66), "tray": None, "basket": None}
@@ -98,15 +104,21 @@ def _rgb(c, a: float = 1.0) -> str:
 
 
 @dataclass(frozen=True)
+class _Arm:
+    qadr: list  # qpos addresses of joint1..7
+    finger_qadr: list
+    hand_body: int
+    jnt_range: object
+    dofs: list  # dof addresses of joint1..7 (the Jacobian's columns)
+
+
+@dataclass(frozen=True)
 class _Model:
     model: object
     labels: list  # Raster ids
     geom_label: object  # numpy int array: geom id -> label index (0: table / unlabelled)
     obj_body: dict  # object id -> mocap index
-    arm_qadr: list  # qpos addresses of joint1..7
-    finger_qadr: list
-    hand_body: int
-    jnt_range: object
+    arms: dict  # hand -> _Arm
 
 
 class MjView:
@@ -114,13 +126,13 @@ class MjView:
 
     name = "mujoco"
 
-    def __init__(self, franka_dir: str | None = None, base=BASE):
+    def __init__(self, franka_dir: str | None = None, base=BASE, arms: dict | None = None):
         import mujoco  # noqa: F401  (fail early)
 
         self.franka_dir = franka_dir or os.environ.get("IG_FRANKA_DIR", "")
         if not os.path.exists(os.path.join(self.franka_dir, "panda.xml")):
             raise FileNotFoundError(f"no panda.xml in {self.franka_dir!r}: set IG_FRANKA_DIR to Menagerie's franka_emika_panda")
-        self.base = base
+        self.arms = dict(arms) if arms else {ARM: (tuple(base), ONE_ARM[ARM][1])}
         self._models: dict = {}
         self._renderers: dict = {}
 
@@ -161,9 +173,11 @@ class MjView:
                     geoms.append(f'<geom type="box" size="{sx} {sy} {rim / 2}" pos="{px} {py} {rim / 2}" rgba="{_rgb(rgb)}" material="plastic"/>')
             bodies.append(f'<body name="place:{k}" pos="{p.pos[0]} {p.pos[1]} 0">{"".join(geoms)}</body>')
         tx, ty0, ty1 = TABLE
-        bx, by, bz = self.base
+        mounts = "".join(f'<frame name="mount:{h}" pos="{b[0]} {b[1]} {b[2]}" quat="{math.cos(math.radians(yaw) / 2)} 0 0 {math.sin(math.radians(yaw) / 2)}"/>'
+                         for h, (b, yaw) in self.arms.items())  # the arms are attached here, first in the world (as an include put them)
+        pedestals = "".join(f'<body name="pedestal:{h}" pos="{b[0]} {b[1]} {b[2] - 0.001}"><geom type="cylinder" size="0.09 0.001" rgba="0.2 0.2 0.22 1"/></body>'
+                            for h, (b, _) in self.arms.items())
         xml = f"""<mujoco model="ig_tabletop">
-  <include file="panda.xml"/>
   <statistic center="0 0.3 0.3" extent="1.0"/>
   <visual><headlight diffuse="0.25 0.25 0.25" ambient="0.18 0.18 0.18" specular="0 0 0"/><global offwidth="2048" offheight="2048"/>
     <quality shadowsize="4096"/><map znear="0.01" zfar="5"/></visual>
@@ -174,10 +188,12 @@ class MjView:
     {"".join(assets)}
   </asset>
   <worldbody>
+    {mounts}
+    <light name="top" pos="0 0 2" mode="trackcom"/>
     <light pos="-0.3 -0.2 1.6" dir="0.15 0.1 -1" directional="true" castshadow="true" diffuse="0.55 0.55 0.52"/>
     <camera name="head" pos="{cam.pos[0]} {cam.pos[1]} {cam.pos[2]}" xyaxes="{r[0]} {r[1]} {r[2]} {u[0]} {u[1]} {u[2]}" fovy="{fovy:.3f}"/>
     <body name="table" pos="0 {(ty0 + ty1) / 2} -0.02"><geom type="box" size="{tx} {(ty1 - ty0) / 2} 0.02" material="wood"/></body>
-    <body name="pedestal" pos="{bx} {by} {bz - 0.001}"><geom type="cylinder" size="0.09 0.001" rgba="0.2 0.2 0.22 1"/></body>
+    {pedestals}
     {"".join(bodies)}
   </worldbody>
 </mujoco>"""
@@ -191,18 +207,16 @@ class MjView:
                tuple((k, p.cls, p.color, p.pos, p.radius) for k, p in spec["places"].items()), cam)
         if key in self._models:
             return self._models[key]
-        xml = self._xml(spec, cam)
-        with tempfile.NamedTemporaryFile("w", suffix=".xml", dir=self.franka_dir, delete=False) as fh:
-            fh.write(xml)
-        try:
-            m = mujoco.MjModel.from_xml_path(fh.name)
-        finally:
-            os.unlink(fh.name)
-        # the arm stands at BASE, turned to face the camera (-y)
-        root = mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_BODY, "link0")
-        m.body_pos[root] = self.base
-        m.body_quat[root] = (math.cos(-math.pi / 4), 0, 0, math.sin(-math.pi / 4))
-        labels = [""] + list(spec["places"]) + list(spec["objects"]) + ["gripper"] + [f"arm:{a}" for a in ARM]
+        top = mujoco.MjSpec.from_string(self._xml(spec, cam))
+        prefix = {h: "" if len(self.arms) == 1 else f"{h}/" for h in self.arms}
+        for h in self.arms:  # each arm a copy of Menagerie's panda, standing at its base
+            arm = mujoco.MjSpec.from_file(os.path.join(self.franka_dir, "panda.xml"))
+            top.frame(f"mount:{h}").attach_body(arm.worldbody.first_body(), prefix[h], "")
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")  # (the panda's compiler options, kept from the top model)
+            m = top.compile()
+        labels = [""] + list(spec["places"]) + list(spec["objects"]) + ["gripper"] + [f"arm:{a}" for a in ARM_LINKS]
+        unprefixed = {prefix[h] + n: n for h in self.arms for n in ARM_LINKS + HAND}
         geom_label = np.zeros(m.ngeom, dtype=np.int32)
         for g in range(m.ngeom):
             b = m.geom_bodyid[g]
@@ -211,68 +225,105 @@ class MjView:
                 geom_label[g] = labels.index(name[6:])
             elif name.startswith("obj:"):
                 geom_label[g] = labels.index(name[4:])
-            elif name in HAND:
+            elif unprefixed.get(name) in HAND:
                 geom_label[g] = labels.index("gripper")
-            elif name in ARM:
-                geom_label[g] = labels.index(f"arm:{name}")
+            elif unprefixed.get(name) in ARM_LINKS:
+                geom_label[g] = labels.index(f"arm:{unprefixed[name]}")
         obj_body = {k: m.body_mocapid[mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_BODY, f"obj:{k}")] for k in spec["objects"]}
-        jid = [mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_JOINT, f"joint{i}") for i in range(1, 8)]
-        fid = [mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_JOINT, f"finger_joint{i}") for i in (1, 2)]
-        out = _Model(m, labels, geom_label, obj_body, [int(m.jnt_qposadr[j]) for j in jid], [int(m.jnt_qposadr[j]) for j in fid],
-                     mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_BODY, "hand"), m.jnt_range[jid].copy())
+        arms = {}
+        for h in self.arms:
+            jid = [mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_JOINT, f"{prefix[h]}joint{i}") for i in range(1, 8)]
+            fid = [mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_JOINT, f"{prefix[h]}finger_joint{i}") for i in (1, 2)]
+            arms[h] = _Arm([int(m.jnt_qposadr[j]) for j in jid], [int(m.jnt_qposadr[j]) for j in fid],
+                           mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_BODY, f"{prefix[h]}hand"), m.jnt_range[jid].copy(),
+                           [int(m.jnt_dofadr[j]) for j in jid])
+        out = _Model(m, labels, geom_label, obj_body, arms)
         self._models[key] = out
         return out
 
     # ---- posing
 
-    def _ik(self, mm: _Model, d, target, q0) -> list[float]:
-        """Damped least squares on the 7 arm joints: the fingertips' centre at ``target``, the hand pointing down,
-        the fingers closing along x (left-right in the picture)."""
+    @staticmethod
+    def _want(tilt: float, side: int):
+        """The hand's orientation (columns: its axes in the world): pointing down, the fingers closing along x
+        (left-right in the picture); ``tilt`` 1: pointing sideways toward the middle (from the ``side`` of the
+        table: -1 left, +1 right), the fingers closing along y. In between: the rotation interpolated."""
+        import mujoco
+        import numpy as np
+
+        down = np.array([[0, 1, 0], [1, 0, 0], [0, 0, -1]], dtype=float).T  # hand x -> world y, y -> world x, z -> down
+        if tilt <= 0 or not side:
+            return down
+        s = 1.0 if side > 0 else -1.0
+        across = np.array([[0, 0, s], [0, 1, 0], [-s, 0, 0]], dtype=float).T  # z -> the middle, y -> world y
+        qa, qb = np.zeros(4), np.zeros(4)
+        mujoco.mju_mat2Quat(qa, down.reshape(-1))
+        mujoco.mju_mat2Quat(qb, across.reshape(-1))
+        if qa @ qb < 0:
+            qb = -qb
+        w = min(1.0, tilt)
+        th = math.acos(min(1.0, float(qa @ qb)))
+        q = qb if th < 1e-6 else (math.sin((1 - w) * th) * qa + math.sin(w * th) * qb) / math.sin(th)
+        R = np.zeros(9)
+        mujoco.mju_quat2Mat(R, q / np.linalg.norm(q))
+        return R.reshape(3, 3)
+
+    def _ik(self, mm: _Model, arm: _Arm, d, target, q0, want=None) -> list[float]:
+        """Damped least squares on one arm's 7 joints: the fingertips' centre at ``target``, the hand as ``want``
+        (default pointing down, the fingers closing along x)."""
         import mujoco
         import numpy as np
 
         m = mm.model
         q = np.array(q0, dtype=float)
         jacp, jacr = np.zeros((3, m.nv)), np.zeros((3, m.nv))
-        cols = mm.arm_qadr  # (hinge joints: qpos address == dof address for the arm)
-        want = np.array([[0, 1, 0], [1, 0, 0], [0, 0, -1]], dtype=float).T  # hand x -> world y, y -> world x, z -> down
-        for _ in range(60):
-            d.qpos[cols] = q
+        want = self._want(0.0, 0) if want is None else want
+        for _ in range(150):  # (a warm start from the last frame converges in a few; a long move takes more)
+            d.qpos[arm.qadr] = q
             mujoco.mj_kinematics(m, d)
             mujoco.mj_comPos(m, d)
-            R = d.xmat[mm.hand_body].reshape(3, 3)
-            tcp = d.xpos[mm.hand_body] + R[:, 2] * TCP
+            R = d.xmat[arm.hand_body].reshape(3, 3)
+            tcp = d.xpos[arm.hand_body] + R[:, 2] * TCP
             ep = np.asarray(target) - tcp
             er = 0.5 * sum(np.cross(R[:, i], want[:, i]) for i in range(3))
             if np.linalg.norm(ep) < 5e-4 and np.linalg.norm(er) < 5e-3:
                 break
-            mujoco.mj_jac(m, d, jacp, jacr, tcp, mm.hand_body)
-            J = np.vstack([jacp[:, cols], 0.5 * jacr[:, cols]])
+            mujoco.mj_jac(m, d, jacp, jacr, tcp, arm.hand_body)
+            J = np.vstack([jacp[:, arm.dofs], 0.5 * jacr[:, arm.dofs]])
             e = np.concatenate([ep, 0.5 * er])
             dq = J.T @ np.linalg.solve(J @ J.T + 1e-4 * np.eye(6), e)
-            q = np.clip(q + dq, mm.jnt_range[:, 0], mm.jnt_range[:, 1])
+            q = np.clip(q + dq, arm.jnt_range[:, 0], arm.jnt_range[:, 1])
         return q.tolist()
 
     def pose(self, scene, cam: Camera):
-        """The MjData for this state (the arm's joints kept in ``scene["arm_q"]`` as the next frame's warm start)."""
+        """The MjData for this state (each arm's joints kept in ``scene["arm_q"]`` as the next frame's warm start)."""
         import mujoco
+        import numpy as np
 
         mm = self._model(scene["spec"], cam)
         m = mm.model
         d = mujoco.MjData(m)
-        g = scene["gripper"]
-        target = (g["pos"][0], g["pos"][1], max(0.01, g["pos"][2] - GRIP_DEPTH))
-        q = self._ik(mm, d, target, scene.get("arm_q") or HOME_Q)
-        scene["arm_q"] = q
-        d.qpos[mm.arm_qadr] = q
-        held = g["held"]
-        if g["open"]:
-            w = 0.04
-        elif held is not None:
-            w = min(0.04, scene["spec"]["objects"][held].size * 0.85)
-        else:
-            w = 0.0
-        d.qpos[mm.finger_qadr] = (w, w)
+        qs = scene.setdefault("arm_q", {})
+        if not isinstance(qs, dict):  # (one arm's joints, as states kept them before)
+            qs = scene["arm_q"] = {next(iter(mm.arms)): qs}
+        hands = scene.get("hands") or {}
+        for h, g in scene["grippers"].items():
+            arm = mm.arms[h]
+            tilt, side = g.get("tilt", 0.0), getattr(hands.get(h), "side", 0)
+            want = self._want(tilt, side)
+            target = np.asarray(g["pos"], dtype=float) + want[:, 2] * GRIP_DEPTH * (1 - min(1.0, tilt if side else 0.0))
+            target[2] = max(0.01, target[2])
+            q = self._ik(mm, arm, d, target, qs.get(h) or HOME_Q, want)
+            qs[h] = q
+            d.qpos[arm.qadr] = q
+            held = g["held"]
+            if g["open"]:
+                w = 0.04
+            elif held is not None:
+                w = min(0.04, scene["spec"]["objects"][held].size * 0.85)
+            else:
+                w = 0.0
+            d.qpos[arm.finger_qadr] = (w, w)
         for k, o in scene["objects"].items():
             obj = scene["spec"]["objects"][k]
             i = mm.obj_body[k]

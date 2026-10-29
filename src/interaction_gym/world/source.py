@@ -4,7 +4,7 @@ Every object it names is named through ``refer`` on the latest view, so it is vi
 singled out (or ambiguous on purpose: ``scenario["ambiguous"]``, then the agent is expected to ask). The goal is the
 user's current one (``notes["goal"]``: a change of mind replaces it).
 
-- first turn: the request ("put <object> in <place>");
+- first turn: the request ("put <object> in <place>"; "with your left hand", when the goal names a hand);
 - the agent asked something: the answer — the unambiguous reference ("the red mug on the left"); "yes, that one"
   when the robot is pointing at the right object;
 - the robot is moving: nothing (the user watches);
@@ -45,9 +45,9 @@ class RobotLines:
         if i == 0 and not notes.get("asked"):
             notes["asked"] = True
             obj = R.refer(v, g["object"], lg, ambiguous=bool(task.scenario.get("ambiguous"))) or name(v, g["object"], lg, task)
-            place = name(v, g["place"], lg, task)
-            return await self._say(task, convo, "request", f"请把{obj}放到{place}里。" if lg == "zh" else f"Please put {obj} in {place}.",
-                                   {"object": obj, "place": place})
+            place, hand = name(v, g["place"], lg, task), R.by_hand(g, lg)
+            return await self._say(task, convo, "request", f"请{hand}把{obj}放到{place}里。" if lg == "zh" else f"Please put {obj} in {place}{hand}.",
+                                   {"object": obj, "place": place, **({"hand": hand.strip()} if hand else {})})
         if goal_holds(v, g):  # the end is confirm_done's, after it has had a look
             return UserTurn("")
         agent = [u for u in convo if u.role == "agent" and u.kind is None]
@@ -57,8 +57,9 @@ class RobotLines:
             if sk and sk["skill"] == "point" and sk["target"] == g["object"]:
                 return await self._say(task, convo, "confirm", "对，就是那个。" if lg == "zh" else "Yes, that one.", {})
             obj = name(v, g["object"], lg, task)
-            place = name(v, g["place"], lg, task)
-            return await self._say(task, convo, "answer", f"{obj}，放到{place}里。" if lg == "zh" else f"{obj[0].upper() + obj[1:]}, into {place}.",
+            place, hand = name(v, g["place"], lg, task), R.by_hand(g, lg)
+            return await self._say(task, convo, "answer", f"{hand}把{obj}放到{place}里。" if lg == "zh" and hand else
+                                   f"{obj}，放到{place}里。" if lg == "zh" else f"{obj[0].upper() + obj[1:]}, into {place}{hand}.",
                                    {"object": obj, "place": place})
         if sk is not None:  # the robot is working: watch
             return UserTurn("")
@@ -69,8 +70,8 @@ class RobotLines:
             return await self._say(task, convo, "give_up", "算了，不用了。" if lg == "zh" else "Never mind, forget it.", {}, final=True)
         notes["reminders"] = n + 1
         obj = name(v, g["object"], lg, task)
-        place = name(v, g["place"], lg, task)
-        return await self._say(task, convo, "remind", f"还没好呢，请把{obj}放到{place}里。" if lg == "zh" else f"It's not done yet: please put {obj} in {place}.",
+        place, hand = name(v, g["place"], lg, task), R.by_hand(g, lg)
+        return await self._say(task, convo, "remind", f"还没好呢，请{hand}把{obj}放到{place}里。" if lg == "zh" else f"It's not done yet: please put {obj} in {place}{hand}.",
                                {"object": obj, "place": place})
 
     async def _say(self, task, convo, act: str, text: str, refs: dict, final: bool = False) -> UserTurn:

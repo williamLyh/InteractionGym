@@ -104,7 +104,7 @@ _L = _norm(LIGHT)
 
 
 def _boxes(state) -> list[tuple[str, tuple, tuple, tuple]]:
-    """(id, lo, hi, rgb) of everything that stands on the table: objects, then the gripper and its wrist."""
+    """(id, lo, hi, rgb) of everything that stands on the table: objects, then each gripper and its wrist."""
     out, spec = [], state["spec"]["objects"]
     for k, o in state["objects"].items():
         s, h, (x, y, z) = spec[k].size, spec[k].height, o["pos"]
@@ -112,10 +112,11 @@ def _boxes(state) -> list[tuple[str, tuple, tuple, tuple]]:
             out.append((k, (x - h / 2, y - s, z), (x + h / 2, y + s, z + s), COLORS[spec[k].color]))
         else:
             out.append((k, (x - s, y - s, z), (x + s, y + s, z + h), COLORS[spec[k].color]))
-    gx, gy, gz = state["gripper"]["pos"]
-    w = 0.035 if state["gripper"]["open"] else 0.022
-    out.append(("gripper", (gx - w, gy - 0.012, gz - 0.05), (gx + w, gy + 0.012, gz), GRIPPER_RGB))
-    out.append(("gripper", (gx - 0.012, gy - 0.012, gz), (gx + 0.012, gy + 0.012, gz + 0.30), GRIPPER_RGB))
+    for g in state["grippers"].values():
+        gx, gy, gz = g["pos"]
+        w = 0.035 if g["open"] else 0.022
+        out.append(("gripper", (gx - w, gy - 0.012, gz - 0.05), (gx + w, gy + 0.012, gz), GRIPPER_RGB))
+        out.append(("gripper", (gx - 0.012, gy - 0.012, gz), (gx + 0.012, gy + 0.012, gz + 0.30), GRIPPER_RGB))
     return out
 
 
@@ -282,6 +283,15 @@ FRANKA = {
     "location": "Standing at the far edge of the table, its arm reaching forward over the table top toward the camera",
     "relative_size": "Large within frame", "orientation": "Facing the camera, hand pointing down at the table",
     "number_of_subjects": 1, "number_of_arms": 1, "number_of_legs": 0}
+FRANKAS = {  # the two-armed robot (mjview.TWO_ARMS), seen from its head between the arms
+    "description": "Two Franka Emika Panda robot arms mounted side by side at the near corners of the table, each with seven glossy "
+                   "white cast-aluminium links joined by black rotary joints and a white parallel-jaw hand with two black "
+                   "rubber-padded fingers.",
+    "appearance_details": "Smooth rounded white covers with a soft sheen, thin black seams between the links, a small blue "
+                          "status light ring at each wrist.",
+    "location": "Rising from the bottom left and bottom right corners of the frame, reaching forward over the table top",
+    "relative_size": "Large within frame", "orientation": "Seen from behind and above, hands pointing down at the table",
+    "number_of_subjects": 2, "number_of_arms": 2, "number_of_legs": 0}
 LOOK_MJ = {  # the lathed shapes of world.mjview
     "mug": "glossy ceramic coffee mug with a rounded handle", "apple": "fresh apple with a short brown stem",
     "bowl": "glazed ceramic bowl", "bottle": "plastic bottle with a narrow neck and a white screw cap",
@@ -291,7 +301,8 @@ PLACE_LOOK = {"sink": "square brushed stainless-steel sink basin set into the ta
 
 
 def _franka_prompt(state, setting: str) -> str:
-    """For ``geometry: mujoco``: the arm as it is drawn (a Franka Panda), each object by its look and colour — never by
+    """For ``geometry: mujoco``: the arm as it is drawn (a Franka Panda; two from the robot's head, for a two-armed
+    robot), each object by its look and colour — never by
     its place, which changes as the robot works (a caption saying "on the left" re-binds colours when it moves) —
     look-alikes counted, and a rich room around the table (the control is black there; the caption fills it)."""
     spec = state["spec"]
@@ -299,7 +310,8 @@ def _franka_prompt(state, setting: str) -> str:
     for o in spec["objects"].values():
         what = "clear drinking glass" if o.cls == "glass" else f"{o.color} {LOOK_MJ.get(o.cls, o.cls)}"
         groups[what] = groups.get(what, 0) + 1
-    subjects = [FRANKA]
+    two = len(state.get("grippers", {})) > 1
+    subjects = [FRANKAS if two else FRANKA]
     for what, n in groups.items():
         subjects.append({"description": (_a(what) if n == 1 else f"{n} identical {what}s") + ", standing upright on the table.",
                          "appearance_details": "Its colour stays the same in every frame, also while the robot holds it.",
@@ -311,7 +323,7 @@ def _franka_prompt(state, setting: str) -> str:
     colours = sorted({o.color for o in spec["objects"].values()} | {"white", "warm oak"})
     caption = {
         "subjects": subjects,
-        "background_setting": (f"A bright, tidy {setting} with a warm oak work table in the foreground. Behind the robot: pale "
+        "background_setting": (f"A bright, tidy {setting} with a warm oak work table in the foreground. {'Beyond the table' if two else 'Behind the robot'}: pale "
                                "sage-green shaker cabinets with brass knobs, a white subway-tile backsplash, open oak shelves "
                                "holding neat rows of glass jars and white ceramic plates, a potted basil plant on the counter and a "
                                "large window on the left letting in daylight."),
@@ -320,8 +332,10 @@ def _franka_prompt(state, setting: str) -> str:
                      "illumination_effect": "Even and calm; the white robot covers catch gentle highlights"},
         "aesthetics": {"composition": "The robot arm and the objects on the table are the focus; the kitchen recedes behind them",
                        "color_scheme": ", ".join(colours), "mood_atmosphere": "Calm, domestic, everyday"},
-        "cinematography": {"framing": "Medium shot of the table top and the robot", "camera_angle": "Slight high angle across the table, facing the robot",
-                           "depth_of_field": "Moderate", "focus": "Sharp focus on the robot hand and the objects on the table",
+        "cinematography": {"framing": "Medium shot of the table top and the robot" if not two else "The table top between the robot's two arms",
+                           "camera_angle": "Slight high angle across the table, facing the robot" if not two else
+                           "The robot's own head view: high angle from behind and above its arms, looking down at the table",
+                           "depth_of_field": "Moderate", "focus": f"Sharp focus on the robot {'hands' if two else 'hand'} and the objects on the table",
                            "lens_focal_length": "Standard 35mm equivalent", "camera_motion": "Static"},
         "style_medium": "Live-action video",
         "artistic_style": "Cinematic realistic, natural colours",

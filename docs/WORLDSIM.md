@@ -368,7 +368,7 @@ What exists, where it departs from the plan above, and what is open.
 | Renderers | `backend/native_render`, `backend/cosmos_transfer` | Cosmos: JSON over HTTP (`/sessions`, `/sessions/{id}/chunk`); colour check per chunk (hue of each mask's interior, so lighting and soft edges do not trip it), re-sample up to `retries`, flagged otherwise |
 | Render server | `tools/cosmos_render_server.py` | `--mock` (tested: the A/B bundle runs both arms against it). Real mode **not yet run on a GPU**: each session runs `transfer_streaming.generate_transfer_batch` in a thread on a `LazyControl` video that blocks until the client sends the frames, so Cosmos's own AR loop and KV cache consume the episode live; one control hint (`seg` default, or `depth`); a re-sample cannot rewind the causal cache yet |
 | Latency | `latency/constant`, `latency/lognormal` | the first implementations of the latency kind |
-| World node | `node/robot_world` | skills `pick`, `place`, `put`, `put_back`, `point`, `home`, `stop` (+ `look`); an ack result at start, `<id>:done` at the end; `objects: ids \| full \| none` sets what the session says |
+| World node | `node/robot_world` | skills `pick`, `place`, `put`, `put_back`, `point`, `home`, `stop` (+ `look`; `handover` with two arms, §10.2); an ack result at start, `<id>:done` at the end; `objects: ids \| full \| none` sets what the session says |
 | User | `role/user` + `perceives`, `source/robot_lines`, five behaviours | references only via `refer` on the view; `confirm_done` added (after a look the user is done, silently: no thanks to a robot); reactions wait a breath after the user's own turn |
 | Tasks | `task/robot_voice` | generated, 8 kinds × zh/en |
 | Scoring | `scorer/robot_outcome` | success also requires no other object moved |
@@ -415,3 +415,21 @@ all eight task kinds. A step-level `primitive` granularity (`move_to`, `grasp`) 
 - `robot_voice_vlm` against a real VLM.
 - MiniCPM-o's action channel (§9.1).
 
+### 10.2 Two arms
+
+`node/robot_world` `arms: 2` gives the robot a left and a right hand (`world.scene.TWO_HANDS`); bundles
+`robot_voice_bimanual` (native boxes, the rule baseline) and `robot_voice_bimanual_mujoco` (two Franka arms, Cosmos).
+
+| Piece | Two arms |
+|---|---|
+| State | `grippers`: one gripper per hand (one arm: `{"arm": ...}`, also `gripper` as before). Each hand reaches only its own side and the middle (`Hand.reach`, x ≤ +0.06 / ≥ −0.06), so the arms never cross |
+| Skills | `pick` / `place` / `put` / `put_back` / `point` / `home` take `hand`; left out, the hand that can (holding it; reaching the object and the place; empty; nearest). `handover()`: the holder brings the object over the middle, the other hand comes from its side, closes sideways on its lower part, the giver lets go and moves up; the object is never put down. One skill at a time, as with one arm, so `stop` / `pause` / pre-emption are unchanged |
+| Guidance | a `put` no one hand can do fails at once and says the way: "pick it with the right hand, handover() it, then place it with the left hand" |
+| Picture | the head camera between and above the arms (the left hand on the left of the picture); MuJoCo attaches two copies of Menagerie's panda (`MjSpec`, prefixes `left/`, `right/`), the arm links share their labels; a hand turning for a handover is slerped over `TILT_S` |
+| Tasks | `task/robot_voice` `bimanual: true`: `cross` (object and place on opposite sides: hand over), `same` (one side: no handover), `hand` (the user says which hand; both reach), `switch` (then changes its mind: "等一下，换右手拿吧") |
+| User, scoring | `correct_target` also corrects the hand ("不对，用左手"); a goal with `hand` succeeds only if that hand placed the object (`placed_by`); `wrong_hands` counts starts with the other hand |
+
+The rule baseline solves all four kinds in both languages (and `wrong_first`: it starts with the wrong hand, the
+user corrects it within a second). Moving from `include` to `MjSpec.attach` keeps the one-arm depth and segmentation
+maps pixel for pixel; the RGB lights differ slightly (the panda's tracking light was offset by the arm moved after
+compiling).

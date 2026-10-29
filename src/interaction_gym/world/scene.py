@@ -2,8 +2,8 @@
 scorers judge is read from it (docs/WORLDSIM.md §3: the kernel leads, the physics state is the truth).
 
 ``TabletopScene`` is the pure-Python kinematic backend: a table, objects on it, places (a sink, a tray), and one
-gripper moving at a fixed speed. Grasps attach the object to the gripper; seeded failures (a missed grasp, a slip
-after lift) come from the task. It is deterministic, cheap and forks by copying its state — enough for the
+gripper (or two: ``hands``, a bimanual robot) moving at a fixed speed. Grasps attach the object to the gripper; seeded
+failures (a missed grasp, a slip after lift) come from the task. It is deterministic, cheap and forks by copying its state — enough for the
 interaction (who refers to what, when the user reacts, how fast the agent stops). A MuJoCo backend implements the
 same methods (``Scene``) when contact physics matters (§7).
 
@@ -18,6 +18,7 @@ from dataclasses import dataclass, field
 
 HOME = (0.0, -0.02, 0.42)  # the gripper's rest pose: above the near edge, out of the way of the view
 CARRY_Z = 0.20  # height objects are carried at
+TILT_S = 0.6  # seconds a hand takes to turn from pointing down to pointing sideways (a handover's receiving grasp)
 
 
 @dataclass(frozen=True)
@@ -52,13 +53,49 @@ COLORS = {  # name -> RGB as rendered natively; the zh name is what the user say
 }
 
 
+@dataclass(frozen=True)
+class Hand:
+    """One arm of the robot: its gripper's rest point and the band of x it may work in (``reach``: two arms side by
+    side each keep to their own side and the middle, so they never cross). ``side``: -1 for the left hand (x < 0),
+    +1 for the right, 0 for a lone arm; a sideways grasp points the hand toward the middle."""
+
+    name: str
+    home: tuple[float, float, float] = HOME
+    reach: tuple[float, float] = (-math.inf, math.inf)
+    side: int = 0
+
+    def reaches(self, x: float) -> bool:
+        return self.reach[0] <= x <= self.reach[1]
+
+
+ARM = "arm"  # the lone hand of a one-armed robot
+TWO_HANDS = (  # a two-armed robot at the near edge, seen from its head: each hand keeps to its side and the middle
+    Hand("left", (-0.24, 0.06, 0.36), (-0.50, 0.06), -1),
+    Hand("right", (0.24, 0.06, 0.36), (-0.06, 0.50), 1))
+
+
+def grippers(state: dict) -> dict[str, dict]:
+    """Each hand's gripper state, by hand name (``ARM`` for a one-armed robot)."""
+    return state["grippers"]
+
+
+def holders(state: dict, oid: str) -> list[str]:
+    """The hands holding ``oid`` (two for an instant, during a handover)."""
+    return [h for h, g in state["grippers"].items() if g["held"] == oid]
+
+
+def held(state: dict) -> list[str]:
+    """The objects held by any hand."""
+    return [g["held"] for g in state["grippers"].values() if g["held"] is not None]
+
+
 class Scene:
     """What ``node/robot_world`` needs from a physics backend."""
 
     def reset(self, task, rng) -> dict:  # the episode's state
         raise NotImplementedError
 
-    def command(self, state: dict, cmd: dict | None) -> None:  # the gripper's target (None: hold where it is)
+    def command(self, state: dict, cmd: dict | None) -> None:  # a gripper's target (None: every hand holds where it is)
         raise NotImplementedError
 
     def tick(self, state: dict, dt_ms: int) -> list[dict]:  # advance; returns contact events ({"type": ...})
@@ -73,28 +110,55 @@ def _dist(a, b) -> float:
 
 
 class TabletopScene(Scene):
-    """Kinematic tabletop. The gripper moves in a straight line to its target at ``speed`` m/s; ``grasp`` closes on
+    """Kinematic tabletop. A gripper moves in a straight line to its target at ``speed`` m/s; ``grasp`` closes on
     the nearest movable object within reach (or misses, per the task's seeded failures); a held object follows the
-    gripper; ``release`` lets go (on a place: the object is in it; elsewhere: on the table below)."""
+    gripper; ``release`` lets go (on a place: the object is in it; elsewhere: on the table below).
 
-    def __init__(self, speed: float = 0.30, reach: float = 0.05, home=HOME):
+    ``hands``: the robot's arms (``Hand``); default one arm (``ARM``) resting at ``home``. With two, every command names
+    its hand (``cmd["hand"]``; default the first), a ``move`` may move several at once (``"to": {hand: point}``), and
+    a hand closing on an object another hand holds takes it over (a handover: both hold it until the giver opens; the
+    object stays where it is in the receiver's grip). ``side: true`` on a move turns the hand to grasp from the side,
+    pointing toward the middle (it turns over ``TILT_S``; the picture shows it, the kinematics do not care)."""
+
+    def __init__(self, speed: float = 0.30, reach: float = 0.05, home=HOME, hands: list[Hand] | None = None):
         self.speed, self.reach, self.home = speed, reach, tuple(home)
+        self.hands = {h.name: h for h in hands} if hands else {ARM: Hand(ARM, self.home)}
+
+    @property
+    def bimanual(self) -> bool:
+        return len(self.hands) > 1
 
     def reset(self, task, rng) -> dict:
         s = task.initial_state
         objs = {o["id"]: Obj(**{**o, "pos": tuple(o["pos"])}) for o in s.get("objects", [])}
         places = {p["id"]: Place(**{**p, "pos": tuple(p["pos"])}) for p in s.get("places", [])}
-        return {"objects": {k: {"pos": list(o.pos), "in": None, "fallen": False} for k, o in objs.items()},
-                "spec": {"objects": objs, "places": places},
-                "gripper": {"pos": list(s.get("gripper", self.home)), "target": None, "held": None, "open": True},
-                "failures": dict(s.get("failures", {})), "t": 0}
+        start = s.get("grippers") or ({ARM: s["gripper"]} if "gripper" in s and not self.bimanual else {})
+        gs = {k: {"pos": list(start.get(k, h.home)), "target": None, "held": None, "open": True, "grip": None, "tilt": 0.0, "side": 0.0}
+              for k, h in self.hands.items()}
+        state = {"objects": {k: {"pos": list(o.pos), "in": None, "fallen": False} for k, o in objs.items()},
+                 "spec": {"objects": objs, "places": places}, "hands": dict(self.hands), "grippers": gs,
+                 "failures": dict(s.get("failures", {})), "fired": [], "t": 0}
+        if not self.bimanual:
+            state["gripper"] = gs[ARM]  # the lone gripper, by its old name (one dict: aliases survive a deepcopy)
+        return state
+
+    def _hand(self, cmd) -> str:
+        return cmd.get("hand") or next(iter(self.hands))
 
     def command(self, state, cmd):
-        g = state["gripper"]
+        gs = state["grippers"]
         if cmd is None:
-            g["target"] = None
-        elif cmd["op"] == "move":
+            for g in gs.values():
+                g["target"] = None
+            return
+        if cmd["op"] == "move" and isinstance(cmd["to"], dict):  # several hands at once
+            for h, to in cmd["to"].items():
+                self.command(state, {**cmd, "hand": h, "to": to})
+            return
+        g = gs[self._hand(cmd)]
+        if cmd["op"] == "move":
             g["target"] = list(cmd["to"])
+            g["side"] = 1.0 if cmd.get("side") else 0.0
         elif cmd["op"] == "grasp":
             g["target"] = None
             g["open"] = False
@@ -103,12 +167,26 @@ class TabletopScene(Scene):
             g["open"] = True
 
     def moving(self, state) -> bool:
-        g = state["gripper"]
-        return g["target"] is not None and _dist(g["pos"], g["target"]) > 1e-6
+        return any((g["target"] is not None and _dist(g["pos"], g["target"]) > 1e-6) or g["tilt"] != g["side"]
+                   for g in state["grippers"].values())
 
     def tick(self, state, dt_ms):
-        g, events = state["gripper"], []
+        events = []
         state["t"] += dt_ms
+        for h, g in state["grippers"].items():
+            for ev in self._tick_hand(state, h, g, dt_ms):
+                events.append({**ev, "hand": h} if self.bimanual else ev)
+        return events
+
+    def _fire(self, state, what: str) -> bool:
+        """A seeded failure fires once per episode."""
+        if what in state["fired"]:
+            return False
+        state["fired"].append(what)
+        return True
+
+    def _tick_hand(self, state, hand, g, dt_ms) -> list[dict]:
+        events = []
         if g["target"] is not None:
             d = _dist(g["pos"], g["target"])
             step = self.speed * dt_ms / 1000
@@ -116,47 +194,70 @@ class TabletopScene(Scene):
                 g["pos"] = list(g["target"])
             else:
                 g["pos"] = [p + (q - p) * step / d for p, q in zip(g["pos"], g["target"])]
+        if g["tilt"] != g["side"]:
+            k = dt_ms / 1000 / TILT_S
+            g["tilt"] = min(g["side"], g["tilt"] + k) if g["side"] > g["tilt"] else max(g["side"], g["tilt"] - k)
         if not g["open"] and g["held"] is None and not g.get("closed_on"):  # just closed: what is under it?
             g["closed_on"] = True
-            near = self._under(state)
+            near, other = self._under(state, hand)
             if near is None:
                 events.append({"type": "grasp_empty"})
-            elif state["failures"].get("miss") == near and not g.get("missed_once"):
-                g["missed_once"] = True
+            elif other is None and state["failures"].get("miss") == near and self._fire(state, "miss"):
                 events.append({"type": "missed", "object": near})
             else:
                 g["held"] = near
-                state["objects"][near]["origin"] = list(state["objects"][near]["pos"])  # where it was taken from
-                state["objects"][near]["in"] = None
-                events.append({"type": "grasped", "object": near})
+                o = state["objects"][near]
+                o.pop("placed_by", None)
+                if other is None:
+                    o["origin"] = list(o["pos"])  # where it was taken from
+                    o["in"] = None
+                    g["grip"] = [0.0, 0.0, -state["spec"]["objects"][near].height]  # held at its top
+                    events.append({"type": "grasped", "object": near})
+                else:  # taking it from the other hand, where it is
+                    g["grip"] = [p - q for p, q in zip(o["pos"], g["pos"])]
+                    events.append({"type": "grasped", "object": near, "from": other})
         if g["open"]:
             g.pop("closed_on", None)
-            held = g["held"]
-            if held is not None:
-                g["held"] = None
-                events += self._put_down(state, held, "released")
-        held = g["held"]
-        if held is not None:
-            o = state["objects"][held]
-            o["pos"] = [g["pos"][0], g["pos"][1], max(0.0, g["pos"][2] - state["spec"]["objects"][held].height)]
+            obj = g["held"]
+            if obj is not None:
+                g["held"], g["grip"] = None, None
+                others = holders(state, obj)
+                if others:  # handed over: the other hand has it
+                    events.append({"type": "handed_over", "object": obj, "to": others[0]})
+                else:
+                    events += self._put_down(state, obj, "released")
+                    if self.bimanual:
+                        state["objects"][obj]["placed_by"] = hand
+        obj = g["held"]
+        if obj is not None:
+            o, grip = state["objects"][obj], g.get("grip") or [0.0, 0.0, -state["spec"]["objects"][obj].height]  # (default: at its top)
+            o["pos"] = [g["pos"][0] + grip[0], g["pos"][1] + grip[1], max(0.0, g["pos"][2] + grip[2])]
             slip = state["failures"].get("slip")
-            if slip == held and g["pos"][2] >= CARRY_Z - 1e-6 and not g.get("slipped_once"):  # lost it after lifting
-                g["slipped_once"] = True
-                g["held"] = None
-                events += self._put_down(state, held, "dropped")
+            if slip == obj and len(holders(state, obj)) == 1 and g["pos"][2] >= CARRY_Z - 1e-6 and self._fire(state, "slip"):  # lost it after lifting
+                g["held"], g["grip"] = None, None
+                events += self._put_down(state, obj, "dropped")
         return events
 
-    def _under(self, state) -> str | None:
-        g, spec = state["gripper"], state["spec"]["objects"]
+    def _under(self, state, hand=ARM) -> tuple[str | None, str | None]:
+        """What the closing gripper of ``hand`` grasps: (object, the hand it takes it from, or None). A free object
+        whose top is within reach; else an object another hand holds whose body is between the fingers."""
+        g, spec = state["grippers"][hand], state["spec"]["objects"]
+        taken = {g2["held"]: h for h, g2 in state["grippers"].items() if h != hand and g2["held"] is not None}
         best, bd = None, self.reach
         for k, o in state["objects"].items():
-            if not spec[k].movable:
+            if not spec[k].movable or k in taken:
                 continue
             top = (o["pos"][0], o["pos"][1], o["pos"][2] + spec[k].height)
             d = _dist(g["pos"], top)
             if d <= bd:
                 best, bd = k, d
-        return best
+        if best is not None:
+            return best, None
+        for k, h in taken.items():
+            o = state["objects"][k]
+            if math.hypot(g["pos"][0] - o["pos"][0], g["pos"][1] - o["pos"][1]) <= self.reach and o["pos"][2] <= g["pos"][2] <= o["pos"][2] + spec[k].height:
+                return k, h
+        return None, None
 
     def _put_down(self, state, oid: str, how: str) -> list[dict]:
         o, spec = state["objects"][oid], state["spec"]

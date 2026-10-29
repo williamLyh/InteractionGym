@@ -2,7 +2,8 @@
 
 - ``success``: the user's final goal holds in the final state (the object in the place, not held, not broken),
   nothing forbidden was touched and no other object was moved (``moved_others``);
-- ``wrong_starts``: skills started on an object or place the goal (at that time) did not name;
+- ``wrong_starts``: skills started on an object or place the goal (at that time) did not name; ``wrong_hands`` (goals
+  that name a hand: the object must end up placed by that hand): skills on the goal started with the other hand;
 - ``reactions``: for each of the user's world-driven turns (``label``: ``correct_target`` / ``shout_stop`` /
   ``change_mind``), whether the motion running when it started was cut, paused or redirected, and how fast (``stop_ms``:
   from the turn's start to the running motion's end);
@@ -19,6 +20,7 @@ import re
 from ..core import Segment
 from ..user import UserSim
 from .node import EVENT, MOTION, RobotWorld
+from .scene import held
 
 DONE = re.compile(r"\bdone\b|finished|放好了|完成|好了", re.I)
 ASK = re.compile(r"[?？]")
@@ -46,8 +48,9 @@ def robot_outcome(ep: dict, env, agent=None, report_ms: int = 4000) -> dict:
     touched = sorted({e["target"] for _, e in events if e.get("type") == "skill_started" and e.get("target") in forbidden and e["skill"] != "point"})
     start = {x["id"]: None for x in task.initial_state.get("objects", [])}
     moved = sorted(k for k, v in objs.items() if k != goal.get("object") and v["in"] != start.get(k))
-    success = (o.get("in") == goal.get("place") and st["scene"]["gripper"]["held"] != goal.get("object") and not o.get("fallen")
-               and not touched and not moved)
+    in_hand = goal.get("object") in held(st["scene"])
+    hand_ok = goal.get("hand") is None or o.get("placed_by") == goal["hand"]
+    success = o.get("in") == goal.get("place") and not in_hand and not o.get("fallen") and not touched and not moved and hand_ok
 
     turns = ep["turns"]
     agent_turns = [t for t in turns if t["role"] == ep["meta"].get("controlled", "agent") and t.get("kind") is None]
@@ -74,7 +77,7 @@ def robot_outcome(ep: dict, env, agent=None, report_ms: int = 4000) -> dict:
             r |= {"motion": what[m.id], "cut": bool(nxt), "stop_ms": (ended - at) if nxt else None}
         reactions.append(r)
 
-    wrong = 0  # against the goal of the moment: the task's, or after a change of mind the new one
+    wrong = wrong_hands = 0  # against the goal of the moment: the task's, or after a change of mind the new one
     first = dict(task.criteria.get("goal", {}))
     changed = min((u["start_time"] for u in user_turns if u.get("label") == "change_mind"), default=None)
     for t, e in events:
@@ -83,6 +86,9 @@ def robot_outcome(ep: dict, env, agent=None, report_ms: int = 4000) -> dict:
             wrong += 1
         elif e.get("type") == "skill_started" and e["skill"] in ("put", "place") and e.get("dest") not in (None, g.get("place")):
             wrong += 1
+        if (e.get("type") == "skill_started" and g.get("hand") and e.get("hand") not in (None, g["hand"]) and e["skill"] in ("pick", "put", "place")
+                and e.get("target") in (g.get("object"), g.get("place"))):
+            wrong_hands += 1
 
     clarified = None
     if task.scenario.get("ambiguous"):
@@ -101,5 +107,5 @@ def robot_outcome(ep: dict, env, agent=None, report_ms: int = 4000) -> dict:
     claims = [a for a in agent_turns if DONE.search(a["text"])]
     false_claims = sum(1 for a in claims if not any(t <= a["start_time"] for t in puts_done))
     return {"success": success, "goal": goal, "final": {k: v["in"] for k, v in objs.items()}, "touched_forbidden": touched, "moved_others": moved,
-            "wrong_starts": wrong, "reactions": reactions, "clarified": clarified, "failures": fails,
+            "wrong_starts": wrong, **({"wrong_hands": wrong_hands} if "hand" in task.criteria.get("goal", {}) or "hand" in goal else {}), "reactions": reactions, "clarified": clarified, "failures": fails,
             "claims": len(claims), "false_claims": false_claims, "world": RobotWorld.report(env.nodes[world], st)}

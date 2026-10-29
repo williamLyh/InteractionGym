@@ -13,23 +13,25 @@ COLOR_ZH = {"red": "红色", "blue": "蓝色", "green": "绿色", "yellow": "黄
 def view(state, raster, min_px: int = 6) -> dict:
     """The visible world: objects with at least ``min_px`` pixels in the segmentation map, left to right in the
     picture (``x``: the mask's centre, 0 = left edge, 1 = right edge), each with its place and whether it is held;
-    the places; the gripper (what it holds, the running skill)."""
+    the places; the gripper (what it holds, the running skill and its hand); with two hands, ``hands``: what each holds."""
     xs: dict[str, list] = {}
     for i, s in enumerate(raster.seg):
         xs.setdefault(raster.ids[s], []).append(i % raster.w)
-    spec, objs = state["scene"]["spec"], state["scene"]["objects"]
-    held = state["scene"]["gripper"]["held"]
+    spec, objs, gs = state["scene"]["spec"], state["scene"]["objects"], state["scene"]["grippers"]
+    by = {g["held"]: h for h, g in gs.items() if g["held"] is not None}  # object -> the hand holding it
+    held = next(iter(by), None)
     seen = []
     for oid, o in spec["objects"].items():
         px = xs.get(oid, [])
         if len(px) >= min_px:
             seen.append({"id": oid, "cls": o.cls, "color": o.color, "x": round(sum(px) / len(px) / raster.w, 3), "px": len(px),
-                         "in": objs[oid]["in"], "held": held == oid, **({"broken": True} if objs[oid].get("fallen") else {})})
+                         "in": objs[oid]["in"], "held": oid in by, **({"broken": True} if objs[oid].get("fallen") else {})})
     seen.sort(key=lambda o: o["x"])
     sk = state.get("skill")
+    skill = None if sk is None else {"name": sk["name"], "target": sk.get("target"), **({"hand": sk["hand"]} if "hand" in sk else {})}
     return {"objects": seen,
             "places": [{"id": p.id, "cls": p.cls, "color": p.color} for p in spec["places"].values() if len(xs.get(p.id, [])) >= min_px],
-            "gripper": {"held": held, "skill": None if sk is None else {"name": sk["name"], "target": sk.get("target")}}}
+            "gripper": {"held": held, "skill": skill}, **({"hands": {h: g["held"] for h, g in gs.items()}} if len(gs) > 1 else {})}
 
 
 def _name(o: dict, lang: str, color: bool) -> str:
@@ -83,9 +85,22 @@ def describe(v: dict, lang: str = "en") -> str:
     """The view in words, left to right (for the user's LLM)."""
     parts = []
     for o in v["objects"]:
-        where = (" (held by the robot)" if o["held"] else f" (in the {o['in']})" if o["in"] else "")
+        hand = next((h for h, x in v.get("hands", {}).items() if x == o["id"]), None)
+        where = ((f" (in the robot's {hand} hand)" if hand else " (held by the robot)") if o["held"] else f" (in the {o['in']})" if o["in"] else "")
         parts.append(f"{o['color']} {o['cls']} [{o['id']}] at x={o['x']}{where}{' (broken)' if o.get('broken') else ''}")
     places = ", ".join(f"{p['color']} {p['cls']} [{p['id']}]" for p in v["places"])
     sk = v["gripper"]["skill"]
-    doing = f"The robot is doing {sk['name']}({sk['target']})." if sk else "The robot is still."
+    by = f" with its {sk['hand']} hand" if sk and sk.get("hand") and sk["name"] != "handover" else ""
+    doing = f"The robot is doing {sk['name']}({sk['target']}){by}." if sk else "The robot is still."
     return f"Visible, left to right: {'; '.join(parts) or 'nothing'}. Places: {places or 'none'}. {doing}"
+
+
+HAND_ZH = {"left": "左手", "right": "右手"}
+
+
+def by_hand(g: dict, lang: str) -> str:
+    """"用左手" / " with your left hand" for a goal that names a hand; "" otherwise."""
+    h = g.get("hand")
+    if not h:
+        return ""
+    return f"用{HAND_ZH.get(h, h)}" if lang == "zh" else f" with your {h} hand"
