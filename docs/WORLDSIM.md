@@ -422,12 +422,14 @@ all eight task kinds. A step-level `primitive` granularity (`move_to`, `grasp`) 
 
 | Piece | Two arms |
 |---|---|
-| State | `grippers`: one gripper per hand (one arm: `{"arm": ...}`, also `gripper` as before). Each hand reaches only its own side and the middle (`Hand.reach`, x ≤ +0.06 / ≥ −0.06), so the arms never cross |
+| State | `grippers`: one gripper per hand (one arm: `{"arm": ...}`, also `gripper` as before). Each hand reaches only its own side and the middle (`Hand.reach`, x ≤ +0.06 / ≥ −0.06) |
+| Keeping apart | reach alone does not keep the arms apart: a hand stopped part-way toward the middle (a change of hand) stays there, and the other arm's elbow meets it while the hands are still ~20 cm apart. The planner moves such a hand back to its side first (`_make_way`: when the working hand's path comes within `CLEAR` = 0.30 m in x; the start result says so). With MuJoCo, frames where the two arms' collision geoms touch are counted (`report` → `arm_clash`): on hand switches stopped after 8–30 ticks, 7–105 frames before, 0 after |
 | Skills | `pick` / `place` / `put` / `put_back` / `point` / `home` take `hand`; left out, the hand that can (holding it; reaching the object and the place; empty; nearest). `handover()`: the holder brings the object over the middle, the other hand comes from its side, closes sideways on its lower part, the giver lets go and moves up; the object is never put down. One skill at a time, as with one arm, so `stop` / `pause` / pre-emption are unchanged |
 | Guidance | a `put` no one hand can do fails at once and says the way: "pick it with the right hand, handover() it, then place it with the left hand" |
 | Picture | the head camera between and above the arms (the left hand on the left of the picture); MuJoCo attaches two copies of Menagerie's panda (`MjSpec`, prefixes `left/`, `right/`), the arm links share their labels; a hand turning for a handover is slerped over `TILT_S` |
 | Tasks | `task/robot_voice` `bimanual: true`: `cross` (object and place on opposite sides: hand over), `same` (one side: no handover), `hand` (the user says which hand; both reach), `switch` (then changes its mind: "等一下，换右手拿吧") |
-| User, scoring | `correct_target` also corrects the hand ("不对，用左手"); a goal with `hand` succeeds only if that hand placed the object (`placed_by`); `wrong_hands` counts starts with the other hand |
+| User, scoring | `correct_target` also corrects the hand ("不对，用左手"); a goal with `hand` succeeds only if that hand placed the object (`placed_by`); `wrong_hands` counts starts with the other hand; `step_reports` counts words said on a step of a longer task (after a finished `pick` / `handover`, before the user speaks), which the agent's speaking styles now ask it to skip |
+| Places | a MuJoCo basket is a deep box of woven bands (`BASKET_H` = 7 cm), not a tray with another colour: a segmentation control carries shapes, and two look-alike plates came out as the same thing |
 
 The rule baseline solves all four kinds in both languages (and `wrong_first`: it starts with the wrong hand, the
 user corrects it within a second). Moving from `include` to `MjSpec.attach` keeps the one-arm depth and segmentation

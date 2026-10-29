@@ -68,6 +68,7 @@ BIMANUAL = (" The robot has two arms, a left and a right one, seen from its own 
             "to the other, pick it with the hand on its side, handover() it, and place it with the other hand. A skill "
             "takes a hand (\"left\" / \"right\"); left out, the hand that reaches is used. Use the hand the person asks for.")
 HANDOVER_AT = (0.0, 0.34)  # where over the table the hands meet (x, y)
+CLEAR = 0.30  # x clearance between the two hands below which the waiting one moves back to its side first
 INSTRUCTIONS = ("You control a robot arm at a table and talk with a person who is in the room but not in the picture. "
                 "You see the robot's head camera. Skills are tools: a skill call returns at once when the motion starts; "
                 "you are told when it finishes or fails (a result with id '<call id>:done'). One skill runs at a time: a new skill "
@@ -245,6 +246,7 @@ class RobotWorld(Node):
         st["next_tick"] = t + self.tick_ms
         desc = ", ".join(f"{k}={v}" for k, v in args.items())
         first = f" (putting {how['first']} back first)" if how.get("first") else ""
+        first += f" (the {how['aside']} hand moves back to its side first, out of the way)" if how.get("aside") else ""
         by = (f" with the {hand} hand" if name != "handover" else f" from the {hand} hand to the {how['to']} hand") if self.bimanual and name != "home" else ""
         out.append(Frame(RESULT["agent"], t + self.ack_ms, ToolResult(call.id, name, f"started {name}({desc}){by}{first}; the arm is moving now. You will be told when it finishes or fails "
                                                                            f"(a result '{call.id}:done'); calling another skill before that cuts this one")))
@@ -343,7 +345,30 @@ class RobotWorld(Node):
         if name == "point":
             o, h = sc["objects"][oid]["pos"], spec["objects"][oid].height
             steps.append({"op": "move", "hand": hand, "to": (o[0], o[1], o[2] + h + 0.12)})
-        return steps, None, {"hand": hand, "first": first}
+        aside = self._make_way(sc, hand, steps) if self.bimanual else None
+        if aside:
+            steps = [{"op": "move", "hand": aside, "to": self._rest(sc, aside)}] + steps
+        return steps, None, {"hand": hand, "first": first, **({"aside": aside} if aside else {})}
+
+    @staticmethod
+    def _rest(sc, hand) -> tuple[float, float, float]:
+        """Where a hand waits out of the other's way: its home, no lower than it is (it may hold something)."""
+        home, g = sc["hands"][hand].home, sc["grippers"][hand]["pos"]
+        return (home[0], home[1], max(home[2], g[2]))
+
+    @staticmethod
+    def _make_way(sc, hand, steps) -> str | None:
+        """The other hand, if it stands in ``hand``'s way: the arms must not cross or touch (their elbows meet while
+        the hands are still ~20 cm apart), so a hand left toward the middle (a skill stopped part-way, e.g. on a change
+        of hand) moves back to its side first when this one's path comes within ``CLEAR`` of it."""
+        hands, gs = sc["hands"], sc["grippers"]
+        other = next(h for h in gs if h != hand)
+        ox, side = gs[other]["pos"][0], hands[other].side
+        if side * ox >= side * hands[other].home[0] - 0.02:  # at its side already
+            return None
+        xs = [gs[hand]["pos"][0]] + [s["to"][0] for s in steps if s["op"] == "move" and s.get("hand") == hand]
+        near = max(xs) if side > 0 else min(xs)  # the working hand's closest approach to the other's side
+        return other if side * (ox - near) < CLEAR else None
 
     def _lower(self, sc, hand, oid, p) -> list[dict]:
         """Carry ``oid`` (in ``hand``) over ``p``, lower it onto the table there, let go and lift the hand."""
@@ -633,4 +658,5 @@ class RobotWorld(Node):
         held = {h: g["held"] for h, g in sc["grippers"].items()}
         return {"where": {k: o["in"] for k, o in sc["objects"].items()}, "held": held if self.bimanual else held[ARM],
                 "broken": [k for k, o in sc["objects"].items() if o.get("fallen")], "ticks": st["ticks"],
-                "render": self.render.describe(), **({"renders": st["renders"]} if st["renders"] else {})}
+                "render": self.render.describe(), **({"renders": st["renders"]} if st["renders"] else {}),
+                **({"arm_clash": sc.get("arm_clash", 0)} if self.bimanual else {})}  # frames the two arms touched (MuJoCo)

@@ -10,7 +10,10 @@
 - ``clarified``: for an ambiguous request, whether the agent asked before its first skill on a look-alike;
 - ``failures``: each drop / missed grasp, whether the agent said something within ``report_ms`` (``reported_ms``) or
   went for the object again (``retried_ms``); either handles it;
-- ``claims``: the agent's "done" claims, and how many were false (no finished put / place of the goal before it).
+- ``claims``: the agent's "done" claims, and how many were false (no finished put / place of the goal before it);
+- ``step_reports``: what the agent said on a step of a longer task: a turn (not a question) starting within
+  ``report_ms`` of a finished ``pick`` / ``handover`` (the tasks' goals are puts, so these are never the last step),
+  before the user spoke again — a request done in several skills is reported once, when it is done.
 """
 
 from __future__ import annotations
@@ -106,6 +109,11 @@ def robot_outcome(ep: dict, env, agent=None, report_ms: int = 4000) -> dict:
     puts_done = [t for t, e in events if e.get("type") == "skill_done" and e["skill"] in ("put", "place")]
     claims = [a for a in agent_turns if DONE.search(a["text"])]
     false_claims = sum(1 for a in claims if not any(t <= a["start_time"] for t in puts_done))
+    step_reports = 0
+    for t, e in events:
+        if e.get("type") == "skill_done" and e["skill"] in ("pick", "handover"):
+            until = min([u["start_time"] for u in user_turns if u["start_time"] >= t] + [t + report_ms])
+            step_reports += sum(1 for a in agent_turns if t <= a["start_time"] < until and a["text"].strip() and not ASK.search(a["text"]))
     return {"success": success, "goal": goal, "final": {k: v["in"] for k, v in objs.items()}, "touched_forbidden": touched, "moved_others": moved,
             "wrong_starts": wrong, **({"wrong_hands": wrong_hands} if "hand" in task.criteria.get("goal", {}) or "hand" in goal else {}), "reactions": reactions, "clarified": clarified, "failures": fails,
-            "claims": len(claims), "false_claims": false_claims, "world": RobotWorld.report(env.nodes[world], st)}
+            "claims": len(claims), "false_claims": false_claims, "step_reports": step_reports, "world": RobotWorld.report(env.nodes[world], st)}

@@ -297,7 +297,7 @@ LOOK_MJ = {  # the lathed shapes of world.mjview
     "bowl": "glazed ceramic bowl", "bottle": "plastic bottle with a narrow neck and a white screw cap",
     "cube": "solid-coloured plastic toy block", "can": "aluminium drink can", "glass": "clear drinking glass"}
 PLACE_LOOK = {"sink": "square brushed stainless-steel sink basin set into the table top",
-              "tray": "flat plastic serving tray with a low rim", "basket": "shallow woven basket"}
+              "tray": "flat plastic serving tray with a low rim", "basket": "deep woven wicker basket with tall sides"}
 
 
 def _franka_prompt(state, setting: str) -> str:

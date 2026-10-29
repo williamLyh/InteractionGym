@@ -2,7 +2,8 @@
 MuJoCo only gives it a body. A Franka Panda arm (MuJoCo Menagerie, Apache-2.0) is posed each frame by inverse
 kinematics so that its fingertips are where the state's gripper is, fingers open or closed as the state says; objects
 are lathed meshes of their category (an apple, a mug with a handle, a bottle with a neck and a cap, a bowl, a can, a
-glass) at the state's size, height and colour; the sink is a basin sunk into the table, the tray a rimmed plate.
+glass) at the state's size, height and colour; the sink is a basin sunk into the table, the tray a rimmed plate, the basket a deep
+box of woven bands.
 
 ``MjView.raster(scene, camera)`` returns the same ``Raster`` as ``render.rasterize`` (RGB, depth in mm with 0 for
 the void, segmentation labels), so the user's view, the colour check and the renderers run unchanged. Labels: ``""``
@@ -38,6 +39,7 @@ ARM_LINKS = ("link0", "link1", "link2", "link3", "link4", "link5", "link6", "lin
 HAND = ("hand", "left_finger", "right_finger")
 HOME_Q = (0.0, -0.3, 0.0, -2.2, 0.0, 1.9, 0.785)
 STEM, PLACE_RGB = (0.35, 0.25, 0.12), {"sink": (0.62, 0.64, 0.66), "tray": None, "basket": None}
+BASKET_H = 0.07  # a basket's walls: tall (a tray's rim is 2 cm), so the two differ in shape, not only in colour
 
 
 def _lathe(profile: list[tuple[float, float]], n: int = 28, closed_bottom: bool = True) -> tuple[list[float], list[int]]:
@@ -119,6 +121,7 @@ class _Model:
     geom_label: object  # numpy int array: geom id -> label index (0: table / unlabelled)
     obj_body: dict  # object id -> mocap index
     arms: dict  # hand -> _Arm
+    geom_arm: object = None  # numpy int array: geom id -> the arm it belongs to (index in ``arms``; -1: none)
 
 
 class MjView:
@@ -166,7 +169,15 @@ class MjView:
                     geoms.append(f'<geom type="box" size="{sx} {sy} {d / 2}" pos="{px} {py} {-d / 2}" rgba="{_rgb(rgb)}" material="metal"/>')
                 geoms.append(f'<geom type="box" size="{R + 0.012} {R + 0.012} 0.0015" pos="0 0 0.0015" rgba="{_rgb(rgb)}" material="metal"/>')
                 geoms.append(f'<geom type="box" size="{R - 2 * t} {R - 2 * t} 0.002" pos="0 0 0.0035" rgba="0.30 0.31 0.33 1" material="metal"/>')
-            else:  # a tray / basket: a flat plate with a low rim
+            elif p.cls == "basket":  # a deep woven basket: tall walls of bands in two shades, a dark weave inside
+                t, n, hb = 0.008, 4, BASKET_H / 4
+                dark = tuple(c * 0.62 for c in rgb)
+                geoms = [f'<geom type="box" size="{R} {R} 0.004" pos="0 0 0.004" rgba="{_rgb(dark)}" material="plastic"/>']
+                for b in range(n):
+                    col = rgb if b % 2 == 0 else dark
+                    for sx, sy, px, py in ((R, t, 0, R - t), (R, t, 0, -R + t), (t, R, R - t, 0), (t, R, -R + t, 0)):
+                        geoms.append(f'<geom type="box" size="{sx} {sy} {hb / 2}" pos="{px} {py} {hb * (b + 0.5)}" rgba="{_rgb(col)}" material="wood"/>')
+            else:  # a tray: a flat plate with a low rim
                 t, rim = 0.008, 0.02
                 geoms = [f'<geom type="box" size="{R} {R} 0.004" pos="0 0 0.004" rgba="{_rgb(rgb)}" material="plastic"/>']
                 for sx, sy, px, py in ((R, t, 0, R - t), (R, t, 0, -R + t), (t, R, R - t, 0), (t, R, -R + t, 0)):
@@ -218,9 +229,12 @@ class MjView:
         labels = [""] + list(spec["places"]) + list(spec["objects"]) + ["gripper"] + [f"arm:{a}" for a in ARM_LINKS]
         unprefixed = {prefix[h] + n: n for h in self.arms for n in ARM_LINKS + HAND}
         geom_label = np.zeros(m.ngeom, dtype=np.int32)
+        geom_arm = np.full(m.ngeom, -1, dtype=np.int32)
         for g in range(m.ngeom):
             b = m.geom_bodyid[g]
             name = mujoco.mj_id2name(m, mujoco.mjtObj.mjOBJ_BODY, b) or ""
+            if name in unprefixed:
+                geom_arm[g] = next(i for i, h in enumerate(self.arms) if name.startswith(prefix[h]))
             if name.startswith("place:"):
                 geom_label[g] = labels.index(name[6:])
             elif name.startswith("obj:"):
@@ -237,7 +251,7 @@ class MjView:
             arms[h] = _Arm([int(m.jnt_qposadr[j]) for j in jid], [int(m.jnt_qposadr[j]) for j in fid],
                            mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_BODY, f"{prefix[h]}hand"), m.jnt_range[jid].copy(),
                            [int(m.jnt_dofadr[j]) for j in jid])
-        out = _Model(m, labels, geom_label, obj_body, arms)
+        out = _Model(m, labels, geom_label, obj_body, arms, geom_arm)
         self._models[key] = out
         return out
 
@@ -334,7 +348,18 @@ class MjView:
             else:
                 d.mocap_quat[i] = (1, 0, 0, 0)
         mujoco.mj_forward(m, d)
+        if len(mm.arms) > 1 and self._clash(mm, d):
+            scene["arm_clash"] = scene.get("arm_clash", 0) + 1
         return mm, d
+
+    @staticmethod
+    def _clash(mm: _Model, d) -> bool:
+        """Whether the two arms touch (a contact between one arm's collision geoms and the other's): the planner keeps
+        them apart; this counts the frames where it did not (``scene["arm_clash"]``)."""
+        if not d.ncon:
+            return False
+        a, b = mm.geom_arm[d.contact.geom1[:d.ncon]], mm.geom_arm[d.contact.geom2[:d.ncon]]
+        return bool(((a >= 0) & (b >= 0) & (a != b)).any())
 
     # ---- the camera
 

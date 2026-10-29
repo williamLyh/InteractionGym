@@ -804,6 +804,62 @@ def test_the_wrong_hand_is_corrected():
     assert fix["text"].startswith("No, use your") and fix["text"].endswith("hand.")
 
 
+MIDDLE = Task("m", initial_state={
+    "objects": [{"id": "bowl", "cls": "bowl", "color": "blue", "pos": [0.0, 0.40, 0], "height": 0.05}],
+    "places": [{"id": "basket", "cls": "basket", "color": "brown", "pos": [0.0, 0.12, 0]}]})
+
+
+def _switch_hands(world, cut=30):
+    """The left hand sent for the bowl in the middle and stopped part-way (a change of hand), then the right one."""
+    st = world.init_state(MIDDLE, random.Random(0))
+    _steps(world, st, 0)
+    _, wake = _steps(world, st, 0, [ToolCall("a", "put", {"object": "bowl", "target": "basket", "hand": "left"})])
+    t, gap = 0, 9.0
+    for _ in range(cut):
+        t = wake
+        _, wake = _steps(world, st, t)
+    _steps(world, st, t, [ToolCall("s", "stop", {})])
+    out, wake = _steps(world, st, t, [ToolCall("b", "put", {"object": "bowl", "target": "basket", "hand": "right"})])
+    gs = st["scene"]["grippers"]
+    while wake is not None and t < 30000:
+        t = wake
+        o, wake = _steps(world, st, t)
+        out += o
+        gap = min(gap, gs["right"]["pos"][0] - gs["left"]["pos"][0])
+    return st, out, gap
+
+
+def test_a_hand_left_in_the_middle_moves_back_to_its_side_before_the_other_comes():
+    world = _bi_world()
+    st, out, gap = _switch_hands(world)
+    start = next(o for o in out if getattr(o, "id", "") == "b")
+    assert "the left hand moves back to its side first" in start.content
+    assert any(getattr(o, "id", "") == "b:done" and not o.error for o in out)
+    assert st["scene"]["objects"]["bowl"]["in"] == "basket" and st["scene"]["objects"]["bowl"]["placed_by"] == "right"
+    assert gap > 0.2  # the hands never came near each other
+    assert "aside" not in world._plan(st, "home", {})[2]  # (nothing in the way: no extra step)
+
+
+def test_step_reports_count_words_on_a_step_of_a_longer_task():
+    ep, _, _ = run("cross-zh", bundle="robot_voice_bimanual")
+    assert ep["eval"]["outcome"]["step_reports"] == 0  # the rule baseline speaks once, when the put is done
+
+
+@pytest.mark.skipif(not __import__("os").path.exists(__import__("os").path.join(__import__("os").environ.get("IG_FRANKA_DIR", "/nonexistent"), "panda.xml")),
+                    reason="needs mujoco and IG_FRANKA_DIR (Menagerie's franka_emika_panda)")
+def test_the_two_franka_arms_never_touch_when_the_hand_is_switched():
+    from interaction_gym.world.mjview import TWO_ARMS, MjView
+
+    geo = MjView(arms=TWO_ARMS)
+    cam = Camera(width=48, height=36, pos=(0.0, -0.22, 1.0), look=(0.0, 0.30, 0.0), fov=65.0)
+    st, _, _ = _switch_hands(_bi_world(geometry=geo, camera=cam))
+    assert st["scene"].get("arm_clash", 0) == 0
+    sc = st["scene"]  # the check itself: both hands sent to one point do touch
+    sc["grippers"]["left"]["pos"], sc["grippers"]["right"]["pos"] = [0.0, 0.3, 0.15], [0.02, 0.3, 0.15]
+    geo.pose(sc, cam)
+    assert sc["arm_clash"] == 1
+
+
 @pytest.mark.skipif(not __import__("os").path.exists(__import__("os").path.join(__import__("os").environ.get("IG_FRANKA_DIR", "/nonexistent"), "panda.xml")),
                     reason="needs mujoco and IG_FRANKA_DIR (Menagerie's franka_emika_panda)")
 def test_two_franka_arms_are_posed_on_both_grippers_and_turn_for_a_handover():
