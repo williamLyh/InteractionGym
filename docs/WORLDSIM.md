@@ -436,3 +436,23 @@ The rule baseline solves all four kinds in both languages (and `wrong_first`: it
 user corrects it within a second). Moving from `include` to `MjSpec.attach` keeps the one-arm depth and segmentation
 maps pixel for pixel; the RGB lights differ slightly (the panda's tracking light was offset by the arm moved after
 compiling).
+
+### 10.3 Multi-step tasks
+
+`task/robot_voice` `multistep: true` gives several objects per request (`world.tasks.MS_KINDS`), for one arm or, with
+`bimanual: true`, for two (objects on both sides, so some are handed over); bundles `robot_voice_multistep` (two arms,
+native, the rule baseline) and `robot_voice_multistep_mujoco` (two Franka arms, Cosmos, the cascaded vision LLM).
+
+| Piece | Multi-step |
+|---|---|
+| Kinds | `sort`: 3–4 objects by a colour or category rule into two places ("请把红色的东西都放到托盘里，蓝色的放到篮子里"), sometimes one more that stays put; `clear`: everything into one place; `sequence`: two steps in the order said ("先把杯子放到水槽里，再把苹果放到篮子里"), a third object stays; `more`: as `sort`, and once the robot starts the user adds the one that was to stay ("等一下，蓝色的瓶子也放到篮子里吧") |
+| Goal | `{"objects": {object: place}, "order"?}`; `scenario["request"]` says how it is put (`rule`: `color` / `cls` / `all` / `steps`). Objects are pairwise distinct in (category, colour), places in kind, so a rule picks exactly what it means; no bowls (too wide to share a place) |
+| Places | wider (`MS_RADIUS` = 12 cm) and told how many objects they take (`Place.slots`): the planner sets them side by side (`node.SLOTS`: 2 / 3 / 4 in a row, a triangle, a square) instead of one in the middle that leaves no room; at most three in the round basket, four in a square place |
+| User | the request (`source.request_text`); a reminder or an answer lists what is not yet in its place (`left_text`); `correct_target` also says "leave that one" (an object outside the request), "it goes in …" (the wrong place) and "first …" (out of order); `change_mind` may add an object; `confirm_done` waits for every object |
+| Robot | the rule baseline reads the request clause by clause (a place, and a colour / category / "everything" / one object), queues the goals and works through them one `put` at a time (with handover chains on two arms), saying "okay" once and "done" once; a correction re-queues the goal it interrupts. The cascaded robot needs nothing new (`quiet_steps`), but its own reports start a round each, so `max_auto` is 24 |
+| Scoring | `robot_outcome_multi`: `success` (all in place, let go, whole; nothing else moved), `progress` (share in place), `order_ok`, `wrong_starts` (outside the request, wrong place, ahead of its turn), a "done" before the last object is in is a false claim, and words after an object's put while others remain are `step_reports` |
+
+The rule baseline solves all four kinds in both languages with one arm and with two (four of the eight two-armed
+tasks hand something over); with MuJoCo, objects sharing a place stand ≥ 9 cm apart and the arms never touch. Known:
+a tall bottle handed over is held sideways with the receiving wrist (`link7`) about 2 cm inside it; once let go that
+shows for a frame or two as `arm_touch` — the side grasp needs a higher hold or a wrist offset for tall objects.

@@ -937,3 +937,100 @@ def test_two_franka_arms_are_posed_on_both_grippers_and_turn_for_a_handover():
     assert np.allclose(left[:, 2], [1, 0, 0], atol=0.05)  # the left one, turned, toward the middle
     r = geo.raster(sc, cam)
     assert {"cube", "tray", "sink", "gripper", "arm:link4"} <= set(r.pixels())  # (the turned left arm may hide the can)
+
+
+# ---------------------------------------------------------------- multi-step tasks
+
+
+def test_multistep_tasks_are_deterministic_and_unambiguous():
+    from interaction_gym.world.tasks import MS_KINDS, make_multistep_tasks
+
+    for bi in (False, True):
+        a, b = make_multistep_tasks(16, bimanual=bi, natural=True), make_multistep_tasks(16, bimanual=bi, natural=True)
+        assert [(t.id, t.initial_state, t.criteria, t.scenario) for t in a] == [(t.id, t.initial_state, t.criteria, t.scenario) for t in b]
+        assert {t.scenario["kind"] for t in a} == set(MS_KINDS)
+        for t in a:
+            objs, places = t.initial_state["objects"], [p["cls"] for p in t.initial_state["places"]]
+            assert len({(o["cls"], o["color"]) for o in objs}) == len(objs) and len(set(places)) == len(places)
+            assert len({o["pos"][0] for o in objs}) == len(objs)  # no two on one spot
+            goal = t.criteria["goal"]
+            assert len(goal["objects"]) >= 2 and set(goal["objects"].values()) <= set(places)
+            assert goal.get("order") == (list(goal["objects"]) if t.scenario["kind"] == "sequence" else None)
+            if t.scenario["kind"] == "more":
+                (extra,) = t.scenario["change_mind"]["objects"]
+                assert extra not in goal["objects"] and extra in {o["id"] for o in objs}
+
+
+@pytest.mark.parametrize("arms", [1, 2])
+@pytest.mark.parametrize("kind", ["sort", "clear", "sequence", "more"])
+@pytest.mark.parametrize("lang", ["zh", "en"])
+def test_every_multistep_task_is_solved_by_the_rule_baseline(kind, lang, arms):
+    if arms == 2:
+        ep, _, _ = run(f"{kind}-{lang}", bundle="robot_voice_multistep")
+    else:
+        ep, _, _ = run(f"{kind}-{lang}", "tasks.multistep=true", "tasks.n=8", "env.max_ms=150000")
+    out = ep["eval"]["outcome"]
+    assert out["success"] and out["progress"] == 1.0, out
+    assert out["wrong_starts"] == 0 and out["false_claims"] == 0 and out["step_reports"] == 0 and out["claims"] == 1
+    if kind == "sequence":
+        assert out["order_ok"]
+    said = [t["text"] for t in ep["turns"] if t["role"] == "agent" and t.get("kind") is None]
+    assert len(said) == (3 if kind == "more" else 2)  # "okay" (and "okay" to the addition), then "done" once at the end
+    users = [t for t in ep["turns"] if t["role"] == "user"]
+    assert not any(w in t["text"] for t in users for w in ("谢谢", "hank"))  # no pleasantries to a robot
+    if kind == "more":
+        assert any(t.get("label") == "change_mind" and ("也" in t["text"] or "too" in t["text"]) for t in users)
+
+
+def test_two_armed_multistep_tasks_hand_objects_over():
+    hand = 0
+    for k in ("sort-zh", "sequence-en", "sort-en", "more-en"):
+        ep, _, _ = run(k, bundle="robot_voice_multistep")
+        hand += sum(e["type"] == "skill_started" and e["skill"] == "handover" for e in ep["world"]["events"])
+    assert hand >= 3
+
+
+def test_steps_out_of_order_are_corrected_and_scored(monkeypatch):
+    from interaction_gym.world.agents import RuleRobotAgent
+
+    items = RuleRobotAgent._items
+
+    def backwards(self, text):  # the robot starts with the second step
+        got = items(self, text)
+        return got[::-1] if got and len(got) == 2 and not self.goal else got
+
+    monkeypatch.setattr(RuleRobotAgent, "_items", backwards)
+    ep, _, _ = run("sequence-zh", bundle="robot_voice_multistep")
+    out = ep["eval"]["outcome"]
+    fix = next(t for t in ep["turns"] if t.get("label") == "correct_target")
+    assert fix["text"].startswith("不对，先把")
+    assert out["wrong_starts"] >= 1 and out["success"] and out["order_ok"]  # corrected before the second was put down
+
+
+def test_a_done_claim_before_every_object_is_in_is_false():
+    from interaction_gym.world.score import robot_outcome
+
+    ep, env, _ = run("clear-en", bundle="robot_voice_multistep")
+    first = min(e["t"] for e in ep["world"]["events"] if e["type"] == "skill_done" and e["skill"] == "put")  # the first object in
+    early = {"id": "x", "role": "agent", "text": "Done, it's all in.", "start_time": first + 10, "end_time": first + 900}
+    out = robot_outcome({**ep, "turns": ep["turns"] + [early]}, env)
+    assert out["claims"] == 2 and out["false_claims"] == 1 and out["step_reports"] == 1
+
+
+@pytest.mark.skipif(not __import__("os").path.exists(__import__("os").path.join(__import__("os").environ.get("IG_FRANKA_DIR", "/nonexistent"), "panda.xml")),
+                    reason="needs mujoco and IG_FRANKA_DIR (Menagerie's franka_emika_panda)")
+@pytest.mark.parametrize("kind", ["clear-zh", "sort-zh"])
+def test_two_franka_arms_sort_and_clear_without_touching_each_other_or_the_rest(kind):
+    ep, env, _ = run(kind, "world.geometry=mujoco",
+                     "world.camera={width: 96, height: 72, pos: [0.0, -0.22, 1.0], look: [0.0, 0.30, 0.0], fov: 65.0}", bundle="robot_voice_multistep")
+    out = ep["eval"]["outcome"]
+    assert out["success"] and out["world"]["arm_clash"] == 0
+    handed = {e["target"] for e in ep["world"]["events"] if e["type"] == "skill_started" and e["skill"] == "handover"}
+    # (known: a tall bottle handed over is held sideways with the receiving wrist ~2 cm into it; once let go, that
+    # shows for a frame or two as an arm link on an object it does not hold — docs/WORLDSIM.md §10.3)
+    assert set(out["world"].get("arm_touch", {})) <= {k for k in handed if "bottle" in k}
+    sc = env.sim.states["world"]["scene"]  # objects that share a place stand side by side, not in each other
+    for p in {v for v in out["goal"]["objects"].values()}:
+        xy = [sc["objects"][k]["pos"][:2] for k, v in out["goal"]["objects"].items() if v == p]
+        assert all(math.dist(a, b) > 0.09 for i, a in enumerate(xy) for b in xy[i + 1:])
+    assert Composition.bundle("robot_voice_multistep_mujoco").resolve()  # (the Cosmos / vision-LLM bundle is valid)
