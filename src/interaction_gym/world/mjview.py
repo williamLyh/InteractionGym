@@ -39,6 +39,8 @@ ARM_LINKS = ("link0", "link1", "link2", "link3", "link4", "link5", "link6", "lin
 HAND = ("hand", "left_finger", "right_finger")
 HOME_Q = (0.0, -0.3, 0.0, -2.2, 0.0, 1.9, 0.785)
 STEM, PLACE_RGB = (0.35, 0.25, 0.12), {"sink": (0.62, 0.64, 0.66), "tray": None, "basket": None}
+_RENDERERS: list = []  # every Renderer made, kept for the process: one of a dropped MjView, collected in the middle of
+# another's render, closes its GL context there and the segmentation pass reads back colours (seen with several in one process)
 FLOOR = {"tray": 0.008, "basket": 0.008, "sink": 0.0055}  # the top of each place's bottom: an object put in it stands there
 BASKET_H = 0.08  # a basket's walls: tall and round (a tray is square with a 2 cm rim): they differ in shape, not only colour
 
@@ -400,6 +402,7 @@ class MjView:
         key = (id(mm.model), cam.width, cam.height)
         if key not in self._renderers:
             self._renderers[key] = mujoco.Renderer(mm.model, cam.height, cam.width)
+            _RENDERERS.append(self._renderers[key])  # never collected mid-render (see _RENDERERS)
         rd = self._renderers[key]
         rd.update_scene(d, camera="head")
         rgb = rd.render().copy()
