@@ -201,6 +201,16 @@
 - **Images in tool results.** `ToolResult.images` (PNG bytes, e.g. a screenshot) are stored by the media store
   (`MediaStore.put_image`) and referenced from the call (`tool_calls[].images`, docs/FORMAT.md §4.5); the viewer's state
   panel shows the newest screenshot at the cursor, and `scripts/build_site.py` copies them.
+- **Shared screens: screen sharing and co-browsing.** `integrations.screenshare`: the caller fills in a web page themselves
+  (the simulated user calls the browser's tools on `user.tool_call`) while the agent watches the page as video
+  (`video.SCREEN`, `ToolWorld(screen=...)`) and listens, and has to say so in time when what the caller does differs
+  from what they said they wanted. `integrations.cobrowse`: the agent operates the page for the caller on a screen both
+  see; *drive* tasks (the caller watches and corrects a misspoken name, a box named by where it is) and *handoff* tasks
+  (the caller types their own password; the agent has to see when it is in). Screens: BrowserGym MiniWoB++ pages,
+  `integrations.openapps` (OpenApps, Meta FAIR, CC BY-NC 4.0: a desktop of everyday apps, tasks asked by voice, some
+  one part at a time or with one value misspoken) and `integrations.autowebworld` (AutoWebWorld, MIT: FSM-synthesized
+  sites; a task is a target for the site's state, written per site). Examples: `examples/screenshare_demo.py`,
+  `cobrowse_demo.py`, `openapps_demo.py`, `autowebworld_demo.py`; recorded episodes on the site's co-browsing tabs.
 - **Collaborative coding: ColBench.** `integrations.colbench` runs ColBench Backend Programming (SWEET-RL) as a spoken
   task: the user says the description and answers from the hidden reference code with ColBench's simulator prompt;
   the agent sees the signature, asks, and hands in the function with `submit_code`; the 10 hidden tests run after the

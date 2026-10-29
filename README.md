@@ -3,7 +3,7 @@
 InteractionGym is a set of closed-loop environments for **training and evaluating full-duplex spoken agents**. The agent listens and speaks at the same time. A simulated user reacts to what it actually hears: it answers, interrupts, backchannels, pauses, and talks to someone else in the room. Agents are evaluated, and can be trained with online RL, against that user instead of fixed recordings.
 
 - **Virtual-time simulation.** Episodes are exact and reproducible, and can run faster than real time, including input-clocked lockstep with full-duplex models served by [vLLM-Omni](https://github.com/vllm-project/vllm-omni).
-- **LLM + TTS simulated users.** Model-decided backchannels, barge-ins and pauses come from a structured persona. Every user behaviour is a labelled, scored turn.
+- **LLM + TTS simulated users.** Model-decided backchannels, barge-ins and pauses come from a structured persona, in English or Chinese; the persona's surroundings set the recorded room ambience, noises and remarks to someone nearby. Every user behaviour is a labelled, scored turn.
 - **Built-in pieces.** A trajectory format with a JSON Schema, one rule-based score per user turn (usable as metric and reward), an HTML viewer, benchmark loaders run open and closed loop, [pluggable tool environments](#adding-your-own-tool-environment), and a GPU tuner for serving layouts.
 - **A kernel and plugins.** The kernel moves timestamped frames between nodes on a deterministic simulated clock and writes the trajectory. Roles, behaviours, model backends, tools, tasks, scorers, sinks and drivers are plugins, composed from layered YAML bundles ([`ig run`](#runs-are-compositions-ig-run)); the resolved configuration is written into every episode, so a run is reproducible from that file alone.
 
@@ -40,6 +40,7 @@ The patch carries open upstream PRs ([vllm-omni#8485](https://github.com/vllm-pr
 uv run ig run minimal --out runs/minimal                      # the built-in bundle: a replayed user, a scripted agent; open the HTML in runs/minimal
 uv run ig run minimal --set agent.yield_after=null --dump-config   # change one key; print the complete configuration the run would use
 uv run python examples/minimal.py --html runs/minimal.html    # the same episode built by hand in Python (below)
+uv run python examples/user_modes.py --html runs/user_modes.html   # the three user mechanisms (replayed, scripted, LLM-driven) on one scenario, fake models
 ```
 
 ```python
@@ -58,7 +59,7 @@ save([episode(env, "ep-0")], "runs/episodes.json")      # view: python -m intera
 
 ## Runs are compositions: `ig run`
 
-Everything above the kernel is a plugin of one kind: `role`, `source`, `behaviour`, `backend`, `tool`, `agent`, `task`, `scorer`, `sink`, `report`, `driver`, ... A run is a list of rows `{id, plugin, config}`, layered: the `core` bundle (the two roles, the default behaviour library and standards, the model backends, the driver), a benchmark bundle on top of it, and your patches. Resolving validates every row (the plugin exists, its config fields are known and typed, the rows it requires are there) and orders the build; the resolved configuration goes into each episode's `meta.config` with a digest.
+Everything above the kernel is a plugin of one kind: `role`, `source`, `behaviour`, `backend`, `tool`, `node`, `agent`, `task`, `scorer`, `sink`, `report`, `driver`. A run is a list of rows `{id, plugin, config}`, layered: the `core` bundle (the two roles, the default behaviour library and standards, the model backends, the driver), a benchmark bundle on top of it, and your patches. Resolving validates every row (the plugin exists, its config fields are known and typed, the rows it requires are there) and orders the build; the resolved configuration goes into each episode's `meta.config` with a digest.
 
 ```bash
 uv run ig bundles                                        # the built-in bundles: fdb2, fdb3, audiomc, fdb_baseline, sop_calls, minicpmo_suite, tau, ...
@@ -142,6 +143,7 @@ Notes:
 - **MiniCPM-o output.** By default MiniCPM-o runs Thinker-only, with text output timed at speaking rate; `--audio-out` gives real speech.
 - **vLLM-Omni patch.** The agent server must run the patched vLLM-Omni from [Install](#agent-server-vllm-omni--our-patch-required-for-full-duplex-agents).
 - **Serving.** A reference deployment for one 8-GPU host is in [examples/serving/](examples/serving/), and the details are in [docs/agent_server.md](docs/agent_server.md).
+- **Several duplex servers.** A duplex server serves one Thinker on one GPU; `python -m interaction_gym.agent_proxy --backends ws://...,ws://...` puts one address in front of several and pins each session to the server with the fewest open sessions.
 
 ## Adding your own tool environment
 
@@ -216,12 +218,13 @@ Optional hooks:
 - **User-side tools.** `tools(caller="user")` lets the simulated user call tools too, on `user.tool_call`.
 - **As a plugin.** Register the backend as `@plugin("tool", "crm", config=CRMConfig)` and a bundle runs it through `node/tool_world` (`{id: crm, plugin: tool/crm}`, `{id: tools, plugin: node/tool_world, config: {backends: [crm], latency_ms: 300}}`); plain functions go in as `tool/functions`. τ-bench (`tool/tau`) and FD-Bench v3's mock APIs (`tool/fdb3_mock`) are registered this way.
 
-**Agent support.** `CascadedAgent` (ASR → tool-calling LLM → TTS) and your own agents call tools. The vLLM-Omni duplex agent does not, because the duplex server takes no tool schemas.
+**Agent support.** `CascadedAgent` (ASR → tool-calling LLM → TTS), `TranscriptToolAgent` (the same without ASR: the LLM hears the user's transcript) and your own agents call tools. The vLLM-Omni duplex agent does not, because the duplex server takes no tool schemas.
 
 **Worked examples.**
 - [examples/tools_demo.py](examples/tools_demo.py): slow tools with filler speech, a user talking while a call is pending, error and retry, discover mode. It needs no GPU.
 - Full adapters: [integrations/tau.py](src/interaction_gym/integrations/tau.py) (τ²-bench, with its official evaluator) and [integrations/automationbench.py](src/interaction_gym/integrations/automationbench.py) (47 simulated SaaS apps sharing one world).
 - Computer use: [integrations/browsergym.py](src/interaction_gym/integrations/browsergym.py) drives a real Chromium page through BrowserGym (MiniWoB++ and other BrowserGym benchmarks): the caller says the task, the agent clicks and types, the benchmark's reward scores it. Every result carries a screenshot (`ToolResult.images`), saved with the trajectory and shown by the viewer. Example: [examples/browsergym_demo.py](examples/browsergym_demo.py).
+- Shared screens: [integrations/screenshare.py](src/interaction_gym/integrations/screenshare.py) (the caller fills in a web page themselves; the agent watches the screen as video on `video.SCREEN` and listens, and has to catch the caller's slip before they submit) and [integrations/cobrowse.py](src/interaction_gym/integrations/cobrowse.py) (the agent operates the page for the caller on a screen both see: *drive* tasks, where the caller watches and corrects, and *handoff* tasks, where the caller types their own password and the agent has to see when it is in), on MiniWoB++ pages, on the desktop of everyday apps of [OpenApps](src/interaction_gym/integrations/openapps.py) (CC BY-NC) and on [AutoWebWorld](src/interaction_gym/integrations/autowebworld.py) sites (MIT; the tasks are ours). Examples: [screenshare_demo.py](examples/screenshare_demo.py), [cobrowse_demo.py](examples/cobrowse_demo.py), [openapps_demo.py](examples/openapps_demo.py), [autowebworld_demo.py](examples/autowebworld_demo.py); recorded episodes are on the site's co-browsing tabs.
 - Collaborative coding: [integrations/colbench.py](src/interaction_gym/integrations/colbench.py) is ColBench Backend Programming, spoken: the caller holds the hidden reference function and answers questions with ColBench's own simulator prompt, the agent hands in the code with `submit_code` (never spoken), the hidden tests score it after the call. ColBench's code, prompts and data are CC BY-NC and are not part of this package (see the module). Example: [examples/colbench_demo.py](examples/colbench_demo.py).
 - SOPs: [sop.py](src/interaction_gym/sop.py) is one structured source format for procedures (conditions combined with all / any / in-order, each asked or looked up, with what to do when it fails), the logic to check an agent against it, and pluggable formats for how the model reads it (`structured`, `list`, `code`, `mermaid`, or your own via `@register_format` or an entry point). [sop_task.py](src/interaction_gym/sop_task.py) makes spoken SOP tasks for agents that only talk, scored by an LLM report plus rules on the SOP tree. Example: [examples/sop_calls.py](examples/sop_calls.py) (restaurant, clinic and shop calls with MiniCPM-o 4.5). See [docs/SOP.md](docs/SOP.md).
 - Following a procedure: [integrations/sopbench.py](src/interaction_gym/integrations/sopbench.py) is SOPBench (seven customer-service domains, 830 cases), spoken: the caller gives their details only when asked; the agent gets SOPBench's prompt and SOP (`structured`, `list` or `structured+order`) and must verify the SOP's conditions with function calls before it acts or declines; SOPBench's own verifier scores the calls and the final database. Its verdicts match SOPBench's released GPT-4o runs on 586 of 593 replayed cases. About two thirds of the cases are requests to decline, and doing nothing passes those, so report the two kinds separately. Example: [examples/sopbench_demo.py](examples/sopbench_demo.py).
@@ -284,7 +287,7 @@ fails, the env falls back to synthetic noise. DEMAND is licensed CC BY-SA 3.0, s
 
 Noise events (coughs, doors, phones, horns ...) are synthetic by default. Recorded events come from **MUSAN** (Snyder,
 Chen & Povey 2015, CC BY 4.0), in the optional full bank that `scripts/fetch_noise_banks.py` builds (an 11 GB
-download). See [THIRD_PARTY.md](THIRD_PARTY.md) and [docs/FORMAT.md §4.2](docs/FORMAT.md).
+download). Third-party speech (someone talking nearby) is never synthesized: `scripts/add_speech_events.py` adds recordings of it to a bank. See [THIRD_PARTY.md](THIRD_PARTY.md) and [docs/FORMAT.md §4.2](docs/FORMAT.md).
 
 ## License
 
