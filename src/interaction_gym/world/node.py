@@ -662,4 +662,5 @@ class RobotWorld(Node):
         return {"where": {k: o["in"] for k, o in sc["objects"].items()}, "held": held if self.bimanual else held[ARM],
                 "broken": [k for k, o in sc["objects"].items() if o.get("fallen")], "ticks": st["ticks"],
                 "render": self.render.describe(), **({"renders": st["renders"]} if st["renders"] else {}),
-                **({"arm_clash": sc.get("arm_clash", 0)} if self.bimanual else {})}  # frames the two arms touched (MuJoCo)
+                **({"arm_clash": sc.get("arm_clash", 0)} if self.bimanual else {}),  # frames the two arms touched (MuJoCo)
+                **({"arm_touch": sc["arm_touch"]} if sc.get("arm_touch") else {})}  # frames an arm link touched an object it did not hold

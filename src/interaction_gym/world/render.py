@@ -256,6 +256,7 @@ def check_colors(frame_png: bytes, raster: Raster, state, min_px: int = 8) -> di
             acc[c] += px[i][c]
         acc[3] += 1
     out, places = {}, {}
+    min_px = max(min_px, w * h // 4000)  # (a sliver left beside an arm is mostly edge and shadow: not judged)
     for oid, (r_, g, b, n) in sums.items():
         if n >= min_px:
             mean = (r_ / n, g / n, b / n)
@@ -266,6 +267,40 @@ def check_colors(frame_png: bytes, raster: Raster, state, min_px: int = 8) -> di
                 ok = same_color(spec[oid].color, mean) or (place and color_name(mean) in PLACE_ALSO.get(spec[oid].color, ()))
             (places if place else out)[oid] = {"expected": spec[oid].color, "seen": color_name(mean), "ok": ok}
     return {"ok": all(v["ok"] is not False for v in (out | places).values()), "objects": out, **({"places": places} if places else {})}
+
+
+def interior(raster: Raster, ids) -> dict[str, list[int]]:
+    """Each of ``ids``' interior pixels in ``raster`` (its four neighbours are the same: edges blend)."""
+    w, seg, out = raster.w, raster.seg, {}
+    for i, sid in enumerate(seg):
+        oid = raster.ids[sid]
+        if oid in ids and 0 < i % w < w - 1 and w <= i < len(seg) - w and seg[i - 1] == seg[i + 1] == seg[i - w] == seg[i + w] == sid:
+            out.setdefault(oid, []).append(i)
+    return out
+
+
+GHOST_SKIP = ("brown", "orange", "yellow", "red", "white")  # colours a wooden table may itself read as
+
+
+def check_ghosts(frame_png: bytes, raster: Raster, state, origin: dict[str, list[int]], min_px: int = 8) -> dict:
+    """Is an object that has moved away still drawn where it started (a generator holding on to its first frames)?
+    ``origin``: each object's interior pixels in the episode's first frame. Over those that now show the table in the
+    state, the generated frame's mean colour must not be the object's own (objects whose colour the wood could take
+    are not judged)."""
+    w, h, px = png.decode(frame_png)
+    if (w, h) != (raster.w, raster.h):
+        return {}
+    spec, out = state["spec"]["objects"], {}
+    for oid, pix in origin.items():
+        if spec[oid].color in GHOST_SKIP:
+            continue
+        free = [i for i in pix if raster.ids[raster.seg[i]] == ""]
+        if len(free) < max(min_px, len(pix) // 2):  # still (mostly) there, or covered by something else
+            continue
+        mean = tuple(sum(px[i][c] for i in free) / len(free) for c in range(3))
+        if _hsv(mean)[2] >= DARK and same_color(spec[oid].color, mean):
+            out[oid] = {"seen": color_name(mean), "px": len(free)}
+    return out
 
 
 DARK = 0.18  # a mean brightness below this is a shadow, not a colour
@@ -312,7 +347,7 @@ LOOK_MJ = {  # the lathed shapes of world.mjview
     "bowl": "glazed ceramic bowl", "bottle": "plastic bottle with a narrow neck and a white screw cap",
     "cube": "solid-coloured plastic toy block", "can": "aluminium drink can", "glass": "clear drinking glass"}
 PLACE_LOOK = {"sink": "square brushed stainless-steel sink basin set into the table top",
-              "tray": "flat plastic serving tray with a low rim", "basket": "round, deep woven wicker basket with tall sides"}
+              "tray": "flat plastic serving tray with a low rim", "basket": "round, deep woven wicker basket with tall sides and a light woven wicker bottom"}
 
 
 def _franka_prompt(state, setting: str) -> str:
@@ -437,7 +472,8 @@ class CosmosTransfer(RenderBackend):
       ``{frames: [png b64 at width x height], compute_ms}``
     - ``DELETE {url}/sessions/{id}``
 
-    Each chunk's frames are checked (``check_colors``); a failing chunk is asked for again with a new seed up to
+    Each chunk's frames are checked (``check_colors``, and ``check_ghosts``: an object still drawn where it started
+    after it moved away); a failing chunk is asked for again with a new seed up to
     ``retries`` times, then kept and flagged (``info["check"]["ok"]`` false)."""
 
     name = "cosmos_transfer"
@@ -477,6 +513,11 @@ class CosmosTransfer(RenderBackend):
             if not self.check:
                 break
             check = check_colors(frames[-1], rasters[-1], state)
+            if "origin" not in session:  # where each object stood at the start (for ghosts once it has moved)
+                session["origin"] = interior(rasters[0], set(state["spec"]["objects"]))
+            ghosts = check_ghosts(frames[-1], rasters[-1], state, session["origin"])
+            if ghosts:
+                check = {**check, "ok": False, "ghosts": ghosts}
             if check["ok"]:
                 break
         session["chunks"] += 1

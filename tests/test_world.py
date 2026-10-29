@@ -233,6 +233,22 @@ def test_colours_are_named_by_hue_whatever_the_light():
     assert not same_color("yellow", COLORS["orange"]) and not same_color("red", COLORS["orange"])
 
 
+def test_an_object_still_drawn_where_it_started_after_it_moved_is_a_ghost():
+    from interaction_gym.world.render import check_ghosts, interior
+
+    task = Task("g", initial_state={"objects": [{"id": "cube", "cls": "cube", "color": "blue", "pos": [-0.15, 0.40, 0], "height": 0.05}],
+                                    "places": [{"id": "tray", "cls": "tray", "color": "green", "pos": [0.20, 0.20, 0]}]})
+    world = RobotWorld()
+    st = world.init_state(task, random.Random(0))
+    sc, cam = st["scene"], Camera()
+    before = rasterize(sc, cam)
+    origin = interior(before, {"cube"})
+    sc["objects"]["cube"]["pos"], sc["objects"]["cube"]["in"] = [0.20, 0.20, 0.0], "tray"  # moved into the tray
+    after = rasterize(sc, cam)
+    assert check_ghosts(after.png(), after, sc, origin) == {}  # drawn where it is now
+    assert set(check_ghosts(before.png(), after, sc, origin)) == {"cube"}  # still drawn where it started
+
+
 def test_cosmos_chunks_that_change_an_objects_colour_are_resampled():
     srv = _Server(recolor=1)
     try:
@@ -882,7 +898,16 @@ def test_the_two_franka_arms_never_touch_when_the_hand_is_switched():
     assert st["scene"].get("arm_clash", 0) == 0
     mm, d = geo.pose(st["scene"], cam)  # the bowl, put in the basket, stands on its bottom (not sunk into it)
     assert st["scene"]["objects"]["bowl"]["in"] == "basket" and abs(d.mocap_pos[mm.obj_body["bowl"]][2] - 0.008) < 1e-6
-    sc = st["scene"]  # the check itself: both hands sent to one point do touch
+    assert not st["scene"].get("arm_touch")  # no arm link on an object it did not hold
+    sc = st["scene"]
+    import mujoco
+
+    mm, d = geo.pose(sc, cam)  # the checks themselves: an object where an arm link is is touched ...
+    link = d.xpos[mujoco.mj_name2id(mm.model, mujoco.mjtObj.mjOBJ_BODY, "left/link4")]
+    sc["objects"]["bowl"]["pos"], sc["objects"]["bowl"]["in"] = [float(link[0]), float(link[1]), float(link[2]) - 0.03], None
+    geo.pose(sc, cam)
+    assert sc["arm_touch"] == {"bowl": 1}
+    # ... and both hands sent to one point do touch
     sc["grippers"]["left"]["pos"], sc["grippers"]["right"]["pos"] = [0.0, 0.3, 0.15], [0.02, 0.3, 0.15]
     geo.pose(sc, cam)
     assert sc["arm_clash"] == 1

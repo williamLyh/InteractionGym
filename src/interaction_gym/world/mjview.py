@@ -123,6 +123,8 @@ class _Model:
     obj_body: dict  # object id -> mocap index
     arms: dict  # hand -> _Arm
     geom_arm: object = None  # numpy int array: geom id -> the arm it belongs to (index in ``arms``; -1: none)
+    geom_link: object = None  # numpy bool array: the geom is an arm link's (not the hand's or a finger's)
+    geom_obj: dict = None  # geom id -> object id
 
 
 class MjView:
@@ -154,12 +156,12 @@ class MjView:
                 if g[0] == "mesh":
                     v, fa = _lathe(g[1])
                     assets.append(f'<mesh name="m_{k}_{j}" inertia="shell" vertex="{" ".join(f"{x:.5f}" for x in v)}" face="{" ".join(map(str, fa))}"/>')
-                    parts.append(f'<geom type="mesh" mesh="m_{k}_{j}" rgba="{_rgb(col)}" material="plastic" contype="0" conaffinity="0"/>')
+                    parts.append(f'<geom type="mesh" mesh="m_{k}_{j}" rgba="{_rgb(col)}" material="plastic" contype="0" conaffinity="1"/>')
                 elif g[0] == "capsule":
-                    parts.append(f'<geom type="capsule" fromto="{" ".join(f"{x:.4f}" for x in g[1])}" size="{g[2]}" rgba="{_rgb(col)}" contype="0" conaffinity="0"/>')
+                    parts.append(f'<geom type="capsule" fromto="{" ".join(f"{x:.4f}" for x in g[1])}" size="{g[2]}" rgba="{_rgb(col)}" contype="0" conaffinity="1"/>')
                 else:
                     sx, sy, sz = g[1]
-                    parts.append(f'<geom type="box" size="{sx} {sy} {sz}" pos="0 0 {sz}" rgba="{_rgb(col)}" material="wood" contype="0" conaffinity="0"/>')
+                    parts.append(f'<geom type="box" size="{sx} {sy} {sz}" pos="0 0 {sz}" rgba="{_rgb(col)}" material="wood" contype="0" conaffinity="1"/>')
             bodies.append(f'<body name="obj:{k}" mocap="true" pos="{o.pos[0]} {o.pos[1]} {o.pos[2]}">{"".join(parts)}</body>')
         for k, p in spec["places"].items():
             rgb, R = COLORS[p.color], p.radius
@@ -173,9 +175,10 @@ class MjView:
             elif p.cls == "basket":  # a round, deep woven basket: a ring of slats in two shades, checkered like a weave
                 n, rows, hb, t = 24, 4, BASKET_H / 4, 0.007
                 dark = tuple(c * 0.62 for c in rgb)
+                light = tuple(min(255.0, c * 1.25) for c in rgb)  # (the bottom: light wicker, not a dark fill Cosmos takes for soil)
                 rr = R * 0.95
                 half = rr * math.sin(math.pi / n) + 0.002
-                geoms = [f'<geom type="cylinder" size="{rr} 0.004" pos="0 0 0.004" rgba="{_rgb(dark)}" material="wood"/>']
+                geoms = [f'<geom type="cylinder" size="{rr} 0.004" pos="0 0 0.004" rgba="{_rgb(light)}" material="wood"/>']
                 for m in range(n):
                     a = 2 * math.pi * m / n
                     q = f"{math.cos(a / 2)} 0 0 {math.sin(a / 2)}"
@@ -236,11 +239,15 @@ class MjView:
         unprefixed = {prefix[h] + n: n for h in self.arms for n in ARM_LINKS + HAND}
         geom_label = np.zeros(m.ngeom, dtype=np.int32)
         geom_arm = np.full(m.ngeom, -1, dtype=np.int32)
+        geom_link, geom_obj = np.zeros(m.ngeom, dtype=bool), {}
         for g in range(m.ngeom):
             b = m.geom_bodyid[g]
             name = mujoco.mj_id2name(m, mujoco.mjtObj.mjOBJ_BODY, b) or ""
             if name in unprefixed:
                 geom_arm[g] = next(i for i, h in enumerate(self.arms) if name.startswith(prefix[h]))
+                geom_link[g] = unprefixed[name] in ARM_LINKS
+            if name.startswith("obj:"):
+                geom_obj[g] = name[4:]
             if name.startswith("place:"):
                 geom_label[g] = labels.index(name[6:])
             elif name.startswith("obj:"):
@@ -257,7 +264,7 @@ class MjView:
             arms[h] = _Arm([int(m.jnt_qposadr[j]) for j in jid], [int(m.jnt_qposadr[j]) for j in fid],
                            mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_BODY, f"{prefix[h]}hand"), m.jnt_range[jid].copy(),
                            [int(m.jnt_dofadr[j]) for j in jid])
-        out = _Model(m, labels, geom_label, obj_body, arms, geom_arm)
+        out = _Model(m, labels, geom_label, obj_body, arms, geom_arm, geom_link, geom_obj)
         self._models[key] = out
         return out
 
@@ -358,7 +365,21 @@ class MjView:
         mujoco.mj_forward(m, d)
         if len(mm.arms) > 1 and self._clash(mm, d):
             scene["arm_clash"] = scene.get("arm_clash", 0) + 1
+        held = {g["held"] for g in scene["grippers"].values()}
+        for k in self._touched(mm, d) - held:  # an arm link on an object it does not hold
+            scene.setdefault("arm_touch", {})[k] = scene.get("arm_touch", {}).get(k, 0) + 1
         return mm, d
+
+    @staticmethod
+    def _touched(mm: _Model, d) -> set[str]:
+        """The objects an arm link (not the hand or a finger: they touch what they grasp) is in contact with."""
+        out = set()
+        for c in range(d.ncon):
+            g1, g2 = int(d.contact.geom1[c]), int(d.contact.geom2[c])
+            for a, b in ((g1, g2), (g2, g1)):
+                if mm.geom_link[a] and b in mm.geom_obj:
+                    out.add(mm.geom_obj[b])
+        return out
 
     @staticmethod
     def _clash(mm: _Model, d) -> bool:
