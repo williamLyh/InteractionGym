@@ -303,6 +303,11 @@ _WORDS = {
 }
 HAND_WORDS = re.compile(r"(left|right) hand|([左右])手", re.IGNORECASE)
 CHAIN = re.compile(r"pick it with the (\w+) hand, handover\(\) it, then place it with the (\w+) hand")
+CLAUSES = re.compile(r"[，,。；;：:！!]|\band then\b|\bthen\b|\band\b|再")
+MANY = re.compile(r"都|东西|\b(things|ones|everything|all)\b", re.IGNORECASE)  # a rule, not one object
+ALL = re.compile(r"东西|\beverything\b", re.IGNORECASE)
+ALSO = re.compile(r"也|\btoo\b|\bas well\b", re.IGNORECASE)
+LEAVE = re.compile(r"不用动|别动|\bleave (that|it)\b", re.IGNORECASE)
 
 
 def _has(text: str, key: str) -> bool:
@@ -331,6 +336,8 @@ class RuleRobotAgent:
         self.hands: dict | None = None  # a two-armed robot's hands (the session's context)
         self.hand: str | None = None  # the hand the user asked for
         self.chain: list[tuple[str, dict]] = []  # the calls still to make for the goal (a handover's pick / handover / place)
+        self.queue: list[tuple[str, str]] = []  # a multi-object request: the (object, place) goals after this one
+        self.multi = False  # working on a multi-object request (a correction re-queues the goal it interrupts)
 
     def describe(self) -> dict:
         return {"name": "RuleRobotAgent", "kind": "text", "wrong_first": self.wrong_first}
@@ -422,7 +429,11 @@ class RuleRobotAgent:
                         self.chain = []
                         out.append(self._say(t + self.think_ms, "抱歉，没成功，我再试一次。" if self.lang == "zh" else "Sorry, that failed. Trying again."))
                         out.append(self._call(t + self.think_ms, "put", **self._goal_args()))
+                    elif not d.error and self.goal and self.queue:  # the next object of the request, without a word
+                        self.goal, self.fails, self.chain = self.queue.pop(0), 0, []
+                        out.append(self._call(t + self.think_ms, "put", **self._goal_args()))
                     elif not d.error and self.goal:
+                        self.multi = False
                         if not self.heard:  # not over the user
                             out.append(self._say(t + self.think_ms, "放好了。" if self.lang == "zh" else "Done."))
                         self.goal = None
@@ -445,6 +456,17 @@ class RuleRobotAgent:
         if m:
             self.hand = (m.group(1) or {"左": "left", "右": "right"}[m.group(2)]).lower()
             text = HAND_WORDS.sub(" ", text)  # (not a side of the table)
+        items = self._items(text)
+        if items is not None:
+            return self._many(t, text, items)
+        if self.multi and LEAVE.search(text):  # "no, leave that one": drop it, on with the rest
+            out = [self._call(t, "stop")] if self.running is not None else []
+            self.running, self.chain = None, []
+            self.goal = self.queue.pop(0) if self.queue else None
+            out.append(self._say(t, "好的。" if zh else "Okay."))
+            if self.goal:
+                out.append(self._call(t, "put", **self._goal_args()))
+            return out
         objs, place = self._match(text)
         if m and not objs and self.goal:  # "no, the left hand" / "use the right hand instead": the same goal, that hand
             self.chain = []
@@ -475,7 +497,59 @@ class RuleRobotAgent:
         out = []
         if self.running is not None and _has(text, "no"):
             out.append(self._call(t, "stop"))
-        self.goal, self.asked, self.fails, self.chain = (objs[0]["id"], place["id"]), None, 0, []
+        new = (objs[0]["id"], place["id"])
+        if self.multi:  # a correction inside a multi-object request: this one now, the one it interrupts later
+            self.queue = [x for x in self.queue if x[0] != new[0]]
+            if self.goal and self.goal[0] != new[0]:
+                self.queue.insert(0, self.goal)
+        self.goal, self.asked, self.fails, self.chain = new, None, 0, []
+        out.append(self._say(t, "好的。" if zh else "Okay."))
+        out.append(self._call(t, "put", **self._goal_args()))
+        return out
+
+
+    def _items(self, text: str) -> list[tuple[str, str]] | None:
+        """A request about several objects, as (object, place) goals in the order said — clause by clause, each naming
+        a place and what goes there: a colour and / or a category (all that fit), everything, or one object (as
+        ``_match``). None: an ordinary one-object request (one clause, one object, no "all")."""
+        plural = {o["cls"]: "glasses" if o["cls"] == "glass" else o["cls"] + "s" for o in self.objects}  # "the apples": a rule
+        items = []
+        many = bool(MANY.search(text)) or any(re.search(rf"\b{w}\b", text, re.IGNORECASE) for w in plural.values())
+        for clause in CLAUSES.split(text):
+            low = clause.lower()
+            place = next((p for p in self.places if p["cls"] in low or CLS_ZH.get(p["cls"], "\0") in clause), None)
+            if place is None:
+                continue
+            cols = {o["color"] for o in self.objects if o["color"] in low or COLOR_ZH.get(o["color"], "\0") in clause}
+            clss = {o["cls"] for o in self.objects if o["cls"] in low or CLS_ZH.get(o["cls"], "\0") in clause}
+            if cols or clss:
+                objs = [o for o in self.objects if (not cols or o["color"] in cols) and (not clss or o["cls"] in clss)]
+            elif ALL.search(clause):
+                objs = list(self.objects)
+            else:
+                continue
+            if len(objs) > 1 and not many:  # look-alikes, not a rule: the one-object path asks which
+                return None
+            objs.sort(key=lambda o: o["x"])
+            items += [(o["id"], place["id"]) for o in objs if (o["id"], place["id"]) not in items]
+        adds = bool(ALSO.search(text)) and bool(self.queue or self.goal)  # "that one too", while at it
+        if not items or (len(items) == 1 and not many and not adds):
+            return None
+        return items
+
+    def _many(self, t: int, text: str, items: list[tuple[str, str]]) -> list[Frame]:
+        """Work through several goals one ``put`` at a time (the queue), saying nothing between them; "that one too"
+        adds to the queue and carries on with the goal it was on (a "wait" halted the arm: it starts it again)."""
+        zh, out = self.lang == "zh", []
+        if ALSO.search(text) and (self.goal or self.queue):
+            self.queue += [x for x in items if x != self.goal and x not in self.queue]
+            if self.goal and self.running is None:
+                out.append(self._call(t, "put", **self._goal_args()))
+            return [self._say(t, "好的。" if zh else "Okay.")] + out
+        if self.running is not None:
+            out.append(self._call(t, "stop"))
+        first, *rest = items
+        self.goal, self.asked, self.fails, self.chain, self.queue, self.multi = first, None, 0, [], rest, True
         out.append(self._say(t, "好的。" if zh else "Okay."))
         out.append(self._call(t, "put", **self._goal_args()))
         return out

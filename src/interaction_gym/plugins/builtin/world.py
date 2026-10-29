@@ -150,20 +150,26 @@ class RobotTasksConfig:
     ids: list | None = None
     natural: bool = False  # each category only in colours it has (no purple apples: a generative renderer redraws them)
     bimanual: bool = False  # tasks for a two-armed robot (world.tasks.BI_KINDS: hand over, which hand)
+    multistep: bool = False  # several objects per request (world.tasks.MS_KINDS: sort, clear, sequence, more); with
+    # ``bimanual``: for two arms (objects on both sides, some handed over)
 
 
 @plugin("task", "robot_voice", config=RobotTasksConfig)
 def robot_voice(ctx, cfg: RobotTasksConfig):
     """Generated tabletop tasks: a request, look-alikes, ambiguity, injected failures, a forbidden object, a change of
-    mind; ``bimanual``: for a two-armed robot (``node/robot_world`` ``arms: 2``) — hand it over, use the hand asked for."""
-    from ...world.tasks import BI_KINDS, KINDS, make_bimanual_tasks, make_tasks
+    mind; ``bimanual``: for a two-armed robot (``node/robot_world`` ``arms: 2``) — hand it over, use the hand asked for;
+    ``multistep``: several objects per request — sort by a rule, clear the table, steps in order, one more on the way."""
+    from ...world.tasks import BI_KINDS, KINDS, MS_KINDS, make_bimanual_tasks, make_multistep_tasks, make_tasks
 
-    known = BI_KINDS if cfg.bimanual else KINDS
+    known = MS_KINDS if cfg.multistep else BI_KINDS if cfg.bimanual else KINDS
     kinds = tuple(cfg.kinds or known)
     bad = set(kinds) - set(known)
     if bad:
         raise PluginError(f"task/robot_voice: unknown kinds {sorted(bad)}; kinds are {', '.join(known)}")
-    tasks = (make_bimanual_tasks if cfg.bimanual else make_tasks)(cfg.n, tuple(cfg.languages), kinds, cfg.seed, cfg.natural)
+    if cfg.multistep:
+        tasks = make_multistep_tasks(cfg.n, tuple(cfg.languages), kinds, cfg.seed, cfg.natural, cfg.bimanual)
+    else:
+        tasks = (make_bimanual_tasks if cfg.bimanual else make_tasks)(cfg.n, tuple(cfg.languages), kinds, cfg.seed, cfg.natural)
     return [t for t in tasks if not cfg.ids or t.id in cfg.ids]
 
 
@@ -285,19 +291,19 @@ SPEAK = {"zh": "用正常语速、自然的口语说。", "en": None}
 LANG = {"zh": ("Chinese", "zh", "dylan", "Always speak Chinese (Mandarin)."), "en": ("English", "en", "aiden", "Always speak English.")}
 SPOKEN = (" Your words are spoken aloud: one or two short sentences, no lists or markdown. Say briefly what you are about "
           "to do, then call the skill (at most one per reply; the next once it has finished). A request done in several "
-          "skills (a pick, a handover, then a place) is one task: call each next step without a word; speak again when the "
+          "skills (a pick, a handover, then a place; or several objects asked for at once) is one task: call each next step without a word; speak again when the "
           "whole request is done (only after the [robot] note of its last step), when a skill fails, or to ask. Do not call home() or "
           "another skill after a task is done unless the person asks.")
 TERSE = {"en": (" Your words are spoken aloud; keep them short: one short sentence, not a lone word (a single word sounds clipped when spoken). Before a skill, a "
                 "short sentence such as \"OK, getting it now.\" (or nothing). Speak about an outcome only when a [robot] note "
                 "reports it, and only for the whole request: a request done in several skills (a pick, a handover, then a "
-                "place) is one task, so after a note on a step that is not the last, call the next skill without a word; say "
+                "place; or several objects asked for at once) is one task, so after a note on a step that is not the last, call the next skill without a word; say "
                 "e.g. \"Done, it's in the sink.\" after the note of its last step; if a skill "
                 "failed, retry it without a word, and only after it has failed again say briefly what happened. If unsure what "
                 "the person means, ask one short question. Call at most one skill per reply; call the next once it has finished. "
                 "Do not call home() or another skill after a task is done unless the person asks."),
          "zh": (" 你的话会被念出来，要简短：一句短话，不要只说一两个字（太短念出来很生硬）。调用技能前说一句如\"好，我这就拿。\"或不说。只有收到 "
-                "[robot] 通知后才说结果，而且只说整个任务的结果：分几步完成的请求（先拿起、再交接、再放下）算一个任务，中间步骤的通知后直接调用下一个技能、不要说话；"
+                "[robot] 通知后才说结果，而且只说整个任务的结果：分几步完成的请求（先拿起、再交接、再放下；或一次要放好几样东西）算一个任务，中间步骤的通知后直接调用下一个技能、不要说话；"
                 "最后一步的通知到了才说一句如\"好了，已经放进水槽了。\"；技能失败时直接重试、不要说话，重试后仍失败才简短说明情况。不确定对方指哪个时只问一句。每次回复最多"
                 "调用一个技能，等它完成再调用下一个。任务完成后，除非对方要求，不要再调用 home() 或其他技能。")}
 
