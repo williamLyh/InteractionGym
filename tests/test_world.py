@@ -612,6 +612,32 @@ def test_the_cascaded_robot_does_not_start_speaking_once_the_person_has_begun():
     assert [f.data.text for f in agent._release(1100)] == ["Done."]
 
 
+def test_the_cascaded_robot_says_nothing_on_the_steps_of_a_longer_task():
+    from interaction_gym.core import AgentSpec
+    from interaction_gym.world.agents import CascadedRobotAgent
+
+    agent = CascadedRobotAgent(AgentSpec(audio="user.audio", sr=16000), None, None, None, quiet_steps=True)
+    replies = []
+
+    async def seen(messages):
+        return replies.pop(0)
+
+    agent._complete_seen = seen
+    pick, place = [{"name": "pick", "arguments": {}}], [{"name": "place", "arguments": {}}]
+
+    def reply(history, content, calls):
+        agent.history = history
+        replies.append({"content": content, "tool_calls": calls, "completion_tokens": 5, "wall_ms": 1})
+        return asyncio.run(agent._complete([]))["content"]
+
+    assert reply([{"role": "user", "content": "把方块放到托盘里"}], "好，我这就拿。", pick) == "好，我这就拿。"  # to the person
+    assert reply([{"role": "tool", "tool_call_id": "c", "content": "Error: use the right hand"}], "我改用右手。", pick) == ""
+    assert reply([{"role": "user", "content": "[robot] pick finished"}], "我把它交给左手。", place) == ""
+    assert reply([{"role": "user", "content": "[robot] pick finished"}], "放哪个托盘？", place) == "放哪个托盘？"  # a question
+    assert reply([{"role": "user", "content": "[robot] place finished"}], "好了，放进托盘了。", []) == "好了，放进托盘了。"  # the end
+    assert [e["kind"] for e in agent.events].count("quiet_step") == 2
+
+
 def test_a_reaction_due_right_after_the_users_own_turn_waits_a_breath():
     import asyncio
     import random

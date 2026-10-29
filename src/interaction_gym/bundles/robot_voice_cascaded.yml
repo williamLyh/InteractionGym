@@ -49,6 +49,7 @@
     style: terse
     hold_on_speech: true
     silent_retries: 2   # a failed skill is retried twice without a word
+    quiet_steps: true   # a request done in several skills: announced once, reported once (no word on each step)
     min_cps: 3.0        # a Chinese take slower than 3 characters/s (the TTS sometimes drawls) is synthesized again
     max_auto: 3   # rounds the robot's reports may start per user turn (a put_back, then the put)
 

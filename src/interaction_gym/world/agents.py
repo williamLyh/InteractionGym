@@ -65,7 +65,10 @@ class CascadedRobotAgent(CascadedAgent):
     ``stop()``) are noted in the history without starting a round
     (the model knows; answering each would chain calls that cut each other), and a call of the skill already running,
     with the same arguments, is dropped. ``silent_retries``: after a failure, that many retries go without a word (a
-    person retrying a grasp does not narrate it); the next failure is spoken about. ``min_cps``: a Chinese take
+    person retrying a grasp does not narrate it); the next failure is spoken about. ``quiet_steps``: once it has spoken
+    since the person last did, a reply to a step's outcome or a tool result that goes on with another skill goes
+    without a word (a request done in several skills is announced once and reported once; a question is still asked)
+    — models told so in the instructions still narrate each step. ``min_cps``: a Chinese take
     slower than that many characters a second (the TTS sometimes drawls: 17 characters in 8 s) is synthesized again,
     up to ``slow_retries`` times, and the quickest take kept; 0: off.
 
@@ -75,11 +78,13 @@ class CascadedRobotAgent(CascadedAgent):
     cough) resumes the motion. A better barge-in decision (e.g. semantic, on partial transcripts) serves both streams."""
 
     def __init__(self, spec: AgentSpec, asr, llm, tts, *, screen: str = CAMERA, max_auto: int = 2, hold_on_speech: bool = False,
-                 hold_ms: int = 100, silent_retries: int = 0, min_cps: float = 0.0, slow_retries: int = 2, **kw):
+                 hold_ms: int = 100, silent_retries: int = 0, min_cps: float = 0.0, slow_retries: int = 2, quiet_steps: bool = False, **kw):
         super().__init__(spec, asr, llm, tts, **kw)
         self.min_cps, self.slow_retries = min_cps, slow_retries
         self._stopping = False  # it called stop() on a running skill: that skill's outcome is quiet
         self.silent_retries = silent_retries  # retries after a failure made without a word (then it says what happened)
+        self.quiet_steps = quiet_steps
+        self._spoke = False  # it has said something since the person last spoke
         self.fails = 0  # failures in a row since the person last spoke or a skill finished
         self._after_failure = False
         self.running: tuple | None = None  # (name, arguments) of the motion running
@@ -238,6 +243,7 @@ class CascadedRobotAgent(CascadedAgent):
     async def _on_endpoint(self, t_end: int, start: int, last_voiced: int) -> None:
         self.auto = 0
         self.fails, self._after_failure = 0, False
+        self._spoke = False
         n = len(self.history)
         await super()._on_endpoint(t_end, start, last_voiced)
         if self.paused and len(self.history) == n:  # nothing understood (too short): carry on
@@ -259,6 +265,13 @@ class CascadedRobotAgent(CascadedAgent):
             self._event(0, "silent_retry", fails=self.fails, said=res.get("content"))
             res = {**res, "content": ""}
         self._after_failure = False
+        last = self.history[-1] if self.history else {}
+        step = last.get("role") == "tool" or (last.get("role") == "user" and str(last.get("content", "")).startswith("[robot]"))
+        if (self.quiet_steps and calls and self._spoke and step and res.get("content") and not ASK.search(res["content"])
+                and calls[0].get("name") not in ("stop", "pause")):
+            self._event(0, "quiet_step", said=res["content"], call=calls[0].get("name"))
+            res = {**res, "content": ""}
+        self._spoke = self._spoke or bool(res.get("content"))
         return res
 
     async def _complete_seen(self, messages: list[dict]) -> dict:
@@ -273,6 +286,7 @@ class CascadedRobotAgent(CascadedAgent):
 
 
 _CJK = re.compile(r"[\u4e00-\u9fff]")
+ASK = re.compile(r"[?？]")
 
 _WORDS = {
     "left": ("left", "左"), "right": ("right", "右"), "middle": ("middle", "中间"),
