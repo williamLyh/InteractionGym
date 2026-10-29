@@ -39,6 +39,7 @@ ARM_LINKS = ("link0", "link1", "link2", "link3", "link4", "link5", "link6", "lin
 HAND = ("hand", "left_finger", "right_finger")
 HOME_Q = (0.0, -0.3, 0.0, -2.2, 0.0, 1.9, 0.785)
 STEM, PLACE_RGB = (0.35, 0.25, 0.12), {"sink": (0.62, 0.64, 0.66), "tray": None, "basket": None}
+FLOOR = {"tray": 0.008, "basket": 0.008, "sink": 0.0055}  # the top of each place's bottom: an object put in it stands there
 BASKET_H = 0.08  # a basket's walls: tall and round (a tray is square with a 2 cm rim): they differ in shape, not only colour
 
 
@@ -343,10 +344,12 @@ class MjView:
             else:
                 w = 0.0
             d.qpos[arm.finger_qadr] = (w, w)
+        places = scene["spec"]["places"]
         for k, o in scene["objects"].items():
             obj = scene["spec"]["objects"][k]
             i = mm.obj_body[k]
-            d.mocap_pos[i] = o["pos"]
+            lift = FLOOR.get(places[o["in"]].cls, 0.0) if o.get("in") in places else 0.0  # on the place's bottom, not in it
+            d.mocap_pos[i] = (o["pos"][0], o["pos"][1], o["pos"][2] + lift)
             if o.get("fallen"):  # lying on its side
                 d.mocap_quat[i] = (math.cos(math.pi / 4), 0, math.sin(math.pi / 4), 0)
                 d.mocap_pos[i] = (o["pos"][0] - obj.height / 2, o["pos"][1], obj.size)

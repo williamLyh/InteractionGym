@@ -226,7 +226,11 @@ def same_color(expected: str, rgb) -> bool:
     eh, es, ev = _hsv(COLORS[expected])
     if es < 0.25:  # white / grey / black: white in shade is grey, so only black is told apart (by brightness)
         return s < 0.3 and (expected == "black") == (v < 0.3)
-    if s < 0.2 or min(abs(h - eh), 1 - abs(h - eh)) * 360 > 30:
+    if s < 0.2:
+        return False
+    if color_name(rgb) == expected:  # (named so, even if the hue is off the reference by more than 30 degrees)
+        return True
+    if min(abs(h - eh), 1 - abs(h - eh)) * 360 > 30:
         return False
     return color_name(rgb) == ("orange" if expected == "brown" else expected)
 
@@ -234,7 +238,8 @@ def same_color(expected: str, rgb) -> bool:
 def check_colors(frame_png: bytes, raster: Raster, state, min_px: int = 8) -> dict:
     """Does a generated frame still show every visible object — and every place — in its own colour? Each one's mean
     colour over the interior of its mask (pixels whose four neighbours are the same: edges blend into the background)
-    must have the hue of the colour the state says (``same_color``); a place that turns into another kind changes
+    must have the hue of the colour the state says (``same_color``; one in shadow, darker than ``DARK``, is not judged;
+    a place may also read as ``PLACE_ALSO``); a place that turns into another kind changes
     colour too (a blue tray drawn as a steel sink or a wicker basket). The frame must be at the raster's size (the
     render server returns frames at the size it was asked for)."""
     w, h, px = png.decode(frame_png)
@@ -254,9 +259,17 @@ def check_colors(frame_png: bytes, raster: Raster, state, min_px: int = 8) -> di
     for oid, (r_, g, b, n) in sums.items():
         if n >= min_px:
             mean = (r_ / n, g / n, b / n)
-            (places if oid in state["spec"]["places"] else out)[oid] = {"expected": spec[oid].color, "seen": color_name(mean),
-                                                                       "ok": same_color(spec[oid].color, mean)}
-    return {"ok": all(v["ok"] for v in (out | places).values()), "objects": out, **({"places": places} if places else {})}
+            place = oid in state["spec"]["places"]
+            if _hsv(mean)[2] < DARK:  # in an arm's shadow: too dark to tell a colour (``ok`` None, not a failure)
+                ok = None
+            else:
+                ok = same_color(spec[oid].color, mean) or (place and color_name(mean) in PLACE_ALSO.get(spec[oid].color, ()))
+            (places if place else out)[oid] = {"expected": spec[oid].color, "seen": color_name(mean), "ok": ok}
+    return {"ok": all(v["ok"] is not False for v in (out | places).values()), "objects": out, **({"places": places} if places else {})}
+
+
+DARK = 0.18  # a mean brightness below this is a shadow, not a colour
+PLACE_ALSO = {"grey": ("black",), "brown": ("red",)}  # a steel sink in shade reads black, a wicker basket in warm light red
 
 
 LOOK = {  # how each category looks (the colour comes from the task)

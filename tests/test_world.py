@@ -880,6 +880,8 @@ def test_the_two_franka_arms_never_touch_when_the_hand_is_switched():
     cam = Camera(width=48, height=36, pos=(0.0, -0.22, 1.0), look=(0.0, 0.30, 0.0), fov=65.0)
     st, _, _ = _switch_hands(_bi_world(geometry=geo, camera=cam))
     assert st["scene"].get("arm_clash", 0) == 0
+    mm, d = geo.pose(st["scene"], cam)  # the bowl, put in the basket, stands on its bottom (not sunk into it)
+    assert st["scene"]["objects"]["bowl"]["in"] == "basket" and abs(d.mocap_pos[mm.obj_body["bowl"]][2] - 0.008) < 1e-6
     sc = st["scene"]  # the check itself: both hands sent to one point do touch
     sc["grippers"]["left"]["pos"], sc["grippers"]["right"]["pos"] = [0.0, 0.3, 0.15], [0.02, 0.3, 0.15]
     geo.pose(sc, cam)

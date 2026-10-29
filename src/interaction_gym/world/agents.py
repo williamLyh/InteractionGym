@@ -85,6 +85,7 @@ class CascadedRobotAgent(CascadedAgent):
         self.silent_retries = silent_retries  # retries after a failure made without a word (then it says what happened)
         self.quiet_steps = quiet_steps
         self._spoke = False  # it has said something since the person last spoke
+        self._t_round = 0  # when the model round in progress started (for its events)
         self.fails = 0  # failures in a row since the person last spoke or a skill finished
         self._after_failure = False
         self.running: tuple | None = None  # (name, arguments) of the motion running
@@ -154,6 +155,8 @@ class CascadedRobotAgent(CascadedAgent):
 
     async def _on_result(self, f: Frame) -> None:
         res: ToolResult = f.data
+        if res.id in self.awaiting and not res.id.startswith("hold_"):  # (for review: why a call was refused)
+            self._event(f.t, "tool_result", call=res.id, name=res.name, error=bool(res.error), content=res.content[:240])
         if res.id in self.awaiting and not res.error and res.content.startswith("started "):
             self.started.add(res.id)
             self.moving, self.paused = True, False
@@ -228,6 +231,10 @@ class CascadedRobotAgent(CascadedAgent):
             self.moving, self.paused = True, False
 
     async def _round(self, t0: int) -> None:
+        self._t_round = t0
+        await self._round_robot(t0)
+
+    async def _round_robot(self, t0: int) -> None:
         """A round on the results of the calls just made — unless they only say the motions started: then the reply is
         over, and the outcome comes later as a ``[robot]`` note (errors and answers, e.g. ``look``, go back at once)."""
         results = []
@@ -269,7 +276,7 @@ class CascadedRobotAgent(CascadedAgent):
         step = last.get("role") == "tool" or (last.get("role") == "user" and str(last.get("content", "")).startswith("[robot]"))
         if (self.quiet_steps and calls and self._spoke and step and res.get("content") and not ASK.search(res["content"])
                 and calls[0].get("name") not in ("stop", "pause")):
-            self._event(0, "quiet_step", said=res["content"], call=calls[0].get("name"))
+            self._event(self._t_round, "quiet_step", said=res["content"], call=calls[0].get("name"))
             res = {**res, "content": ""}
         self._spoke = self._spoke or bool(res.get("content"))
         return res
