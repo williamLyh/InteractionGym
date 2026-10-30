@@ -1100,3 +1100,13 @@ def test_place_reports_the_object_it_put_down_not_one_already_there():
         done, t = _until_idle(world, st, t, wake)
         last = next(o for o in done if getattr(o, "id", "") == f"p{k}:done")
     assert st["scene"]["objects"]["cube"]["in"] == "tray" and last.content.endswith(": can is in tray"), last.content
+
+
+def test_two_arms_tell_the_agent_which_hand_reaches_what():
+    """Reviews (bi7, ms1): the first put often took the wrong hand and was refused; the list now says who reaches what."""
+    world = _bi_world()
+    st = world.init_state(BI_SCENE, random.Random(0))
+    text = world.session(BI_SCENE, st)["instructions"]
+    assert "- cube: a green cube" in text and "(only the right hand reaches it, at the start)" in text
+    assert "- tray (place): a blue tray (only the left hand reaches it)" in text
+    assert "reaches it" not in RobotWorld().session(SCENE, RobotWorld().init_state(SCENE, random.Random(0)))["instructions"]

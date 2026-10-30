@@ -123,6 +123,14 @@ class RobotWorld(Node):
 
     # ---- the session
 
+    def _reached(self, state, x: float, when: str = "") -> str:
+        """Which hands reach x, as said to the agent (two arms only): so the first call takes the right hand."""
+        if not self.bimanual:
+            return ""
+        by = [h for h, hand in state["scene"]["hands"].items() if hand.reaches(x)]
+        return f" ({'both hands reach it' if len(by) > 1 else f'only the {by[0]} hand reaches it' if by else 'no hand reaches it'}" \
+               + (f", {when}" if when else "") + ")"
+
     def session(self, task: Task, state=None) -> dict:
         """The skills, the instructions and (``objects``) what the agent is told about the objects: as text in the
         instructions and as data in the context (``{"objects": [{id, cls, color, x?, y?}], "places": [...]}``)."""
@@ -133,10 +141,12 @@ class RobotWorld(Node):
                 pos = state["scene"]["objects"][oid]["pos"]
                 full = self.objects == "full"
                 objs.append({"id": oid, "cls": o.cls, "color": o.color, **({"x": round(pos[0], 3), "y": round(pos[1], 3), "h": o.height} if full else {})})
-                lines.append(f"- {oid}: a {o.color} {o.cls}" + (f" at x={pos[0]:+.2f} m, y={pos[1]:.2f} m (x < 0: on the left of the picture)" if full else ""))
+                lines.append(f"- {oid}: a {o.color} {o.cls}" + (f" at x={pos[0]:+.2f} m, y={pos[1]:.2f} m (x < 0: on the left of the picture)" if full else "")
+                             + self._reached(state, pos[0], "at the start"))
             places = [{"id": pid, "cls": p.cls, "color": p.color, **({"x": p.pos[0], "y": p.pos[1]} if self.objects == "full" else {})}
                       for pid, p in spec["places"].items()]
-            lines += [f"- {p['id']} (place): a {p['color']} {p['cls']}" for p in places]
+            lines += [f"- {p['id']} (place): a {p['color']} {p['cls']}" + self._reached(state, spec["places"][p["id"]].pos[0])
+                      for p in places]
             ctx |= {"objects": objs, "places": places}
         if self.actions == "chunk":
             ctx["action"] = {"stream": ACTION, "v_max": getattr(self.scene, "speed", 0.3), "hold_ms": self.action_hold_ms,
