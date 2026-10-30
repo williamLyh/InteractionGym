@@ -238,7 +238,8 @@ def same_color(expected: str, rgb) -> bool:
 def check_colors(frame_png: bytes, raster: Raster, state, min_px: int = 8) -> dict:
     """Does a generated frame still show every visible object — and every place — in its own colour? Each one's mean
     colour over the interior of its mask (pixels whose four neighbours are the same: edges blend into the background)
-    must have the hue of the colour the state says (``same_color``; one in shadow, darker than ``DARK``, is not judged;
+    must have the hue of the colour the state says (``same_color``), or within 20 degrees of the hue the state's own render
+    shows there (``_near_hue``; one in shadow, darker than ``DARK``, is not judged;
     a place may also read as ``PLACE_ALSO``); a place that turns into another kind changes
     colour too (a blue tray drawn as a steel sink or a wicker basket). The frame must be at the raster's size (the
     render server returns frames at the size it was asked for)."""
@@ -251,20 +252,23 @@ def check_colors(frame_png: bytes, raster: Raster, state, min_px: int = 8) -> di
         x, y = i % w, i // w
         if oid not in spec or x in (0, w - 1) or y in (0, h - 1) or not seg[i - 1] == seg[i + 1] == seg[i - w] == seg[i + w] == sid:
             continue
-        acc = sums.setdefault(oid, [0, 0, 0, 0])
+        acc = sums.setdefault(oid, [0, 0, 0, 0, 0, 0, 0])
         for c in range(3):
             acc[c] += px[i][c]
+            acc[4 + c] += raster.rgb[3 * i + c]  # (the state's own render there: what the object looks like now)
         acc[3] += 1
     out, places = {}, {}
     min_px = max(min_px, w * h // 4000)  # (a sliver left beside an arm is mostly edge and shadow: not judged)
-    for oid, (r_, g, b, n) in sums.items():
+    for oid, (r_, g, b, n, *own) in sums.items():
         if n >= min_px:
             mean = (r_ / n, g / n, b / n)
+            ref = tuple(x / n for x in own)
             place = oid in state["spec"]["places"]
             if _hsv(mean)[2] < DARK:  # in an arm's shadow: too dark to tell a colour (``ok`` None, not a failure)
                 ok = None
             else:
-                ok = same_color(spec[oid].color, mean) or (place and color_name(mean) in PLACE_ALSO.get(spec[oid].color, ()))
+                ok = (same_color(spec[oid].color, mean) or (place and color_name(mean) in PLACE_ALSO.get(spec[oid].color, ()))
+                      or _near_hue(mean, ref))
             (places if place else out)[oid] = {"expected": spec[oid].color, "seen": color_name(mean), "ok": ok}
     return {"ok": all(v["ok"] is not False for v in (out | places).values()), "objects": out, **({"places": places} if places else {})}
 
@@ -301,6 +305,14 @@ def check_ghosts(frame_png: bytes, raster: Raster, state, origin: dict[str, list
         if _hsv(mean)[2] >= DARK and same_color(spec[oid].color, mean):
             out[oid] = {"seen": color_name(mean), "px": len(free)}
     return out
+
+
+def _near_hue(a, b, deg: float = 20.0) -> bool:
+    """Both coloured, and within ``deg`` of each other's hue: the generated object keeps the hue the state's own
+    render gives it there (an amber can a few degrees yellower is the same can; a name boundary between them is not)."""
+    ha, sa, va = _hsv(a)
+    hb, sb, vb = _hsv(b)
+    return sa >= 0.25 and sb >= 0.25 and min(abs(ha - hb), 1 - abs(ha - hb)) * 360 <= deg
 
 
 DARK = 0.18  # a mean brightness below this is a shadow, not a colour

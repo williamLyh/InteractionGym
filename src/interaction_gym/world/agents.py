@@ -226,7 +226,8 @@ class CascadedRobotAgent(CascadedAgent):
             return
         if res.name == "pause":
             self.moving, self.paused = False, True
-            self.notes.append((f.t, f"[robot] {res.content} (you paused it because the person started to speak)"))
+            self.notes.append((f.t, f"[robot] {res.content} (you paused it because the person started to speak: resume() only if they "
+                                    "still want exactly this; for a change — object, place or hand — call that skill instead)"))
         else:
             self.moving, self.paused = True, False
 

@@ -83,8 +83,9 @@ CHUNK_INSTRUCTIONS = ("You control a robot arm at a table and talk with a person
                       "{\"v\": [vx, vy, vz]} sets the gripper's velocity (m/s; x to the robot's right, y away from it, z up) "
                       "and {\"grip\": \"open\" | \"close\"} opens or closes it. An action holds until the next one for "
                       "at most {hold} ms. If a request could mean several objects, ask before acting.")
-PAUSED = (" If the arm was paused while the person spoke, call resume() unless they asked for something else (then call that "
-          "skill) or to stop (then call stop()).")
+PAUSED = (" If the arm was paused while the person spoke, call resume() only if they want the same thing done as it was "
+          "being done. If they asked for anything different — another object, another place, another hand — call that skill "
+          "with the new arguments (resume() would carry on with the old ones); if they said to stop, call stop().")
 
 
 class Latency:
@@ -293,7 +294,8 @@ class RobotWorld(Node):
         st["skill"] = sk
         st["next_tick"] = t + self.tick_ms
         return [Frame(MOTION, t, sk["seg"]),
-                Frame(EVENT, t, {"type": "skill_resumed", "skill": sk["name"], "target": sk["target"], "call": sk["id"]}),
+                Frame(EVENT, t, {"type": "skill_resumed", "skill": sk["name"], "target": sk["target"], "call": sk["id"],
+                                 **({"hand": sk["hand"]} if "hand" in sk else {})}),
                 Frame(RESULT["agent"], t + self.ack_ms, ToolResult(call.id, "resume", f"started {what} again (resumed); the arm is moving now. "
                                                                          f"You will be told when it finishes or fails (a result '{sk['id']}:done')"))]
 

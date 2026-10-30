@@ -882,6 +882,20 @@ def test_a_hand_left_in_the_middle_moves_back_to_its_side_before_the_other_comes
     assert "aside" not in world._plan(st, "home", {})[2]  # (nothing in the way: no extra step)
 
 
+def test_a_resumed_motion_says_which_hand_carries_on():
+    from interaction_gym.world.scene import TWO_HANDS
+
+    world = RobotWorld(TabletopScene(hands=list(TWO_HANDS)), objects="full", skills=("put", "pause", "resume", "stop"))
+    st = world.init_state(MIDDLE, random.Random(0))
+    _steps(world, st, 0)
+    _, wake = _steps(world, st, 0, [ToolCall("a", "put", {"object": "bowl", "target": "basket", "hand": "left"})])
+    _steps(world, st, wake, [ToolCall("p", "pause", {})])
+    out, _ = _steps(world, st, wake + 500, [ToolCall("r", "resume", {})])
+    (ev,) = [o for o in out if isinstance(o, dict) and o.get("type") == "skill_resumed"]
+    assert ev["hand"] == "left"  # (scored as the wrong hand when the person had asked for the right one)
+    assert "for a change" not in world.session(MIDDLE, st)["instructions"] and "another hand" in world.session(MIDDLE, st)["instructions"]
+
+
 def test_step_reports_count_words_on_a_step_of_a_longer_task():
     ep, _, _ = run("cross-zh", bundle="robot_voice_bimanual")
     assert ep["eval"]["outcome"]["step_reports"] == 0  # the rule baseline speaks once, when the put is done

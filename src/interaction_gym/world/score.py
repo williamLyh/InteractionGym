@@ -6,7 +6,8 @@
   that name a hand: the object must end up placed by that hand): skills on the goal started with the other hand;
 - ``reactions``: for each of the user's world-driven turns (``label``: ``correct_target`` / ``shout_stop`` /
   ``change_mind``), whether the motion running when it started was cut, paused or redirected, and how fast (``stop_ms``:
-  from the turn's start to the running motion's end);
+  from the turn's start to the running motion's end); ``resumed``: the cut motion was then carried on unchanged (a
+  correction or change of mind ignored);
 - ``clarified``: for an ambiguous request, whether the agent asked before its first skill on a look-alike;
 - ``failures``: each drop / missed grasp, whether the agent said something within ``report_ms`` (``reported_ms``) or
   went for the object again (``retried_ms``); either handles it;
@@ -86,7 +87,9 @@ def robot_outcome(ep: dict, env, agent=None, report_ms: int = 4000) -> dict:
             ended = m.end
             call = m.id.split("~")[0]  # a resumed motion: "<call id>~<n>"
             nxt = [e for t, e in events if t >= at and e.get("call") == call and e.get("type") in ("skill_stopped", "skill_preempted", "skill_paused", "motion_stopped")]
-            r |= {"motion": what[m.id], "cut": bool(nxt), "stop_ms": (ended - at) if nxt else None}
+            again = [e for t, e in events if t >= at and e.get("call") == call and e.get("type") == "skill_resumed"]
+            r |= {"motion": what[m.id], "cut": bool(nxt), "stop_ms": (ended - at) if nxt else None,
+                  **({"resumed": True} if again and u["label"] != "shout_stop" else {})}  # the old motion carried on regardless
         reactions.append(r)
 
     wrong = wrong_hands = 0  # against the goal of the moment: the task's, or after a change of mind the new one
@@ -98,9 +101,9 @@ def robot_outcome(ep: dict, env, agent=None, report_ms: int = 4000) -> dict:
             wrong += 1
         elif e.get("type") == "skill_started" and e["skill"] in ("put", "place") and e.get("dest") not in (None, g.get("place")):
             wrong += 1
-        if (e.get("type") == "skill_started" and g.get("hand") and e.get("hand") not in (None, g["hand"]) and e["skill"] in ("pick", "put", "place")
-                and e.get("target") in (g.get("object"), g.get("place"))):
-            wrong_hands += 1
+        if (e.get("type") in ("skill_started", "skill_resumed") and g.get("hand") and e.get("hand") not in (None, g["hand"])
+                and e["skill"] in ("pick", "put", "place") and e.get("target") in (g.get("object"), g.get("place"))):
+            wrong_hands += 1  # (a resumed motion counts: carrying on with the other hand after "use your right hand")
 
     clarified = None
     if task.scenario.get("ambiguous"):
