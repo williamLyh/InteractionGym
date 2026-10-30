@@ -140,7 +140,9 @@ def make_bimanual_task(i: int, kind: str, lang: str, seed: int = 0, natural: boo
         place = BI_PLACES[other if kind == "cross" else side]
         places = [BI_PLACES["left"], BI_PLACES["right"]]
     else:
-        target = _obj(f"{col_a}_{cls_a}", cls_a, col_a, rng.uniform(-0.02, 0.02), y())
+        # (straight behind the basket: from the oblique head camera, nearer than y ~ 0.35 its rim hides the object's
+        # foot and it looks already in the basket)
+        target = _obj(f"{col_a}_{cls_a}", cls_a, col_a, rng.uniform(-0.02, 0.02), 0.08 + y())
         distractor = _obj(f"{cls_b}_1", cls_b, col_b, sx[other] * rng.uniform(0.16, 0.24), y())
         place = BI_PLACES["middle"]
         places = [BI_PLACES["middle"], BI_PLACES[rng.choice(("left", "right"))]]
@@ -178,8 +180,9 @@ def make_multistep_task(i: int, kind: str, lang: str, seed: int = 0, natural: bo
         places = [PLACES[1], PLACES[0], PLACES[2]]  # tray (left), sink (right), basket (middle)
     rng.shuffle(xs)
 
-    def y():  # (further back than one-object tasks: the wider places reach to y = 0.26)
-        return rng.uniform(0.34, 0.44)
+    def y():  # (further back than one-object tasks: the wider places reach to y = 0.26; the basket's rim hides the
+        # foot of an object behind it nearer than y ~ 0.35 from the oblique head camera)
+        return rng.uniform(0.37, 0.45)
 
     def colours(cls, k, avoid=()):  # k colours this category comes in (natural: only real ones)
         pool = [c for c in (NATURAL.get(cls, COLORS) if natural else COLORS) if c not in avoid]

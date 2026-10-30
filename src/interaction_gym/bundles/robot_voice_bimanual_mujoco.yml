@@ -15,5 +15,5 @@
     objects: ids
     geometry: mujoco
     arms: 2
-    camera: {width: 736, height: 544, pos: [0.0, -0.22, 1.0], look: [0.0, 0.30, 0.0], fov: 65.0}
+    camera: {width: 736, height: 544, pos: [0.0, -0.55, 0.65], look: [0.0, 0.42, 0.05], fov: 62.0}  # oblique: the kitchen in view (Cosmos realism)
     skills: [pick, place, put, put_back, handover, point, home, stop, pause, resume]

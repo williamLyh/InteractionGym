@@ -73,9 +73,10 @@ class Hand:
 ARM = "arm"  # the lone hand of a one-armed robot
 TWO_HANDS = (  # a two-armed robot at the near edge, seen from its head: each hand keeps to its side and the middle; at
     # rest (home) each hand waits outside the table's sides, clear of the places (a hand resting over the tray made
-    # Cosmos draw it as a bin) and of the other arm
-    Hand("left", (-0.42, 0.12, 0.34), (-0.50, 0.06), -1),
-    Hand("right", (0.42, 0.12, 0.34), (-0.06, 0.50), 1))
+    # Cosmos draw it as a bin) and of the other arm, low and near (higher up, an oblique head camera saw the parked
+    # hands at the top of the picture and Cosmos drew them as appliances on the counter)
+    Hand("left", (-0.48, 0.02, 0.20), (-0.50, 0.06), -1),
+    Hand("right", (0.48, 0.02, 0.20), (-0.06, 0.50), 1))
 
 
 def grippers(state: dict) -> dict[str, dict]:
