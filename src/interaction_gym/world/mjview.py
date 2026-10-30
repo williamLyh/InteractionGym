@@ -236,7 +236,7 @@ class MjView:
                             for h, (b, _) in self.arms.items())
         xml = f"""<mujoco model="ig_tabletop">
   <statistic center="0 0.3 0.3" extent="1.0"/>
-  <visual><headlight diffuse="0.25 0.25 0.25" ambient="0.18 0.18 0.18" specular="0 0 0"/><global offwidth="2048" offheight="2048"/>
+  <visual><headlight diffuse="0.3 0.3 0.3" ambient="0.32 0.32 0.32" specular="0 0 0"/><global offwidth="2048" offheight="2048"/>
     <quality shadowsize="4096"/><map znear="0.01" zfar="5"/></visual>
   <asset>
     <material name="wood" rgba="0.69 0.53 0.36 1" specular="0.1" shininess="0.2"/>
@@ -247,8 +247,8 @@ class MjView:
   </asset>
   <worldbody>
     {mounts}
-    <light name="top" pos="0 0 2" mode="trackcom"/>
-    <light pos="-0.3 -0.2 1.6" dir="0.15 0.1 -1" directional="true" castshadow="true" diffuse="0.55 0.55 0.52"/>
+    <light name="top" pos="0 0 2" mode="trackcom" castshadow="false" diffuse="0.3 0.3 0.3"/>
+    <light pos="-0.1 0.1 1.6" dir="0.05 0.05 -1" directional="true" castshadow="true" diffuse="0.35 0.35 0.33"/>
     <camera name="head" pos="{cam.pos[0]} {cam.pos[1]} {cam.pos[2]}" xyaxes="{r[0]} {r[1]} {r[2]} {u[0]} {u[1]} {u[2]}" fovy="{fovy:.3f}"/>
     <body name="table" pos="0 {(ty0 + ty1) / 2} -0.02"><geom type="box" size="{tx} {(ty1 - ty0) / 2} 0.02" material="wood"/></body>
     {pedestals}

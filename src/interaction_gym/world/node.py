@@ -85,7 +85,8 @@ CHUNK_INSTRUCTIONS = ("You control a robot arm at a table and talk with a person
                       "at most {hold} ms. If a request could mean several objects, ask before acting.")
 PAUSED = (" If the arm was paused while the person spoke, call resume() only if they want the same thing done as it was "
           "being done. If they asked for anything different — another object, another place, another hand — call that skill "
-          "with the new arguments (resume() would carry on with the old ones); if they said to stop, call stop().")
+          "with the new arguments at once (resume() would carry on with the old ones; no stop() first: the new call cancels "
+          "the paused one); if they said to stop, call stop().")
 
 
 class Latency:
