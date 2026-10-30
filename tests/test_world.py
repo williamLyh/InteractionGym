@@ -548,6 +548,32 @@ def test_the_cascaded_robot_sends_one_skill_per_reply(monkeypatch):
     assert any(e["kind"] == "dropped_calls" and e["dropped"] == ["put"] for e in agent.events)
 
 
+def test_a_second_pause_can_still_be_resumed(monkeypatch):
+    """A resumed motion is still the call it carries on: paused again, resume() is not "already running" (ms1: the
+    arm sat paused for 36 s, every resume() dropped)."""
+    from interaction_gym.core import AgentSpec
+    from interaction_gym.tools import ToolResult
+    from interaction_gym.world.agents import CascadedRobotAgent
+
+    async def seen(self, messages):
+        return {"content": "", "tool_calls": [{"name": "resume", "arguments": {}}], "completion_tokens": 1, "wall_ms": 1}
+
+    async def passthrough(self, f):
+        pass
+
+    monkeypatch.setattr(CascadedRobotAgent, "_complete_seen", seen)
+    monkeypatch.setattr(CascadedRobotAgent.__mro__[1], "_on_result", passthrough)
+    agent = CascadedRobotAgent(AgentSpec(audio="user.audio", sr=16000), None, None, None)
+    agent.running = ("put", {"object": "a", "target": "b"})
+    agent.history = [{"role": "assistant", "content": "", "tool_calls": [{"id": "c3", "function": {"name": "resume", "arguments": "{}"}}]}]
+    agent.awaiting = {"c3": None}
+    asyncio.run(agent._on_result(Frame("robot.result", 0, ToolResult("c3", "resume", "started put(a, b) again (resumed)"))))
+    assert agent.running == ("put", {"object": "a", "target": "b"})
+    agent.moving, agent.paused = False, True
+    res = asyncio.run(agent._complete([{"role": "user", "content": "go on"}]))
+    assert [c["name"] for c in res["tool_calls"]] == ["resume"]
+
+
 def test_a_put_while_holding_another_object_puts_that_one_back_first():
     world = RobotWorld()
     st = world.init_state(SCENE, random.Random(0))

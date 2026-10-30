@@ -160,7 +160,8 @@ class CascadedRobotAgent(CascadedAgent):
         if res.id in self.awaiting and not res.error and res.content.startswith("started "):
             self.started.add(res.id)
             self.moving, self.paused = True, False
-            self.running = self._call_of(res.id)
+            if res.name != "resume":  # (resumed: still the call it carries on)
+                self.running = self._call_of(res.id)
         elif res.id in self.awaiting and not res.error and res.content.startswith(("paused ", "stopped")):
             self.moving, self.paused = False, res.content.startswith("paused ")
         await super()._on_result(f)
@@ -264,7 +265,7 @@ class CascadedRobotAgent(CascadedAgent):
             self._event(0, "dropped_calls", kept=calls[0].get("name"), dropped=[c.get("name") for c in calls[1:]])
             res = {**res, "tool_calls": calls[:1]}
             calls = calls[:1]
-        if calls and self.running is not None and (calls[0].get("name"), calls[0].get("arguments") or {}) == self.running:
+        if calls and self.running is not None and not self.paused and (calls[0].get("name"), calls[0].get("arguments") or {}) == self.running:
             self._event(0, "dropped_calls", kept=None, dropped=[calls[0].get("name")], why="already running")
             res, calls = {**res, "tool_calls": [], "content": ""}, []  # nor said again
         if calls and calls[0].get("name") == "stop" and self.running is not None:  # (its outcome comes with the result)
