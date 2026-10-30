@@ -45,6 +45,40 @@ FLOOR = {"tray": 0.008, "basket": 0.008, "sink": 0.0055}  # the top of each plac
 BASKET_H = 0.08  # a basket's walls: tall and round (a tray is square with a 2 cm rim): they differ in shape, not only colour
 
 
+ROOM_RGB = {"floor": (196, 188, 174), "wall": (238, 235, 226), "splash": (246, 246, 242), "sage": (160, 182, 156),
+            "oak": (176, 132, 88), "brass": (196, 160, 80), "window": (222, 236, 248), "frame": (245, 245, 240),
+            "plate": (250, 250, 248), "jar": (200, 214, 206), "basil": (70, 130, 60), "pot": (180, 100, 70)}
+
+
+def _room(far: float) -> str:
+    """The kitchen the caption describes, roughly, around the work table (its top at z = 0): a tiled floor, a wall
+    beyond the table with a counter on pale sage-green cabinets, a white tiled backsplash, open oak shelves with plates
+    and jars, upper cabinets, a basil plant, and a large window on the left. A blurred control carries its colours
+    and layout into the generated picture (a void there came out as a grey void); in a segmentation control it is one
+    region (``room``)."""
+    c = ROOM_RGB
+    y = far + 0.55  # the counter's front
+    g = [("box", (2.4, 2.4, 0.01), (0, 0.6, -0.77), c["floor"]),
+         ("box", (2.4, 0.02, 1.3), (0, y + 0.62, 0.5), c["wall"]),  # the back wall
+         ("box", (0.02, 2.4, 1.3), (-1.6, 0.6, 0.5), c["wall"]),  # the left wall ...
+         ("box", (0.01, 0.55, 0.42), (-1.58, 0.75, 0.62), c["frame"]), ("box", (0.012, 0.5, 0.38), (-1.575, 0.75, 0.62), c["window"]),
+         ("box", (0.02, 2.4, 1.3), (1.6, 0.6, 0.5), c["wall"]),
+         ("box", (1.5, 0.3, 0.42), (0, y + 0.3, -0.35), c["sage"]),  # base cabinets, the counter on them
+         ("box", (1.52, 0.31, 0.02), (0, y + 0.3, 0.09), c["oak"]),
+         ("box", (1.5, 0.01, 0.3), (0, y + 0.6, 0.41), c["splash"]),
+         ("box", (0.6, 0.17, 0.32), (-0.85, y + 0.43, 1.05), c["sage"]), ("box", (0.6, 0.17, 0.32), (0.85, y + 0.43, 1.05), c["sage"]),
+         ("box", (0.24, 0.13, 0.012), (0, y + 0.47, 0.8), c["oak"]), ("box", (0.24, 0.13, 0.012), (0, y + 0.47, 1.05), c["oak"])]
+    for k in range(-5, 6):  # brass knobs on the base cabinets
+        g.append(("sphere", (0.012,), (k * 0.27, y - 0.005, -0.08), c["brass"]))
+    for k in range(4):  # plates and jars on the shelves
+        g.append(("cylinder", (0.05, 0.006), (-0.15 + k * 0.1, y + 0.47, 0.818), c["plate"]))
+        g.append(("cylinder", (0.03, 0.05), (-0.15 + k * 0.1, y + 0.47, 1.112), c["jar"]))
+    g += [("cylinder", (0.07, 0.07), (0.9, y + 0.35, 0.18), c["pot"]), ("sphere", (0.13,), (0.9, y + 0.35, 0.33), c["basil"])]
+    geoms = "".join(f'<geom type="{t}" size="{" ".join(str(v) for v in size)}" pos="{p[0]} {p[1]:.3f} {p[2]}" rgba="{_rgb(col)}" '
+                    f'material="room" contype="0" conaffinity="0"/>' for t, size, p, col in g)
+    return f'<body name="room">{geoms}</body>'
+
+
 def _lathe(profile: list[tuple[float, float]], n: int = 28, closed_bottom: bool = True) -> tuple[list[float], list[int]]:
     """A surface of revolution about z: ``profile`` is (radius, z) from the bottom centre up and around (inner walls
     come back down for hollow shapes)."""
@@ -134,13 +168,14 @@ class MjView:
 
     name = "mujoco"
 
-    def __init__(self, franka_dir: str | None = None, base=BASE, arms: dict | None = None):
+    def __init__(self, franka_dir: str | None = None, base=BASE, arms: dict | None = None, room: bool = True):
         import mujoco  # noqa: F401  (fail early)
 
         self.franka_dir = franka_dir or os.environ.get("IG_FRANKA_DIR", "")
         if not os.path.exists(os.path.join(self.franka_dir, "panda.xml")):
             raise FileNotFoundError(f"no panda.xml in {self.franka_dir!r}: set IG_FRANKA_DIR to Menagerie's franka_emika_panda")
         self.arms = dict(arms) if arms else {ARM: (tuple(base), ONE_ARM[ARM][1])}
+        self.room = room  # the kitchen around the table (``_room``)
         self._models: dict = {}
         self._renderers: dict = {}
 
@@ -207,6 +242,7 @@ class MjView:
     <material name="wood" rgba="0.69 0.53 0.36 1" specular="0.1" shininess="0.2"/>
     <material name="plastic" specular="0.4" shininess="0.5"/>
     <material name="metal" specular="0.8" shininess="0.8" reflectance="0.1"/>
+    <material name="room" specular="0.1" emission="0.45"/>
     {"".join(assets)}
   </asset>
   <worldbody>
@@ -216,6 +252,7 @@ class MjView:
     <camera name="head" pos="{cam.pos[0]} {cam.pos[1]} {cam.pos[2]}" xyaxes="{r[0]} {r[1]} {r[2]} {u[0]} {u[1]} {u[2]}" fovy="{fovy:.3f}"/>
     <body name="table" pos="0 {(ty0 + ty1) / 2} -0.02"><geom type="box" size="{tx} {(ty1 - ty0) / 2} 0.02" material="wood"/></body>
     {pedestals}
+    {_room(ty1) if self.room else ""}
     {"".join(bodies)}
   </worldbody>
 </mujoco>"""
@@ -237,7 +274,7 @@ class MjView:
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")  # (the panda's compiler options, kept from the top model)
             m = top.compile()
-        labels = [""] + list(spec["places"]) + list(spec["objects"]) + ["gripper"] + [f"arm:{a}" for a in ARM_LINKS]
+        labels = [""] + list(spec["places"]) + list(spec["objects"]) + ["gripper"] + [f"arm:{a}" for a in ARM_LINKS] + ["room"]
         unprefixed = {prefix[h] + n: n for h in self.arms for n in ARM_LINKS + HAND}
         geom_label = np.zeros(m.ngeom, dtype=np.int32)
         geom_arm = np.full(m.ngeom, -1, dtype=np.int32)
@@ -250,7 +287,9 @@ class MjView:
                 geom_link[g] = unprefixed[name] in ARM_LINKS
             if name.startswith("obj:"):
                 geom_obj[g] = name[4:]
-            if name.startswith("place:"):
+            if name == "room":
+                geom_label[g] = labels.index("room")
+            elif name.startswith("place:"):
                 geom_label[g] = labels.index(name[6:])
             elif name.startswith("obj:"):
                 geom_label[g] = labels.index(name[4:])
