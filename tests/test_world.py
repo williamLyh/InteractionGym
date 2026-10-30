@@ -1071,3 +1071,32 @@ def test_two_franka_arms_sort_and_clear_without_touching_each_other_or_the_rest(
         xy = [sc["objects"][k]["pos"][:2] for k, v in out["goal"]["objects"].items() if v == p]
         assert all(math.dist(a, b) > 0.09 for i, a in enumerate(xy) for b in xy[i + 1:])
     assert Composition.bundle("robot_voice_multistep_mujoco").resolve()  # (the Cosmos / vision-LLM bundle is valid)
+
+
+def test_a_resumed_skill_is_running_again_for_the_user():
+    """ms1 ms-003: paused then resumed, the user still saw the arm as idle and said "not done yet" mid-motion."""
+    from interaction_gym.world.behaviours import EVENT, track
+
+    st = {"perceived": {"notes": {}}}
+    ev = {"skill": "put", "target": "green_cube", "dest": "basket", "call": "call_1"}
+    track(st, Frame(EVENT, 0, {"type": "skill_started", **ev}))
+    track(st, Frame(EVENT, 100, {"type": "skill_paused", **ev}))
+    assert st["perceived"]["notes"]["running"] is None and st["perceived"]["notes"]["idle_since"] == 100
+    track(st, Frame(EVENT, 900, {"type": "skill_resumed", **ev}))
+    assert st["perceived"]["notes"]["running"]["call"] == "call_1"
+    track(st, Frame(EVENT, 2000, {"type": "skill_done", **ev}))
+    assert st["perceived"]["notes"]["running"] is None
+
+
+def test_place_reports_the_object_it_put_down_not_one_already_there():
+    """ms1 ms-007: "place finished: blue_bottle is in tray" for each mug placed after the bottle."""
+    world = _bi_world()
+    st = world.init_state(BI_SCENE, random.Random(0))
+    _steps(world, st, 0)
+    t, last = 0, None
+    for k, (name, args) in enumerate([("pick", {"object": "cube"}), ("handover", {}), ("place", {"target": "tray"}),
+                                      ("pick", {"object": "can"}), ("place", {"target": "tray", "hand": "left"})]):
+        out, wake = _steps(world, st, t, [ToolCall(f"p{k}", name, args)])
+        done, t = _until_idle(world, st, t, wake)
+        last = next(o for o in done if getattr(o, "id", "") == f"p{k}:done")
+    assert st["scene"]["objects"]["cube"]["in"] == "tray" and last.content.endswith(": can is in tray"), last.content

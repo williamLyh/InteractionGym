@@ -128,6 +128,8 @@ def track(st, f, t: int | None = None) -> None:
         return
     if ev.get("type") == "skill_started":
         notes["running"] = {"call": ev["call"], "skill": ev["skill"], "target": ev.get("target"), "dest": ev.get("dest")}
+    elif ev.get("type") == "skill_resumed":  # (paused, it was idle as far as the user saw; it is working again)
+        notes["running"] = {"call": ev["call"], "skill": ev["skill"], "target": ev.get("target"), "dest": ev.get("dest")}
     elif ev.get("type", "").startswith("skill_") or ev.get("type") == "stopped":
         if ev.get("type") == "stopped" or (notes.get("running") or {}).get("call") == ev.get("call"):
             notes["running"] = None

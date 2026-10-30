@@ -244,6 +244,9 @@ class RobotWorld(Node):
               "plan": plan, "k": 0, "t0": t, "seg": Segment(call.id, t, dur, f"{name}({', '.join(map(str, args.values()))})", kind="motion", label=name)}
         if self.bimanual:
             sk |= {"hand": hand, **({"to": how["to"]} if "to" in how else {})}
+        if name == "place":  # what it puts down: the object in that hand now
+            grip = st["scene"]["grippers"][hand] if self.bimanual and hand else st["scene"].get("gripper") or {}
+            sk["obj"] = grip.get("held")
         st["skill"] = sk
         st.pop("next_tick", None)
         st["next_tick"] = t + self.tick_ms
@@ -295,7 +298,7 @@ class RobotWorld(Node):
         st["next_tick"] = t + self.tick_ms
         return [Frame(MOTION, t, sk["seg"]),
                 Frame(EVENT, t, {"type": "skill_resumed", "skill": sk["name"], "target": sk["target"], "call": sk["id"],
-                                 **({"hand": sk["hand"]} if "hand" in sk else {})}),
+                                 **({"dest": sk["dest"]} if sk.get("dest") else {}), **({"hand": sk["hand"]} if "hand" in sk else {})}),
                 Frame(RESULT["agent"], t + self.ack_ms, ToolResult(call.id, "resume", f"started {what} again (resumed); the arm is moving now. "
                                                                          f"You will be told when it finishes or fails (a result '{sk['id']}:done')"))]
 
@@ -531,7 +534,7 @@ class RobotWorld(Node):
                 "preempted": f"{sk['name']} was cancelled ({why})"}[how]
         if how == "done" and sk["name"] in ("put", "place"):
             held_in = st["scene"]["objects"]
-            obj = sk["args"].get("object") or next((k for k, o in held_in.items() if o["in"] == sk["dest"]), None)
+            obj = sk["args"].get("object") or sk.get("obj") or next((k for k, o in held_in.items() if o["in"] == sk["dest"]), None)
             text += f": {obj} is in {sk['dest']}"
         elif how == "done" and sk["name"] == "handover":
             text += f": {sk['target']} is in the {sk['to']} hand"
