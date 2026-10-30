@@ -15,6 +15,7 @@ from __future__ import annotations
 import random
 from dataclasses import dataclass, field
 
+from ...agents.cascaded import SPEAK as _SPEAK
 from ...world import behaviours as B
 from ...world.node import Latency
 from ..registry import EpisodeContext, PluginError, plugin
@@ -285,9 +286,8 @@ def robot_vlm(ctx, kw: dict):
 
 
 # zh: dylan, the steadiest pace of the Chinese voices on Isambard (serena / vivian / uncle_fu drawl a short line now and
-# then: 25-50% of takes under 3 characters/s, some at 1). SPEAK goes with every line as the TTS instructions: it about
-# halves the slow takes (38% -> 20% for lines up to 13 characters).
-SPEAK = {"zh": "用正常语速、自然的口语说。", "en": None}
+# then). SPEAK goes with every line as the TTS instructions: the cascaded agent's default per language (agents.cascaded.SPEAK).
+SPEAK = {"zh": _SPEAK["Chinese"], "en": None}
 LANG = {"zh": ("Chinese", "zh", "dylan", "Always speak Chinese (Mandarin)."), "en": ("English", "en", "aiden", "Always speak English.")}
 SPOKEN = (" Your words are spoken aloud: one or two short sentences, no lists or markdown. Say briefly what you are about "
           "to do, then call the skill (at most one per reply; the next once it has finished). A request done in several "

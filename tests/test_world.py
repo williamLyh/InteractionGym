@@ -1110,3 +1110,15 @@ def test_two_arms_tell_the_agent_which_hand_reaches_what():
     assert "- cube: a green cube" in text and "(only the right hand reaches it, at the start)" in text
     assert "- tray (place): a blue tray (only the left hand reaches it)" in text
     assert "reaches it" not in RobotWorld().session(SCENE, RobotWorld().init_state(SCENE, random.Random(0)))["instructions"]
+
+
+def test_a_cascaded_agent_speaks_chinese_at_a_normal_pace_by_default():
+    """The short-line pace rule is every cascaded agent's default in Chinese, not only the robot's."""
+    from interaction_gym.agents.cascaded import SPEAK, CascadedAgent
+    from interaction_gym.core import AgentSpec
+
+    spec = AgentSpec(audio="user.audio", sr=16000)
+    assert CascadedAgent(spec, None, None, None, language="Chinese").speak == SPEAK["Chinese"]
+    assert CascadedAgent(spec, None, None, None, language="English").speak is None
+    assert CascadedAgent(spec, None, None, None, language="Chinese", speak=None).speak is None
+    assert CascadedAgent(spec, None, None, None, language="Chinese", speak="慢一点。").speak == "慢一点。"

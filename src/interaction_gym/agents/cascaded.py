@@ -193,22 +193,29 @@ def _first_sentence_frac(text: str) -> float:
     return 1.0 if m is None or not text else max(0.1, (m.end()) / len(text))
 
 
+# How the TTS says every line by default, per ``language``. Chinese: Qwen3-TTS drawls short lines now and then (25-50% of
+# takes under 3 characters/s for lines up to 13 characters, some voices at 1); this instruction about halves the slow takes
+# (38% -> 20%; 25% -> 6% for 16-37 characters). English: none needed.
+SPEAK = {"Chinese": "用正常语速、自然的口语说。"}
+SPEAK |= {"Mandarin": SPEAK["Chinese"], "zh": SPEAK["Chinese"]}
+
+
 class CascadedAgent:
     """See the module docstring. ``asr``: a ``Transcriber``; ``llm``: a ``ToolChat``; ``tts``: a ``Speech``.
     ``instructions`` replaces the session's instructions as the system prompt (the session's tools are used
     either way). ``seed`` goes into every LLM request. ``speak``: how the TTS says every line (its ``instructions``,
-    e.g. the pace); None: as the voice does by default."""
+    e.g. the pace); default: ``SPEAK`` for the language; None or "": as the voice does by default."""
 
     def __init__(self, spec: AgentSpec, asr, llm: ToolChat, tts, *, instructions: str | None = None, voice: str = "aiden",
                  language: str | None = "English", endpointing: Endpointing = Endpointing(), latency: LatencyModel = LatencyModel(),
                  seed: int = 0, cache: dict | None = None, max_rounds: int = 6, asr_language: str | None = "en",
-                 out_sr: int = 16000, speak: str | None = None):
+                 out_sr: int = 16000, speak: str | None = "default"):
         assert spec.audio, "the cascaded agent listens to the microphone: AgentSpec(audio=...)"
         self.spec, self.asr, self.llm, self.tts = spec, asr, llm, tts
         self.instructions, self.voice, self.language, self.asr_language = instructions, voice, language, asr_language
         self.ep, self.lat, self.seed, self.max_rounds, self.out_sr = endpointing, latency, seed, max_rounds, out_sr
         self.cache = cache if cache is not None else {}
-        self.speak = speak
+        self.speak = SPEAK.get(language or "") if speak == "default" else (speak or None)
         self.session = Session()
         self.history: list[dict] = []
         self.events: list[dict] = []
