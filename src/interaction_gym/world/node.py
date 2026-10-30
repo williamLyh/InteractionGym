@@ -444,7 +444,8 @@ class RobotWorld(Node):
         grip = gs[giver].get("grip") or (0.0, 0.0, -h)
         x, y = HANDOVER_AT
         meet = (x - grip[0], y - grip[1], CARRY_Z - grip[2])  # the giver's point: the object's base at carrying height
-        z = CARRY_Z + 0.4 * h  # the receiver closes around the object's lower part
+        z = CARRY_Z + max(0.4 * h, h - 0.065)  # the receiver closes below the giver's fingers: on a tall object (a bottle) not
+        # low down, or its wrist ends up in the object when it puts it down, held from the side, near the table
         side = hands[to].side or (1 if hands[giver].side < 0 else -1)
         near = (x + side * (o.size + 0.10), y, z)
         back = (x - side * 0.16, y - 0.04, meet[2] + 0.06)

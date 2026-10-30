@@ -1025,10 +1025,7 @@ def test_two_franka_arms_sort_and_clear_without_touching_each_other_or_the_rest(
                      "world.camera={width: 96, height: 72, pos: [0.0, -0.22, 1.0], look: [0.0, 0.30, 0.0], fov: 65.0}", bundle="robot_voice_multistep")
     out = ep["eval"]["outcome"]
     assert out["success"] and out["world"]["arm_clash"] == 0
-    handed = {e["target"] for e in ep["world"]["events"] if e["type"] == "skill_started" and e["skill"] == "handover"}
-    # (known: a tall bottle handed over is held sideways with the receiving wrist ~2 cm into it; once let go, that
-    # shows for a frame or two as an arm link on an object it does not hold — docs/WORLDSIM.md §10.3)
-    assert set(out["world"].get("arm_touch", {})) <= {k for k in handed if "bottle" in k}
+    assert not out["world"].get("arm_touch")  # (a tall bottle handed over is held high enough: no wrist in it)
     sc = env.sim.states["world"]["scene"]  # objects that share a place stand side by side, not in each other
     for p in {v for v in out["goal"]["objects"].values()}:
         xy = [sc["objects"][k]["pos"][:2] for k, v in out["goal"]["objects"].items() if v == p]
