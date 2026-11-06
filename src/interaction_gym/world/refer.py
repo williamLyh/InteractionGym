@@ -6,7 +6,7 @@ from __future__ import annotations
 
 CLS_ZH = {"mug": "杯子", "apple": "苹果", "bowl": "碗", "bottle": "瓶子", "cube": "方块", "sponge": "海绵", "banana": "香蕉",
           "can": "易拉罐", "sink": "水槽", "tray": "托盘", "basket": "篮子", "plate": "盘子", "box": "盒子", "glass": "玻璃杯",
-          "car": "小车"}
+          "car": "小车", "cup": "杯子", "yogurt": "酸奶", "spray": "喷雾罐", "carton": "果汁盒", "teacup": "茶杯"}
 COLOR_ZH = {"red": "红色", "blue": "蓝色", "green": "绿色", "yellow": "黄色", "white": "白色", "black": "黑色",
             "orange": "橙色", "purple": "紫色", "grey": "灰色", "brown": "棕色"}
 
@@ -26,13 +26,23 @@ def view(state, raster, min_px: int = 6) -> dict:
         px = xs.get(oid, [])
         if len(px) >= min_px:
             seen.append({"id": oid, "cls": o.cls, "color": o.color, "x": round(sum(px) / len(px) / raster.w, 3), "px": len(px),
-                         "in": objs[oid]["in"], "held": oid in by, **({"broken": True} if objs[oid].get("fallen") else {})})
+                         "in": objs[oid]["in"], "held": oid in by, "home": _home(state, oid),
+                         "user_side": objs[oid]["pos"][1] > USER_Y and oid not in by, **({"broken": True} if objs[oid].get("fallen") else {})})
     seen.sort(key=lambda o: o["x"])
     sk = state.get("skill")
     skill = None if sk is None else {"name": sk["name"], "target": sk.get("target"), **({"hand": sk["hand"]} if "hand" in sk else {})}
     return {"objects": seen,
             "places": [{"id": p.id, "cls": p.cls, "color": p.color} for p in spec["places"].values() if len(xs.get(p.id, [])) >= min_px],
             "gripper": {"held": held, "skill": skill}, **({"hands": {h: g["held"] for h, g in gs.items()}} if len(gs) > 1 else {})}
+
+
+USER_Y = 0.60  # y beyond which a thing is on the person's side of the table (handed over; out of the arms' reach)
+
+
+def _home(state, oid: str) -> bool:
+    """The object stands where it stood when the session began (within 4 cm, on the table, let go)."""
+    start, o = (state.get("start") or {}).get(oid), state["scene"]["objects"][oid]
+    return start is not None and o["in"] is None and o["pos"][2] < 0.02 and ((o["pos"][0] - start[0]) ** 2 + (o["pos"][1] - start[1]) ** 2) ** 0.5 < 0.04
 
 
 def _name(o: dict, lang: str, color: bool) -> str:
@@ -53,7 +63,8 @@ def refer(v: dict, oid: str, lang: str = "en", ambiguous: bool = False) -> str |
         same = [p for p in v["places"] if p["cls"] == place["cls"]]
         col = len(same) > 1
         return (_name(place, lang, col) if lang == "zh" else "the " + _name(place, lang, col))
-    same_cls = [x for x in v["objects"] if x["cls"] == o["cls"]]
+    same_cls = [x for x in v["objects"] if _name(x, lang, False) == _name(o, lang, False)]  # by the word said: a mug and a
+    # cup are both 杯子
     if ambiguous or len(same_cls) == 1:
         return ("那个" if lang == "zh" else "the ") + _name(o, lang, False)
     same = [x for x in same_cls if x["color"] == o["color"]]
@@ -72,6 +83,8 @@ def refer(v: dict, oid: str, lang: str = "en", ambiguous: bool = False) -> str |
 
 def name(v: dict, oid: str, lang: str, task) -> str:
     """``refer`` on the view; for something not visible right now, its colour and category (never its id)."""
+    if oid == "@start":
+        return "原来的位置" if lang == "zh" else "where it was"
     ref = refer(v, oid, lang)
     if ref is not None:
         return ref

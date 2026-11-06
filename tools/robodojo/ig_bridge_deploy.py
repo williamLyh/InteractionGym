@@ -8,6 +8,7 @@ control step = 40 ms of simulated time), so the caller's clock owns time.
     POST /move   {arm, point, side?}   plan the arm to put its grasp point at ``point`` (world, m), gripper pointing down
     POST /grip   {arm, open}   open (true) or close the gripper
     POST /halt   {arm?}        drop the planned path: the arm holds where it is commanded now
+    POST /place  {label, pos, rot?}   set an object's pose (world): what the person at the table does with their hands
     POST /tick   {n}           advance n control steps; returns the state (arms, objects)
     GET  /frame?cam=cam_head   the camera picture now (PNG, base64) — renders
     POST /end                  end the episode (RoboDojo then resets the next layout)
@@ -164,6 +165,21 @@ class Bridge:
             self.grip_goal[a] = self.grip_cmd[a]
         return {"ok": True}
 
+    def place(self, label, pos, rot=None) -> dict:
+        """Set an object where a person puts it (world pose, at rest): the user's hands, as the scene sees them."""
+        inst = self.lm.get_instance_name(0, label)
+        obj = self.lm.get_scene_object(0, inst) if inst else None
+        if obj is None or not hasattr(obj, "set_local_pose"):
+            return {"ok": False, "status": f"no movable object {label!r}"}
+        _, rot0 = self._pose(label)
+        import torch
+
+        obj.set_local_pose(translation=torch.tensor(pos, dtype=torch.float32), orientation=torch.tensor(rot or rot0, dtype=torch.float32))
+        for f in ("set_linear_velocity", "set_angular_velocity"):
+            if hasattr(obj, f):
+                getattr(obj, f)(torch.zeros(3))
+        return {"ok": True}
+
     def tick(self, n) -> dict:
         t0 = time.time()
         for _ in range(int(n)):
@@ -264,6 +280,8 @@ def _serve(bridge: Bridge) -> None:
                     return self._send(bridge.grip(body["arm"], bool(body["open"])))
                 if u.path == "/halt":
                     return self._send(bridge.halt(body.get("arm")))
+                if u.path == "/place":
+                    return self._send(bridge.place(body["label"], body["pos"], body.get("rot")))
                 if u.path == "/tick":
                     return self._send(bridge.tick(body.get("n", 1)))
                 if u.path == "/end":

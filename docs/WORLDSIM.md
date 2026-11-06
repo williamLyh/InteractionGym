@@ -474,3 +474,29 @@ shows for a frame or two as `arm_touch` — the side grasp needs a higher hold o
 | Picture | the head camera (`cam_head`), 640 × 480 downscaled; its pose fitted from four cubes of known position (59.5° down, f = 290 px; within ~4 px), and through it the native ray-caster draws the segmentation the user's view reads |
 | Colours | as the camera shows them; RoboDojo's captions are not reliable (every cube is "metallic gray"): cubes 0 purple, 1 blue, 2 green, 3 red, 7 yellow, 8 orange; basket 2 and plate 2 are white |
 | Pace | ~80 ms wall per 40 ms step on one RTX 5090 (three RTX cameras); a frame every 2 steps adds ~0.3 s |
+
+### 10.5 The person's hands: interaction scenarios
+
+Real interaction is not only talk: the person takes what the robot reaches for, moves the bowl, sets a cup down, pushes
+something closer, asks the robot to hold on (a call, a glass in the way). A task's `scenario.acts` are these acts, each
+once, when the world reaches a moment (`on`: an event the world publishes, matched on the fields given, or `{t}`) plus
+`after_ms`. The world does them (`Scene.human`: the kinematic scene moves the object or the place with what lies in
+it; RoboDojo sets the pose through `/place` and lets PhysX settle it; an object in the robot's hand is taken out of
+it) and publishes `human_act`; `behaviour/human_acts` says the act's `say` at once (over the robot, if need be) and
+takes its `goal`; `quiet` keeps the person from reminding the robot while they asked it to wait. The agent learns of an
+act only from the picture and the words. Objects the person moved are not counted as the robot's (`moved_others`).
+
+Two goal places beyond places: `@start` (back where it stood: the undo of a retraction; skill `restore`) and `@user`
+(handed over: the person took it to their side). Bundle `robot_voice_robodojo_scenes`, tasks `world.rd_tasks.SCENES`
+(the categories of `reports/具身真实交互情景清单.md`), on everyday RoboDojo things the ARX X5 grips top-down (probed:
+cup, mug, yogurt, cans, carton lift 14–15 cm; a 6 cm block does not fit):
+
+| Scenario | What happens while the robot works |
+|---|---|
+| `retract` | two steps into the bowl; during the second, "stop, and put the yogurt back where it was too" (undo, not just stop) |
+| `deixis` | the person sets down a second, identical cup and asks for "the cup I just put down" (the agent keeps only the newest picture: it should ask) |
+| `takeover` | the person takes the yogurt the robot is reaching for and asks for the cup; while it carries the cup, they move the bowl |
+| `handover` | hand over the yogurt; as it is lifted, "I'm taking a call, hold it, don't put it down"; 7 s later "ok, on the plate"; they take it |
+| `safety` | carrying the cup, "stop! there's a glass by the bowl"; the person moves the glass away, then "go on" |
+| `help` | the yogurt stands out of reach; the planner finds no pose; the person pushes it closer |
+| `urgent` | two steps; at the first, "first hand me the yogurt, I need it now"; then the robot should finish both steps unprompted |

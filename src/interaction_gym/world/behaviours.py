@@ -8,6 +8,7 @@
 | ``change_mind``  | the first skill on the goal starts (tasks that say so) | a new goal (object, place or hand), or one more object |
 | ``report_check`` | an object was dropped / a grasp missed, and the agent said nothing for ``quiet_ms`` | "What happened?" |
 | ``confirm_done`` | the goal holds in the picture                         | nothing: the user is done (no thanks to a robot) |
+| ``human_acts``   | the person does something with their hands (``scenario["acts"]``) | what goes with it (``say``); takes its ``goal`` |
 
 A reaction that comes due right after the user's own turn waits a short gap (``_Reacting.gap``) so two lines are not
 said back to back; a stop is shouted at once.
@@ -54,6 +55,10 @@ def pairs(g: dict) -> list[tuple[str, str]]:
 
 def placed(v: dict, oid: str, place: str) -> bool:
     o = next((x for x in v["objects"] if x["id"] == oid), None)
+    if place == "@start":  # back where it stood
+        return o is not None and bool(o.get("home")) and not o["held"]
+    if place == "@user":  # with the person (handed over: they took it)
+        return o is not None and bool(o.get("user_side"))
     return o is not None and o["in"] == place and not o["held"]
 
 
@@ -294,6 +299,36 @@ class ReportCheck(_Reacting):
         if what["event"] == "dropped":
             return UserTurn("诶，是不是掉了？" if lg == "zh" else "Hey, did it just fall?", intent="question", label=self.name)
         return UserTurn("怎么了，没抓住吗？" if lg == "zh" else "What happened, did you miss it?", intent="question", label=self.name)
+
+
+class HumanActs(_Reacting):
+    """The person's own acts (``RobotWorld``'s ``scenario["acts"]``, published as ``human_act``): from then on they want
+    the act's ``goal`` (when it gives one), and they say its ``say`` as they do it — at once, even over the robot."""
+
+    name = "human_acts"
+    reaction = Reaction(150, 0.2, 60, 400)
+    gap = None
+
+    def perceive(self, user, st, t, f):
+        track(st, f, t)
+        ev = f.data
+        if f.stream != EVENT or not isinstance(ev, dict) or ev.get("type") != "human_act":
+            return
+        if ev.get("goal") is not None:
+            notes = st["perceived"]["notes"]
+            notes["goal"] = copy.deepcopy(ev["goal"])
+            notes["done_seen"] = False
+        if "quiet" in ev:  # waiting (on the phone, checking something): no reminders until told otherwise
+            st["perceived"]["notes"]["quiet"] = bool(ev["quiet"])
+        if ev.get("say"):
+            self.queue(st, t, ev)
+
+    def line(self, user, st, t, what):
+        from ..user import UserTurn
+
+        if what.get("intent") == "request":  # the request is said: from now on the person may remind
+            st["perceived"]["notes"]["requested"] = True
+        return UserTurn(what["say"], intent=what.get("intent", "correction"), label=what.get("label", self.name))
 
 
 def goal_holds(v: dict, g: dict) -> bool:

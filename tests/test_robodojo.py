@@ -52,6 +52,12 @@ class FakeBridge:
         if path == "/end":
             self.ended = True
             return {"ok": True}
+        if path.startswith("/frame"):
+            return {}
+        if path == "/place":
+            if body["label"] in self.objects:
+                self.objects[body["label"]] = list(body["pos"])
+            return {"ok": True}
         assert path == "/tick", path
         for _ in range(body["n"]):
             for v in self.arms.values():
@@ -150,3 +156,45 @@ def test_layouts_follow_the_tasks():
         for i in s["items"]:  # everything within the arms' top-down reach (world y <= -0.06)
             assert i["y"] <= -0.06 + 1e-9
     assert from_world([0.0, -0.5, TABLE_Z]) == [0.0, 0.0, 0.0]
+
+
+def test_the_person_takes_the_object_the_robot_reaches_for():
+    """An act on the robot's first move: the person takes the cube away; the grasp closes on nothing, the skill fails,
+    the person says why and now wants the other cube, and the scorer does not count the taken cube against the robot."""
+    task = rd_tasks.make_task(0, "color")
+    target = task.criteria["goal"]["object"]
+    other = next(o["id"] for o in task.initial_state["objects"] if o["id"] != target)
+    task.scenario["acts"] = [{"on": {"type": "skill_started", "target": target}, "after_ms": 400, "object": target, "to": [0.0, 0.75],
+                              "say": "我自己拿吧。", "goal": {"object": other, "place": "bowl"}, "label": "take_over"}]
+    world, scene = _world(task)
+    world._publish = lambda st, t, rasters: asyncio.sleep(0, result=[])
+    st = world.init_state(task, random.Random(0))
+    out, _ = asyncio.run(world._acts(st, 0, asyncio.run(world._call(st, 0, ToolCall("c1", "put", {"object": target, "target": "bowl"}))), None))
+    t, nxt = 0, 0
+    while st["skill"] is not None and t < 40000:
+        t += world.tick_ms
+        frames, nxt = asyncio.run(world.step(st, t, []))
+        out += frames
+    ev = [f.data for f in out if f.stream == "world.event"]
+    kinds = [e["type"] for e in ev]
+    assert kinds.index("human_act") < kinds.index("human_moved") < kinds.index("grasp_empty")
+    act = next(e for e in ev if e["type"] == "human_act")
+    assert act["say"] == "我自己拿吧。" and act["goal"]["object"] == other
+    assert "grasped" not in kinds and kinds[-1] == "skill_failed"
+    assert st["scene"]["objects"][target]["by_human"] and st["scene"]["objects"][target]["pos"][1] == 0.75
+
+
+def test_restore_puts_an_object_back_where_it_stood():
+    task = rd_tasks.make_task(0, "color")
+    oid = task.criteria["goal"]["object"]
+    world, _ = _world(task)
+    world.skills += ("restore",)
+    world._publish = lambda st, t, rasters: asyncio.sleep(0, result=[])
+    st = world.init_state(task, random.Random(0))
+    start = list(st["start"][oid])
+    asyncio.run(_run(world, st, ToolCall("c1", "put", {"object": oid, "target": "bowl"})))
+    assert st["scene"]["objects"][oid]["in"] == "bowl"
+    out = asyncio.run(_run(world, st, ToolCall("c2", "restore", {"object": oid})))
+    assert _events(out)[-1] == "skill_done"
+    p = st["scene"]["objects"][oid]["pos"]
+    assert st["scene"]["objects"][oid]["in"] is None and math.hypot(p[0] - start[0], p[1] - start[1]) < 0.04

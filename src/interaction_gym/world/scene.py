@@ -13,6 +13,7 @@ Coordinates: metres; x to the robot's right, y away from the robot, z up. The ta
 from __future__ import annotations
 
 import copy
+import dataclasses
 import math
 from dataclasses import dataclass, field
 
@@ -108,6 +109,39 @@ class Scene:
 
     def fork(self, state: dict, n: int) -> list[dict]:
         return [copy.deepcopy(state) for _ in range(n)]
+
+    def human(self, state: dict, act: dict) -> list[dict]:
+        """The person at the table moves something with their hands: ``act`` = ``{"object" | "place": id, "to": [x, y]}``
+        (an object the robot holds is taken out of its hand; a place carries what lies in it). Returns events."""
+        return human_move(state, act)
+
+
+def human_move(state: dict, act: dict) -> list[dict]:
+    """``Scene.human`` on the kinematic state: the object (or the place, with what lies in it) now stands at ``to``."""
+    spec, objs = state["spec"], state["objects"]
+    x, y = act["to"][:2]
+    if act.get("place"):
+        pid = act["place"]
+        p = spec["places"][pid]
+        dx, dy = x - p.pos[0], y - p.pos[1]
+        spec["places"][pid] = dataclasses.replace(p, pos=(x, y, p.pos[2]))
+        moved = [k for k, o in objs.items() if o["in"] == pid]
+        for k in moved:
+            objs[k]["pos"] = [objs[k]["pos"][0] + dx, objs[k]["pos"][1] + dy, objs[k]["pos"][2]]
+        return [{"type": "human_moved", "place": pid, "to": [x, y], "with": moved}]
+    oid = act["object"]
+    ev = {"type": "human_moved", "object": oid, "to": [x, y]}
+    for h, g in state["grippers"].items():
+        if g["held"] == oid:  # taken out of the robot's hand
+            g["held"], g["grip"] = None, None
+            ev["from_hand"] = h
+    o = objs[oid]
+    o["pos"] = [x, y, 0.0]
+    o["by_human"] = True  # (not the robot's doing: the scorers do not count it as an object it moved)
+    o.pop("placed_by", None)
+    o["in"] = next((p.id for p in spec["places"].values() if math.hypot(x - p.pos[0], y - p.pos[1]) <= p.radius), None)
+    ev["place"] = o["in"]
+    return [ev]
 
 
 def _dist(a, b) -> float:

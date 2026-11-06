@@ -14,12 +14,12 @@ from pathlib import Path
 from PIL import Image, ImageDraw
 
 KEY = ("skill_started", "skill_paused", "skill_resumed", "skill_preempted", "skill_stopped", "grasped", "released", "dropped",
-       "skill_done", "skill_failed")
+       "skill_done", "skill_failed", "human_moved", "blocked")
 
 
 def sheet(ep: dict, root: Path, out: Path, w: int = 256, h: int = 192) -> Path:
     fr = [v for v in ep["video"] if v["stream"] == "robot.camera" and "image" in v]
-    marks = [(0, "start")] + [(e["t"], f"{e['type']} {e.get('object') or e.get('target') or ''} {e.get('hand') or ''}")
+    marks = [(0, "start")] + [(e["t"], f"{e['type']} {e.get('object') or e.get('target') or e.get('place') or ''} {e.get('hand') or ''}")
                               for e in ep.get("world", {}).get("events", []) if e["type"] in KEY] + [(fr[-1]["t"], "end")]
     tiles = []
     for t, label in marks:

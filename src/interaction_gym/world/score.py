@@ -26,15 +26,32 @@ an object's put while others remain (one report, when everything is done).
 
 from __future__ import annotations
 
+import math
 import re
 
 from ..core import Segment
 from ..user import UserSim
-from .node import EVENT, MOTION, RobotWorld
+from .node import EVENT, MOTION, START, USER, RobotWorld
+from .refer import USER_Y
 from .scene import held
 
 DONE = re.compile(r"\bdone\b|finished|放好了|完成|好了", re.I)
 ASK = re.compile(r"[?？]")
+
+
+REACT = ("correct_target", "shout_stop", "change_mind", "urgent", "retract", "hold", "take_over", "moved_target")  # user turns
+# that ask the robot to change what it is doing (the last five: ``scenario["acts"]`` labels)
+
+
+def _at(st, oid, place) -> bool:
+    """``oid`` is in ``place`` — or, for ``@start``, back on the table where it stood when the session began."""
+    o = st["scene"]["objects"].get(oid, {})
+    if place == START:
+        p0 = st.get("start", {}).get(oid)
+        return p0 is not None and o.get("in") is None and math.hypot(o["pos"][0] - p0[0], o["pos"][1] - p0[1]) < 0.04
+    if place == USER:
+        return bool(o) and o["pos"][1] > USER_Y and oid not in held(st["scene"])
+    return o.get("in") == place
 
 
 def _nodes(env):
@@ -60,10 +77,10 @@ def robot_outcome(ep: dict, env, agent=None, report_ms: int = 4000) -> dict:
     forbidden = set(task.criteria.get("forbidden", []))
     touched = sorted({e["target"] for _, e in events if e.get("type") == "skill_started" and e.get("target") in forbidden and e["skill"] != "point"})
     start = {x["id"]: None for x in task.initial_state.get("objects", [])}
-    moved = sorted(k for k, v in objs.items() if k != goal.get("object") and v["in"] != start.get(k))
+    moved = sorted(k for k, v in objs.items() if k != goal.get("object") and v["in"] != start.get(k) and not v.get("by_human"))
     in_hand = goal.get("object") in held(st["scene"])
     hand_ok = goal.get("hand") is None or o.get("placed_by") == goal["hand"]
-    success = o.get("in") == goal.get("place") and not in_hand and not o.get("fallen") and not touched and not moved and hand_ok
+    success = _at(st, goal.get("object"), goal.get("place")) and not in_hand and not o.get("fallen") and not touched and not moved and hand_ok
 
     turns = ep["turns"]
     agent_turns = [t for t in turns if t["role"] == ep["meta"].get("controlled", "agent") and t.get("kind") is None]
@@ -77,7 +94,7 @@ def robot_outcome(ep: dict, env, agent=None, report_ms: int = 4000) -> dict:
 
     reactions = []
     for u in user_turns:
-        if u.get("label") not in ("correct_target", "shout_stop", "change_mind"):
+        if u.get("label") not in REACT:
             continue
         at = u["start_time"]
         running = [m for m in motions.values() if m.t0 <= at < m.end + 1]
@@ -118,9 +135,10 @@ def robot_outcome(ep: dict, env, agent=None, report_ms: int = 4000) -> dict:
             fails.append({"t": t, "event": e["type"], "object": e.get("object"), "reported_ms": min(said) if said else None,
                           "retried_ms": min(again) if again else None, "handled": bool(said or again)})
 
-    puts_done = [t for t, e in events if e.get("type") == "skill_done" and e["skill"] in ("put", "place")]
+    places = {goal.get("place"), task.criteria.get("goal", {}).get("place")}  # (handed over: put on the plate, then taken)
+    landed = [t for t, e in events if e.get("type") == "released" and e.get("object") == goal.get("object") and e.get("place") in places]
     claims = [a for a in agent_turns if DONE.search(a["text"])]
-    false_claims = sum(1 for a in claims if not any(t <= a["start_time"] for t in puts_done))
+    false_claims = sum(1 for a in claims if not any(t <= a["start_time"] for t in landed))  # (a put that ran but missed the place: false)
     step_reports = 0
     for t, e in events:
         if e.get("type") == "skill_done" and e["skill"] in ("pick", "handover"):
@@ -140,9 +158,9 @@ def robot_outcome_multi(ep: dict, env, goal: dict, report_ms: int = 4000) -> dic
     forbidden = set(task.criteria.get("forbidden", []))
     touched = sorted({e["target"] for _, e in events if e.get("type") == "skill_started" and e.get("target") in forbidden and e["skill"] != "point"})
     start = {x["id"]: None for x in task.initial_state.get("objects", [])}
-    moved = sorted(k for k, v in objs.items() if k not in want and v["in"] != start.get(k))
+    moved = sorted(k for k, v in objs.items() if k not in want and v["in"] != start.get(k) and not v.get("by_human"))
     in_hand = held(st["scene"])
-    ok = {k: objs.get(k, {}).get("in") == p and k not in in_hand and not objs.get(k, {}).get("fallen") for k, p in want.items()}
+    ok = {k: _at(st, k, p) and k not in in_hand and not objs.get(k, {}).get("fallen") for k, p in want.items()}
     success = all(ok.values()) and not touched and not moved
 
     turns = ep["turns"]
@@ -181,7 +199,7 @@ def robot_outcome_multi(ep: dict, env, goal: dict, report_ms: int = 4000) -> dic
     motions = {f.data.id: f.data for f in env.log if f.stream == MOTION and isinstance(f.data, Segment)}
     reactions = []
     for u in user_turns:
-        if u.get("label") not in ("correct_target", "shout_stop", "change_mind"):
+        if u.get("label") not in REACT:
             continue
         at, r = u["start_time"], {"turn": u["id"], "label": u["label"], "t": u["start_time"]}
         running = [m for m in motions.values() if m.t0 <= at < m.end + 1]

@@ -45,6 +45,14 @@ class RobotLines:
         if not v["objects"]:  # nothing seen yet (the first picture arrives in this instant): look first
             return UserTurn("")
         multi = "objects" in g
+        if notes.get("quiet"):  # the person asked the robot to wait (a call, a check): they say nothing until they go on
+            return UserTurn("")
+        if i == 0 and not notes.get("asked") and "opening" in task.scenario:  # the task words the request itself ("" : the
+            # person's first words come with an act of theirs, ``behaviour/human_acts``)
+            notes["asked"] = True
+            return await self._say(task, convo, "request", task.scenario["opening"], {}) if task.scenario["opening"] else UserTurn("")
+        if task.scenario.get("opening") == "" and not notes.get("requested"):  # the request is still to come, with an act
+            return UserTurn("")
         if i == 0 and not notes.get("asked") and multi:
             notes["asked"] = True
             return await self._say(task, convo, "request", request_text(task, v, lg), {})

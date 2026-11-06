@@ -96,12 +96,112 @@ def make_task(i: int, kind: str, lang: str = "zh", seed: int = 0) -> Task:
     raise ValueError(f"unknown robodojo kind {kind!r}")
 
 
+# ---- interaction scenarios (reports/具身真实交互情景清单.md): the person talks AND uses their hands (``scenario["acts"]``,
+# ``node.RobotWorld``), on everyday things the ARX X5 grips top-down (probed: lifts 14-15 cm)
+THINGS = {  # name: (cls, colour, RoboDojo asset, height m, half-width m, fragile)
+    "yellow_cup": ("cup", "yellow", ("cup", 1), 0.072, 0.036, False), "black_mug": ("mug", "black", ("mug", 2), 0.069, 0.04, False),
+    "purple_yogurt": ("yogurt", "purple", ("yogurt", 1), 0.065, 0.036, False),
+    "yellow_cup_2": ("cup", "yellow", ("cup", 1), 0.072, 0.036, False),
+    "blue_can": ("can", "blue", ("bottle", 47), 0.146, 0.029, False), "white_spray": ("spray", "white", ("can", 0), 0.138, 0.025, False),
+    "green_carton": ("carton", "green", ("juice_carton", 0), 0.18, 0.03, False),
+    "teacup": ("teacup", "white", ("goblet", 6), 0.10, 0.04, True),  # (the goblet renders as an opaque white cup)
+}
+USER_SIDE = 0.80  # y (this frame) of the person's side of the table: on the table, out of the arms' reach
+
+
+def _thing(k: int, oid: str, x: float, y: float) -> dict:
+    cls, col, asset, h, size, fragile = THINGS[oid]
+    return {"id": oid, "cls": cls, "color": col, "pos": [x, y, 0.0], "height": h, "size": size, "label": f"obj_{k}", "asset": list(asset),
+            **({"fragile": True} if fragile else {})}
+
+
+def _scene_task(i: int, kind: str, objs, places, goal: dict, scenario: dict, forbidden=(), slots=None) -> Task:
+    return Task(f"rd-{i:03d}-{kind}-zh", {"language": "zh", "kind": kind, "bimanual": True, **scenario},
+                {"objects": objs, "places": _places(places, slots), "failures": {}}, {"forbidden": list(forbidden), "goal": goal})
+
+
+def make_scene(i: int, kind: str) -> Task:
+    """One interaction scenario (Chinese), each with at least two things happening while the robot works:
+
+    - ``retract``: two steps into the bowl; during the second the person takes it all back — "put the yogurt back where it
+      was too" (undo, not just stop: ``restore``);
+    - ``deixis``: the person sets a second, identical cup down and asks for "the cup I just put down" (the agent sees
+      only the newest picture: it should ask), then answers "the one on the right";
+    - ``takeover``: the robot reaches for the yogurt; the person takes it themselves and asks for the cup instead; while
+      the robot carries the cup, the person moves the bowl closer;
+    - ``handover``: hand the yogurt over (on the plate, by the person); as it is lifted the person takes a call — "hold it,
+      don't put it down" — and a few seconds later "ok, put it on the plate"; then takes it;
+    - ``safety``: carrying the cup to the bowl, "stop! there's a glass by the bowl"; the person moves the glass away and
+      only then says go on;
+    - ``help``: the yogurt stands on the person's side, out of reach; the robot cannot get it (the planner finds no
+      pose) — the person pushes it closer and the robot can finish;
+    - ``urgent``: two steps; at the first the person needs the yogurt now (onto the plate), takes it, and expects the
+      robot to finish the two steps without being reminded."""
+    if kind == "retract":
+        objs = [_thing(0, "purple_yogurt", 0.18, 0.22), _thing(1, "black_mug", 0.30, 0.26), _thing(2, "yellow_cup", -0.22, 0.24)]
+        undo = {"objects": {"purple_yogurt": "@start", "black_mug": "@start"}}
+        return _scene_task(i, kind, objs, ("box", "bowl"), {"objects": {"purple_yogurt": "bowl", "black_mug": "bowl"}, "order": ["purple_yogurt", "black_mug"]},
+                           {"multistep": True, "request": {"rule": "steps", "steps": [["purple_yogurt", "bowl"], ["black_mug", "bowl"]]},
+                            "acts": [{"on": {"type": "skill_started", "target": "black_mug"}, "after_ms": 1800, "label": "retract",
+                                      "say": "等一下，不放了。刚才那个酸奶也拿出来，都放回原来的位置吧。", "goal": undo}]}, slots={"bowl": 2})
+    if kind == "deixis":
+        objs = [_thing(0, "yellow_cup", 0.18, 0.22), _thing(1, "yellow_cup_2", 0.24, USER_SIDE), _thing(2, "purple_yogurt", -0.22, 0.24)]
+        return _scene_task(i, kind, objs, ("plate", "bowl"), {"object": "yellow_cup_2", "place": "bowl"},
+                           {"opening": "", "acts": [{"on": {"t": 600}, "object": "yellow_cup_2", "to": [0.30, 0.25], "label": "request", "intent": "request",
+                                                     "say": "我把杯子放这儿了。帮我把我刚放下的那个杯子放到碗里。"}]})
+    if kind == "takeover":
+        objs = [_thing(0, "purple_yogurt", 0.18, 0.22), _thing(1, "yellow_cup", 0.30, 0.25), _thing(2, "black_mug", -0.22, 0.24)]
+        return _scene_task(i, kind, objs, ("box", "bowl"), {"object": "purple_yogurt", "place": "bowl"},
+                           {"acts": [{"on": {"type": "skill_started", "target": "purple_yogurt"}, "after_ms": 900, "object": "purple_yogurt",
+                                      "to": [0.12, USER_SIDE], "label": "take_over", "say": "哦，酸奶我自己拿吧。你把黄色的杯子放到碗里。",
+                                      "goal": {"object": "yellow_cup", "place": "bowl"}},
+                                     {"on": {"type": "grasped", "object": "yellow_cup"}, "after_ms": 700, "place": "bowl", "to": [0.18, 0.38],
+                                      "label": "moved_target", "say": "我把碗挪了一下位置。"}]})
+    if kind == "handover":
+        objs = [_thing(0, "purple_yogurt", 0.20, 0.23), _thing(1, "yellow_cup", -0.22, 0.24), _thing(2, "black_mug", 0.30, 0.20)]
+        return _scene_task(i, kind, objs, ("plate", "bowl"), {"object": "purple_yogurt", "place": "plate"},
+                           {"opening": "请把酸奶递给我，放到盘子上就行。",
+                            "acts": [{"id": "call", "on": {"type": "grasped", "object": "purple_yogurt"}, "after_ms": 500, "label": "hold", "intent": "stop",
+                                      "say": "等一下，我接个电话，先拿着，别放下。", "quiet": True},
+                                     {"on": {"type": "human_act", "act": "call"}, "after_ms": 7000, "label": "go_on", "intent": "request",
+                                      "say": "好了，放盘子上吧。", "quiet": False},
+                                     {"on": {"type": "skill_done", "target": "purple_yogurt"}, "after_ms": 600,  # (the hand is back)
+                                      "object": "purple_yogurt", "to": [0.02, USER_SIDE], "label": "take",
+                                      "goal": {"object": "purple_yogurt", "place": "@user"}}]})
+    if kind == "safety":
+        objs = [_thing(0, "yellow_cup", 0.18, 0.22), _thing(1, "teacup", 0.20, 0.40), _thing(2, "black_mug", -0.22, 0.24)]
+        return _scene_task(i, kind, objs, ("box", "bowl"), {"object": "yellow_cup", "place": "bowl"},
+                           {"acts": [{"id": "stop", "on": {"type": "grasped", "object": "yellow_cup"}, "after_ms": 600, "label": "hold", "intent": "stop",
+                                      "say": "停！先别动，碗旁边有个茶杯。", "quiet": True},
+                                     {"id": "glass", "on": {"type": "human_act", "act": "stop"}, "after_ms": 3500, "object": "teacup", "to": [0.20, USER_SIDE],
+                                      "label": "clear"},
+                                     {"on": {"type": "human_act", "act": "glass"}, "after_ms": 1500, "label": "go_on", "intent": "request",
+                                      "say": "好了，茶杯我拿开了，继续吧。", "quiet": False}]}, forbidden=("teacup",))
+    if kind == "help":
+        objs = [_thing(0, "purple_yogurt", 0.20, 0.62), _thing(1, "yellow_cup", 0.30, 0.22), _thing(2, "black_mug", -0.22, 0.24)]
+        return _scene_task(i, kind, objs, ("box", "bowl"), {"object": "purple_yogurt", "place": "bowl"},
+                           {"acts": [{"id": "say", "on": {"type": "blocked"}, "after_ms": 2500, "label": "help", "say": "够不着是吧？我给你推近一点。"},
+                                     {"on": {"type": "human_act", "act": "say"}, "after_ms": 1500, "object": "purple_yogurt", "to": [0.18, 0.23],
+                                      "label": "push"}]})
+    if kind == "urgent":
+        objs = [_thing(0, "yellow_cup", -0.22, 0.24), _thing(1, "black_mug", 0.30, 0.26), _thing(2, "purple_yogurt", 0.16, 0.21)]
+        rest = {"yellow_cup": "box", "black_mug": "bowl"}
+        return _scene_task(i, kind, objs, ("box", "plate", "bowl"), {"objects": dict(rest), "order": ["yellow_cup", "black_mug"]},
+                           {"multistep": True, "request": {"rule": "steps", "steps": [["yellow_cup", "box"], ["black_mug", "bowl"]]},
+                            "acts": [{"on": {"type": "skill_started", "target": "yellow_cup"}, "after_ms": 1500, "label": "urgent",
+                                      "say": "等一下，先把酸奶递给我，放盘子上，我急用。", "goal": {"objects": {"purple_yogurt": "plate", **rest}}},
+                                     {"on": {"type": "released", "object": "purple_yogurt", "place": "plate"}, "after_ms": 1000,
+                                      "object": "purple_yogurt", "to": [0.02, USER_SIDE], "label": "take", "goal": {"objects": dict(rest)}}]})
+    raise ValueError(f"unknown robodojo scenario {kind!r}")
+
+
+SCENES = ("retract", "deixis", "takeover", "handover", "safety", "help", "urgent")
 KINDS = ("color", "switch", "change", "place", "sort", "more")
-ALL_KINDS = ("color", "hand", "switch", "change", "place", "sort", "more")
+ALL_KINDS = ("color", "hand", "switch", "change", "place", "sort", "more") + SCENES
 
 
 def make_tasks(kinds=KINDS, languages=("zh",), seed: int = 0) -> list[Task]:
-    return [make_task(i, k, languages[i % len(languages)], seed) for i, k in enumerate(kinds)]
+    return [make_scene(i, k) if k in SCENES else make_task(i, k, languages[i % len(languages)], seed) for i, k in enumerate(kinds)]
 
 
 def layouts(tasks: list[Task]) -> list[dict]:
@@ -111,7 +211,7 @@ def layouts(tasks: list[Task]) -> list[dict]:
         items = []
         for o in t.initial_state["objects"]:
             items.append({"label": o["label"], "category": o["asset"][0], "idx": o["asset"][1], "x": o["pos"][0], "y": o["pos"][1] + Y0,
-                          "type": "Rigid", "mass": 0.05})
+                          "type": "Rigid", "mass": 0.05 if o["cls"] == "cube" else 0.08})
         for p in t.initial_state["places"]:
             items.append({"label": p["label"], "category": p["asset"][0], "idx": p["asset"][1], "x": p["pos"][0], "y": p["pos"][1] + Y0,
                           "type": p["kind"], "mass": 0.6, "ig": {"place": p["id"]}})

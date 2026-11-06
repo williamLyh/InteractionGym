@@ -1,0 +1,40 @@
+# robot_voice_robodojo_scenes: the interaction scenarios of world.rd_tasks.SCENES on RoboDojo, with the cascaded voice
+# robot of robot_voice_robodojo_cascaded. The person talks and uses their hands: takes what the robot reaches for, moves
+# the bowl, sets a cup down, pushes something closer, asks the robot to hold on (a call, a glass in the way) and to go on
+# (task ``scenario.acts``, run by the world; ``behaviour/human_acts`` says what goes with them). ``restore`` lets the
+# robot undo (put a thing back where it stood).
+#
+#   python -m interaction_gym.world.rd_tasks retract,deixis,takeover,handover,safety,help,urgent > scenes.json
+#   python tools/robodojo/make_layouts.py scenes.json && EVAL_NUM=7 bash tools/robodojo/run_bridge.sh   # (tmux)
+#   IG_VLM_URL=... ig run robot_voice_robodojo_scenes --out runs/rd_scenes
+- extends: robot_voice_robodojo_cascaded
+
+- insert:
+    - {id: human_acts, plugin: behaviour/human_acts}
+
+- id: tasks
+  config: {robodojo: true, languages: [zh], kinds: [retract, deixis, takeover, handover, safety, help, urgent]}
+
+- id: user
+  config:
+    source: lines
+    perceives: [world.event, user.view]
+    behaviours: [human_acts, shout_stop, correct_target, report_check, confirm_done]
+    voice: {tts: tts, voices: qwen3, clone: false}
+    soundscape: {background: false}
+    timing: {nudge_after_ms: 12000}
+
+- id: world
+  config:
+    render: render
+    render_latency: render_latency
+    geometry: robodojo
+    arms: 2
+    tick_ms: 40
+    render_every: 2
+    objects: ids
+    camera: {width: 320, height: 240}
+    skills: [pick, place, put, put_back, restore, point, home, stop, pause, resume]
+
+- id: env
+  config: {max_ms: 180000, end_idle_ms: 4000}

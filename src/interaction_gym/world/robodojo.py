@@ -24,12 +24,13 @@ import math
 import urllib.request
 
 from .render import Camera, Raster, rasterize
-from .scene import Hand, Obj, Place, Scene
+from .scene import Hand, Obj, Place, Scene, human_move
 
 TABLE_Z = 0.765
 Y0 = -0.50  # RoboDojo world y of this frame's y = 0 (the arm bases stand at world y = -0.45)
 DOWN = 0.015  # m below the node's gripper point that the fingers close (around an object's top part)
 STEP_MS = 40
+SETTLE_STEPS = 10  # control steps PhysX gets to settle what the person set down
 HANDS = (Hand("left", (-0.40, 0.24, 0.17), (-0.62, 0.06), -1), Hand("right", (0.40, 0.24, 0.17), (-0.06, 0.62), 1))  # (homes: out to
 # the sides, low: clear of the objects and of the camera's view of them)
 
@@ -88,6 +89,8 @@ class RoboDojoScene(Scene):
                                 pos=tuple(from_world(got["pos"])))
             base[o["id"]] = got["pos"][2] - TABLE_Z  # the origin's height when the object stands on the table
             poses[o["id"]] = {"pos": [*from_world(got["pos"])[:2], 0.0], "in": None, "fallen": False}
+        by_place = {p["label"]: p for p in info.get("places", [])}
+        place_base = {p["id"]: by_place[p["label"]]["pos"][2] - TABLE_Z for p in s.get("places", []) if p.get("label") in by_place}
         places = {p["id"]: Place(**{**{k: v for k, v in p.items() if k in ("id", "cls", "color", "radius", "slots")}, "pos": tuple(p["pos"])})
                   for p in s.get("places", [])}
         gs = {}
@@ -97,7 +100,7 @@ class RoboDojoScene(Scene):
                      "side": 0.0, "moving": False, "sent": None}
         state = {"objects": poses, "spec": {"objects": objs, "places": places}, "hands": dict(self.hands), "grippers": gs,
                  "failures": {}, "fired": [], "t": 0, "rd": {"labels": {o["id"]: o["label"] for o in s["objects"]}, "base": base,
-                                                             "errors": []}}
+                                                             "errors": [], "place_base": place_base}}
         for h, hand in self.hands.items():  # every episode starts with the arms at home (as they end): a hand left where
             # Isaac put it reads as in the other's way, and its fingers hang right over the cubes in the first picture
             self.bridge.call("/move", {"arm": h, "point": to_world([hand.home[0], hand.home[1], hand.home[2] - DOWN])})
@@ -165,6 +168,39 @@ class RoboDojoScene(Scene):
                 g["open"] = want_open
                 g["moving"] = True
                 g["closing"] = not want_open
+
+    def human(self, state, act) -> list[dict]:
+        """The person's hands in Isaac: the object (or the place, with what lies in it) is set down at ``to``, upright,
+        and the physics settles it; an object the robot holds is taken out of its hand (the gripper opens)."""
+        rd, objs, spec = state["rd"], state["objects"], state["spec"]
+        x, y = act["to"][:2]
+        if act.get("place"):
+            p = spec["places"][act["place"]]
+            dx, dy = x - p.pos[0], y - p.pos[1]
+            moving = [act["place"]] + [k for k, o in objs.items() if o["in"] == act["place"]]
+        else:
+            moving = [act["object"]]
+            dx = dy = None
+        for k in moving:
+            if k in rd["labels"]:
+                o = objs[k]
+                at = [x, y] if dx is None else [o["pos"][0] + dx, o["pos"][1] + dy]
+                z = rd["base"][k] + 0.004 + (0.0 if dx is None else max(0.0, o["pos"][2]))
+                r = self.bridge.call("/place", {"label": rd["labels"][k], "pos": to_world([at[0], at[1], z])})
+            else:  # a place
+                r = self.bridge.call("/place", {"label": k, "pos": to_world([x, y, rd.get("place_base", {}).get(k, 0.0) + 0.004])})
+            if not r.get("ok"):
+                raise RuntimeError(f"robodojo: the person cannot move {k}: {r.get('status')}")
+        for h, g in state["grippers"].items():
+            if not act.get("place") and g["held"] == act["object"]:
+                self.bridge.call("/grip", {"arm": h, "open": True})
+                g["open"], g["held"], g["grip"], g["sent"] = True, None, None, None
+        events = human_move(state, act)  # the bookkeeping, as the kinematic scene does it; then what Isaac made of it
+        events += [e for e in self._update(state, self.bridge.call("/tick", {"n": SETTLE_STEPS})) if e["type"] != "released"]
+        state["t"] += SETTLE_STEPS * STEP_MS
+        self.bridge.call("/frame?cam=cam_head")  # (RTX accumulates over frames: a teleported object leaves a ghost in the
+        # first picture after it; this one takes it)
+        return events
 
     def moving(self, state) -> bool:
         return any(g["moving"] for g in state["grippers"].values())

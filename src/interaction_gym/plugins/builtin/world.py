@@ -225,6 +225,12 @@ def change_mind(ctx, kw: dict):
     return B.ChangeMind()
 
 
+@plugin("behaviour", "human_acts")
+def human_acts(ctx, kw: dict):
+    """The person's hands: says what goes with each of the task's ``acts`` and takes its goal."""
+    return B.HumanActs()
+
+
 @plugin("behaviour", "confirm_done")
 def confirm_done(ctx, kw: dict):
     """The goal holds in the picture: "thanks", and the conversation ends."""

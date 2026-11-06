@@ -27,7 +27,7 @@ FONTS = ("/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc", "/System/Library/Fonts/
 WHO = {"user": "用户", "agent": "机器人"}
 EVENTS = {"skill_started": "开始", "skill_done": "完成", "skill_failed": "失败", "skill_stopped": "被停止", "skill_preempted": "被打断",
           "skill_paused": "暂停", "skill_resumed": "继续", "grasped": "抓住", "released": "放下", "dropped": "掉落", "grasp_empty": "没抓到",
-          "stopped": "停止", "blocked": "够不到"}
+          "stopped": "停止", "blocked": "够不到", "human_moved": "用户动手挪了"}
 
 
 def _font(path: str | None, size: int):
@@ -56,6 +56,8 @@ def _mix(ep: dict, media: MediaStore, dur_ms: int) -> np.ndarray:
 
 def _label(ev: dict) -> str:
     what = EVENTS.get(ev.get("type"), ev.get("type", ""))
+    if ev.get("type") == "human_moved":
+        return f"{EVENTS['human_moved']} {ev.get('object') or ev.get('place')}" + (f"（从{ev['from_hand']}手里）" if ev.get("from_hand") else "")
     bits = [ev.get("skill") or "", ev.get("target") or ev.get("object") or "", ("→ " + ev["dest"]) if ev.get("dest") else "",
             ("(" + ev["hand"] + ")") if ev.get("hand") else ""]
     return f"{what} " + " ".join(b for b in bits if b)

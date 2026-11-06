@@ -22,6 +22,13 @@ Two action interfaces (``actions``), as two granularities of the agent's action 
   events exist here, so the world reads intent off the motion as an onlooker would — the gripper coming down on an
   object (``pick``) or, holding one, over a place (``put``) — and reports it as ``skill_started`` (``inferred``).
 
+The person at the table has hands too: a task's ``scenario["acts"]`` are what they do, each once, when the world
+reaches a moment (``on``: an event the world publishes, matched on the fields given — ``{"type": "skill_started",
+"target": "can"}`` — or ``{"t": ms}``) plus ``after_ms``: move an object or a place (``{"object" | "place": id, "to":
+[x, y]}``: ``Scene.human``) and/or say something (``say``, spoken by the user's ``behaviour/human_acts``, which also
+takes ``goal``: what the person wants from then on). The world publishes ``{"type": "human_act", ...}`` and the picture
+as it is then; the agent learns of it only from the picture and what the person says.
+
 A rendered chunk lands ``render_latency`` after the chunk's last tick; the compute time of the renderer never moves the
 simulated clock. The camera picture and the user's view of it are published at the same time, from the same raster:
 what the user talks about is what the agent can see.
@@ -42,6 +49,8 @@ from .render import Camera, NativeRender, RenderBackend, rasterize
 from .scene import ARM, CARRY_Z as _CARRY_Z, HOME, Scene, TabletopScene
 
 CAMERA, MOTION, EVENT, VIEW = "robot.camera", "robot.motion", "world.event", "user.view"
+START = "@start"  # a goal's place for "back where it stood when the session began" (``restore``)
+USER = "@user"  # a goal's place for "with the person" (handed over: they have taken it to their side)
 ACTION, PROPRIO = "robot.action", "robot.state"
 WORKSPACE = ((-0.5, 0.5), (-0.1, 0.8), (0.0, 0.6))  # x, y, z bounds of the gripper (m)
 
@@ -54,6 +63,8 @@ SKILLS = {
                     {"type": "object", "properties": {"object": {"type": "string"}, "target": {"type": "string"}}, "required": ["object", "target"]}),
     "point": ToolSpec("point", "Point the gripper at an object, to show the user which one you mean.", _OBJ),
     "put_back": ToolSpec("put_back", "Put the held object back where it was picked up from."),
+    "restore": ToolSpec("restore", "Put an object back where it stood when the session began (from a place, the table or a hand): "
+                        "to undo moving it.", _OBJ),
     "home": ToolSpec("home", "Move the arm back to its rest pose."),
     "stop": ToolSpec("stop", "Stop the arm at once (cancels the running skill)."),
     "pause": ToolSpec("pause", "Hold the arm still where it is; the running skill waits (resume() continues it)."),
@@ -62,7 +73,7 @@ SKILLS = {
     "handover": ToolSpec("handover", "Pass the held object from one hand to the other, over the middle of the table (the other "
                          "hand must be empty)."),
 }
-HANDED = ("pick", "place", "put", "point", "put_back", "home")  # the skills that take a hand, on a two-armed robot
+HANDED = ("pick", "place", "put", "point", "put_back", "home", "restore")  # the skills that take a hand, on a two-armed robot
 BIMANUAL = (" The robot has two arms, a left and a right one, seen from its own head: the left hand is on the left of the "
             "picture. Each hand reaches only its own side of the table and the middle, so to take something from one side "
             "to the other, pick it with the hand on its side, handover() it, and place it with the other hand. A skill "
@@ -87,6 +98,8 @@ PAUSED = (" If the arm was paused while the person spoke, call resume() only if 
           "being done. If they asked for anything different — another object, another place, another hand — call that skill "
           "with the new arguments at once (resume() would carry on with the old ones; no stop() first: the new call cancels "
           "the paused one); if they said to stop, call stop().")
+HANDS = (" The person sits across the table and may take, move or put down things themselves at any time: the newest picture "
+         "shows how things are now. If they ask you to wait, hold still (keep what you hold) until they say to go on.")
 
 
 class Latency:
@@ -160,7 +173,7 @@ class RobotWorld(Node):
                              "grip": ["open", "close"], "state": PROPRIO}
             text = CHUNK_INSTRUCTIONS.replace("{hold}", str(self.action_hold_ms)) + ("\n\nObjects:\n" + "\n".join(lines) if lines else "")
             return {"mode": "all", "instructions": text, "tools": [], "context": ctx}
-        text = (INSTRUCTIONS + (BIMANUAL if self.bimanual else "") + (PAUSED if "resume" in self.skills else "")
+        text = (INSTRUCTIONS + (BIMANUAL if self.bimanual else "") + (PAUSED if "resume" in self.skills else "") + (HANDS if task.scenario.get("acts") else "")
                 + ("\n\nObjects (ids for the skills):\n" + "\n".join(lines) if lines else ""))
         tools = [self._tool(k) for k in self.skills]
         if self.bimanual:
@@ -183,6 +196,10 @@ class RobotWorld(Node):
               "camera": {"width": self.camera.width, "height": self.camera.height}, "t": 0, "seed": rng.getrandbits(31),
               "lang": task.scenario.get("language", "en"), "last_view": None, "n_events": 0, "renders": [],
               "act": None, "seg": None, "intent": None, "n_motions": 0}
+        st["start"] = {k: list(o["pos"]) for k, o in st["scene"]["objects"].items()}  # (``@start`` goals: back where it stood)
+        st["acts"] = [{**a, "id": a.get("id", f"act{i}")} for i, a in enumerate(task.scenario.get("acts", []))]
+        st["acts_due"] = sorted(((a["on"]["t"] + a.get("after_ms", 0), a) for a in st["acts"] if "t" in a.get("on", {})), key=lambda x: x[0])
+        st["acts"] = [a for a in st["acts"] if "t" not in a.get("on", {})]
         return st
 
     async def close(self, st):
@@ -212,16 +229,48 @@ class RobotWorld(Node):
                                                    "geometry": "native" if self.geometry is None else self.geometry.name}, st["seed"])
             out += await self._publish(st, t, [self._raster(st["scene"])])
         if self.actions == "chunk":
-            return await self._step_chunk(st, t, inbox, out)
+            out, nxt = await self._step_chunk(st, t, inbox, out)
+            return await self._acts(st, t, out, nxt)
         for f in inbox:
             if isinstance(f.data, ToolCall):
                 out += await self._call(st, t, f.data)
         if st["skill"] is not None and st.get("next_tick", t) <= t:
             out += await self._tick(st, t)
-        if st["skill"] is None:
-            return out, None
-        st.setdefault("next_tick", t + self.tick_ms)
-        return out, st["next_tick"]
+        nxt = None
+        if st["skill"] is not None:
+            st.setdefault("next_tick", t + self.tick_ms)
+            nxt = st["next_tick"]
+        return await self._acts(st, t, out, nxt)
+
+    # ---- the person's hands
+
+    async def _acts(self, st, t, out, nxt) -> tuple[list[Frame], int | None]:
+        """Arm the acts whose moment came in ``out``, do those due now, and wake for the next one."""
+        k = 0
+        while k < len(out) or any(d <= t for d, _ in st["acts_due"]):
+            for f in out[k:]:
+                if f.stream == EVENT and isinstance(f.data, dict):
+                    for a in [a for a in st["acts"] if all(f.data.get(key) == v for key, v in a["on"].items())]:
+                        st["acts"].remove(a)
+                        st["acts_due"].append((max(t, f.t) + a.get("after_ms", 0), a))
+            k = len(out)
+            st["acts_due"].sort(key=lambda x: x[0])
+            due = [x for x in st["acts_due"] if x[0] <= t]
+            st["acts_due"] = [x for x in st["acts_due"] if x[0] > t]
+            for _, a in due:
+                out += await self._human(st, t, a)
+        wake = [d for d, _ in st["acts_due"]] + ([nxt] if nxt is not None else [])
+        return out, min(wake) if wake else None
+
+    async def _human(self, st, t, a: dict) -> list[Frame]:
+        out = [Frame(EVENT, t, {"type": "human_act", "act": a["id"], **{k: a[k] for k in ("say", "goal", "intent", "label", "quiet") if k in a},
+                                **({"object": a["object"]} if a.get("object") else {}), **({"place": a["place"]} if a.get("place") else {})})]
+        if a.get("object") or a.get("place"):
+            for ev in self.scene.human(st["scene"], a):
+                out.append(Frame(EVENT, t, ev))
+            if st["skill"] is None:  # (moving, the next chunk shows it)
+                out += await self._still(st, t)
+        return out
 
     # ---- skills
 
@@ -258,7 +307,7 @@ class RobotWorld(Node):
         target = (args.get("object") or args.get("target") or how.get("object")
                   or (st["scene"]["grippers"][hand]["held"] if name == "put_back" else None))
         dur = self._estimate(st, plan)
-        sk = {"id": call.id, "name": name, "args": dict(args), "target": target, "dest": args.get("target") if name in ("place", "put") else None,
+        sk = {"id": call.id, "name": name, "args": dict(args), "target": target, "dest": args.get("target") if name in ("place", "put") else START if name == "restore" else None,
               "plan": plan, "k": 0, "t0": t, "seg": Segment(call.id, t, dur, f"{name}({', '.join(map(str, args.values()))})", kind="motion", label=name)}
         if self.bimanual:
             sk |= {"hand": hand, **({"to": how["to"]} if "to" in how else {})}
@@ -332,7 +381,7 @@ class RobotWorld(Node):
         sc = st["scene"]
         spec, gs, hands = sc["spec"], sc["grippers"], sc.get("hands") or {ARM: None}
         oid, dest, hand = args.get("object"), args.get("target"), args.get("hand")
-        if name in ("pick", "put", "point") and oid not in spec["objects"]:
+        if name in ("pick", "put", "point", "restore") and oid not in spec["objects"]:
             return [], f"no object {oid!r}" + (f" ({dest!r} is a place)" if oid in spec["places"] else ""), {}
         if name in ("place", "put") and dest not in spec["places"]:
             return [], f"no place {dest!r}", {}
@@ -351,26 +400,28 @@ class RobotWorld(Node):
             todo = [hand] if args.get("hand") or not self.bimanual else list(gs)  # (left out, with two arms: both)
             rest = getattr(self.scene, "hands", None)
             return [{"op": "move", "to": {h: rest[h].home if rest else getattr(self.scene, "home", HOME) for h in todo}}], None, {"hand": hand}
-        if name in ("pick", "put") and g["held"] is not None and g["held"] != oid:  # holding another one: put it back first
+        if name in ("pick", "put", "restore") and g["held"] is not None and g["held"] != oid:  # holding another one: put it back first
             first = g["held"]
             o = sc["objects"][first].get("origin") or sc["objects"][first]["pos"]
             if self.bimanual and not hands[hand].reaches(o[0]):
                 return [], f"the {hand} hand holds {first}, which came from the other side: place it first", {}
             steps += self._lower(sc, hand, first, o)
-        if name in ("pick", "put") and g["held"] != oid:
+        if name in ("pick", "put", "restore") and g["held"] != oid:
             o, h = sc["objects"][oid]["pos"], spec["objects"][oid].height
             steps += [{"op": "move", "hand": hand, "to": (o[0], o[1], h + 0.10)}, {"op": "move", "hand": hand, "to": (o[0], o[1], h)},
                       {"op": "grasp", "hand": hand, "object": oid}, {"op": "move", "hand": hand, "to": (o[0], o[1], self.carry_z + h)}]
         if name in ("place", "put"):
             obj = oid or g["held"]
             steps += self._lower(sc, hand, obj, self._slot(sc, dest, obj))
+        if name == "restore":
+            steps += self._lower(sc, hand, oid, st["start"][oid])
         if name == "put_back":
             obj = g["held"]
             steps += self._lower(sc, hand, obj, sc["objects"][obj].get("origin") or sc["objects"][obj]["pos"])
         if name == "point":
             o, h = sc["objects"][oid]["pos"], spec["objects"][oid].height
             steps.append({"op": "move", "hand": hand, "to": (o[0], o[1], o[2] + h + 0.12)})
-        if self.bimanual and name in ("place", "put", "put_back"):  # done: the hand goes back to rest, the result in view
+        if self.bimanual and name in ("place", "put", "put_back", "restore"):  # done: the hand goes back to rest, the result in view
             steps.append({"op": "move", "hand": hand, "to": self._rest(sc, hand, low=True)})
         aside = self._make_way(sc, hand, steps) if self.bimanual else None
         if aside:
@@ -416,17 +467,19 @@ class RobotWorld(Node):
         hands, spec = sc["hands"], sc["spec"]
         holder = next((h for h, g in gs.items() if g["held"] is not None and g["held"] == oid), None)
         at = sc["objects"][oid]["pos"][0] if oid in spec["objects"] else None
-        to = spec["places"][dest].pos[0] if dest in spec["places"] else None
+        to = spec["places"][dest].pos[0] if dest in spec["places"] else st["start"][oid][0] if name == "restore" else None
 
         def why(h) -> str | None:  # why hand h cannot do it (None: it can)
             if name in ("place", "put_back") and gs[h]["held"] is None:
                 return f"the {h} hand is empty"
-            if name in ("pick", "put") and holder is not None and holder != h:
+            if name in ("pick", "put", "restore") and holder is not None and holder != h:
                 return f"{oid} is in the {holder} hand; handover() passes it to the {h} hand"
-            if name in ("pick", "put", "point") and holder is None and not hands[h].reaches(at):
+            if name in ("pick", "put", "point", "restore") and holder is None and not hands[h].reaches(at):
                 return f"the {h} hand cannot reach {oid} (it is on the {'left' if at < 0 else 'right'} side)"
             if name in ("place", "put") and not hands[h].reaches(to):
                 return f"the {h} hand cannot reach {dest} (it is on the {'left' if to < 0 else 'right'} side)"
+            if name == "restore" and not hands[h].reaches(to):
+                return f"the {h} hand cannot reach where {oid} stood (on the {'left' if to < 0 else 'right'} side)"
             return None
 
         if hand is not None:
@@ -555,7 +608,11 @@ class RobotWorld(Node):
         if how == "done" and sk["name"] in ("put", "place"):
             held_in = st["scene"]["objects"]
             obj = sk["args"].get("object") or sk.get("obj") or next((k for k, o in held_in.items() if o["in"] == sk["dest"]), None)
-            text += f": {obj} is in {sk['dest']}"
+            where = held_in.get(obj, {}).get("in")
+            text += (f": {obj} is in {sk['dest']}" if where == sk["dest"] else  # (the motion ran, but the place was not where it
+                     f", but {obj} did not land in {sk['dest']}: it is " + (f"in {where}" if where else "on the table"))  # was planned)
+        elif how == "done" and sk["name"] == "restore":
+            text += f": {sk['target']} is back where it stood"
         elif how == "done" and sk["name"] == "handover":
             text += f": {sk['target']} is in the {sk['to']} hand"
         out.append(Frame(RESULT["agent"], t + self.ack_ms, ToolResult(f"{sk['id']}:done", sk["name"], text, error=how == "failed")))
