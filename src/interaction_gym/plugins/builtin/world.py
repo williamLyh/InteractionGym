@@ -110,8 +110,10 @@ class RobotWorldConfig:
     actions: str = "skill"  # skill (skill calls, expanded by the world) | chunk (a robot.action stream)
     action_hold_ms: int = 300
     home: list | None = None  # the gripper's rest point (default world.scene.HOME, out of the head camera's way)
-    geometry: str = "native"  # native (boxes, pure Python) | mujoco (a Franka arm and lathed objects; IG_FRANKA_DIR)
+    geometry: str = "native"  # native (boxes, pure Python) | mujoco (a Franka arm and lathed objects; IG_FRANKA_DIR) |
+    # robodojo (RoboDojo's Isaac Sim physics and pictures, through the IG_Bridge server at ``bridge``; two ARX X5 arms)
     arms: int = 1  # 2: a two-armed robot at the near edge (world.scene.TWO_HANDS; add handover to the skills)
+    bridge: str = "http://127.0.0.1:18770"  # geometry robodojo: the IG_Bridge server (tools/robodojo)
 
 
 @plugin("node", "robot_world", config=RobotWorldConfig, refs=("render", "render_latency"))
@@ -123,8 +125,8 @@ def robot_world(ctx, cfg: RobotWorldConfig):
     from ...world.scene import TWO_HANDS, TabletopScene
 
     cam = {k: tuple(v) if isinstance(v, list) else v for k, v in cfg.camera.items()}
-    if cfg.geometry not in ("native", "mujoco"):
-        raise PluginError(f"node/robot_world: geometry is native | mujoco, not {cfg.geometry!r}")
+    if cfg.geometry not in ("native", "mujoco", "robodojo"):
+        raise PluginError(f"node/robot_world: geometry is native | mujoco | robodojo, not {cfg.geometry!r}")
     if cfg.arms not in (1, 2):
         raise PluginError(f"node/robot_world: arms is 1 | 2, not {cfg.arms!r}")
     geometry = None
@@ -133,6 +135,11 @@ def robot_world(ctx, cfg: RobotWorldConfig):
 
         geometry = MjView(**({"arms": TWO_ARMS} if cfg.arms == 2 else {}))
     scene = TabletopScene(speed=cfg.speed, **({"home": cfg.home} if cfg.home else {}), **({"hands": list(TWO_HANDS)} if cfg.arms == 2 else {}))
+    if cfg.geometry == "robodojo":
+        from ...world.robodojo import RoboDojoScene, RoboDojoView
+
+        scene = RoboDojoScene(cfg.bridge)
+        geometry = RoboDojoView(scene)
     try:
         return RobotWorld(scene, ctx[cfg.render] if cfg.render else None,
                           ctx[cfg.render_latency] if cfg.render_latency else None, cfg.tick_ms, cfg.render_every, Camera(**cam),
@@ -153,6 +160,7 @@ class RobotTasksConfig:
     bimanual: bool = False  # tasks for a two-armed robot (world.tasks.BI_KINDS: hand over, which hand)
     multistep: bool = False  # several objects per request (world.tasks.MS_KINDS: sort, clear, sequence, more); with
     # ``bimanual``: for two arms (objects on both sides, some handed over)
+    robodojo: bool = False  # RoboDojo's table and assets (world.rd_tasks.KINDS), for node/robot_world geometry robodojo
 
 
 @plugin("task", "robot_voice", config=RobotTasksConfig)
@@ -162,6 +170,14 @@ def robot_voice(ctx, cfg: RobotTasksConfig):
     ``multistep``: several objects per request — sort by a rule, clear the table, steps in order, one more on the way."""
     from ...world.tasks import BI_KINDS, KINDS, MS_KINDS, make_bimanual_tasks, make_multistep_tasks, make_tasks
 
+    if cfg.robodojo:
+        from ...world import rd_tasks
+
+        bad = set(cfg.kinds or ()) - set(rd_tasks.ALL_KINDS)
+        if bad:
+            raise PluginError(f"task/robot_voice: unknown robodojo kinds {sorted(bad)}; kinds are {', '.join(rd_tasks.ALL_KINDS)}")
+        tasks = rd_tasks.make_tasks(tuple(cfg.kinds or rd_tasks.KINDS), tuple(cfg.languages), cfg.seed)
+        return [t for t in tasks if not cfg.ids or t.id in cfg.ids]
     known = MS_KINDS if cfg.multistep else BI_KINDS if cfg.bimanual else KINDS
     kinds = tuple(cfg.kinds or known)
     bad = set(kinds) - set(known)

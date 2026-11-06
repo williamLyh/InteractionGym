@@ -1,0 +1,30 @@
+# robot_voice_robodojo: the voice-commanded robot on RoboDojo — Isaac Sim 5.1 physics and RTX pictures, two ARX X5 arms
+# (world.robodojo), RoboDojo's own cubes, basket, plate and bowl (world.rd_tasks). Grasps are physical: the gripper
+# closes on what is between its fingers. The simulator runs in its own process (tools/robodojo: the IG_Bridge policy in
+# RoboDojo's eval loop) and only advances when the world ticks (40 ms a step), so simulated time is ours.
+#
+#   python -m interaction_gym.world.rd_tasks > scenes.json && python tools/robodojo/make_layouts.py scenes.json  # on the RoboDojo host
+#   bash tools/robodojo/run_bridge.sh                                       # Isaac + IG_Bridge on :18770 (tmux)
+#   ig run robot_voice_robodojo --out runs/robodojo --driver.concurrency 1  # episodes in the layouts' order
+- extends: robot_voice_bimanual
+
+- id: tasks
+  config: {robodojo: true, languages: [zh], n: 4}
+
+- id: world  # (a patch replaces the whole config)
+  config:
+    render: render
+    render_latency: render_latency
+    geometry: robodojo
+    arms: 2
+    tick_ms: 40
+    render_every: 2
+    objects: full  # (the rule-based robot reads positions; a vision robot gets ids)
+    camera: {width: 320, height: 240}
+    skills: [pick, place, put, put_back, point, home, stop, pause, resume]
+
+- id: env
+  config: {max_ms: 150000, end_idle_ms: 4000}
+
+- id: driver
+  config: {concurrency: 1}

@@ -5,7 +5,8 @@ always resolvable in the picture the agent has (or deliberately ambiguous, when 
 from __future__ import annotations
 
 CLS_ZH = {"mug": "杯子", "apple": "苹果", "bowl": "碗", "bottle": "瓶子", "cube": "方块", "sponge": "海绵", "banana": "香蕉",
-          "can": "易拉罐", "sink": "水槽", "tray": "托盘", "basket": "篮子", "plate": "盘子", "box": "盒子", "glass": "玻璃杯"}
+          "can": "易拉罐", "sink": "水槽", "tray": "托盘", "basket": "篮子", "plate": "盘子", "box": "盒子", "glass": "玻璃杯",
+          "car": "小车"}
 COLOR_ZH = {"red": "红色", "blue": "蓝色", "green": "绿色", "yellow": "黄色", "white": "白色", "black": "黑色",
             "orange": "橙色", "purple": "紫色", "grey": "灰色", "brown": "棕色"}
 

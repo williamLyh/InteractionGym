@@ -1,0 +1,15 @@
+Rigid:
+  -
+    common:
+      xlim: [-0.3, 0.3]
+      ylim: [-0.2, 0.0]
+      rotate_rand: False
+      relative_plane: "Table"
+    category:
+      -
+        name: "block"
+        index: [5, 6, 7]
+    select_mode:
+      nums: [1]
+      mode: "unique"
+      label: ["obj_0"]

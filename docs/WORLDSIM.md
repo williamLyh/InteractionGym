@@ -457,3 +457,20 @@ The rule baseline solves all four kinds in both languages with one arm and with 
 tasks hand something over); with MuJoCo, objects sharing a place stand ≥ 9 cm apart and the arms never touch. Known:
 a tall bottle handed over is held sideways with the receiving wrist (`link7`) about 2 cm inside it; once let go that
 shows for a frame or two as `arm_touch` — the side grasp needs a higher hold or a wrist offset for tall objects.
+
+### 10.4 RoboDojo: Isaac Sim physics
+
+`node/robot_world` `geometry: robodojo` (`world.robodojo`) runs the scene in RoboDojo (Isaac Sim 5.1, PhysX; arXiv
+2607.04434): two ARX X5 arms, RoboDojo's own assets, RTX pictures. Bundles `robot_voice_robodojo` (the rule robot) and
+`robot_voice_robodojo_cascaded` (ASR + vision LLM + TTS, the user speaking).
+
+| Piece | RoboDojo |
+|---|---|
+| Process | the simulator stays in RoboDojo's own env and eval loop: `tools/robodojo` installs a policy, `IG_Bridge`, whose `eval_one_episode` serves JSON over HTTP (`/info`, `/move`, `/grip`, `/halt`, `/tick`, `/frame`, `/end`) on the simulation thread. The sim advances only on `/tick` (one control step = 40 ms), so simulated time stays the kernel's: model latency is charged while the arm keeps moving, never the simulator's wall time |
+| Layouts | one RoboDojo eval layout per task (`world.rd_tasks.layouts` → `tools/robodojo/make_layouts.py` → `Eval_Layout/.../ig_voice_<i>.json`); RoboDojo serves them in order, each carries its task id and `RoboDojoScene.reset` waits for it (the reload takes a minute or two) |
+| Motion | the node's skill plans are unchanged; each `move` becomes one RoboDojo Cartesian plan (cuRobo) of the grasp point, gripper down, resampled to ≤ 0.035 rad per step; if no plan is found, the wrist is turned (yaw ±90°, ±45°) and the plan retried from the measured joints. Grippers ramp over 8 steps, and the commanded value is re-sent every step (re-sending the reading lets a held object slide out) |
+| Grasps | physical: closing, the object between the fingers is held (`grasped`) or not (`grasp_empty`); one that stops following the hand is `dropped`; an object in a place's radius below 10 cm is in it. A pose the planner cannot reach is `blocked` and fails the skill |
+| Reach | measured (`probe4`): a top-down grasp reaches world y ≤ −0.06 at 0.80 m and y ≤ −0.14 near the middle at carrying height, nothing past y ≈ 0 (RoboDojo's own baskets stand at y = 0.05, beyond it). So the places stand at y −0.06 / −0.14 (basket left, plate middle, bowl right) and the objects in front (y −0.30 … −0.23); objects are carried 12 cm up (`scene.carry_z`) |
+| Picture | the head camera (`cam_head`), 640 × 480 downscaled; its pose fitted from four cubes of known position (59.5° down, f = 290 px; within ~4 px), and through it the native ray-caster draws the segmentation the user's view reads |
+| Colours | as the camera shows them; RoboDojo's captions are not reliable (every cube is "metallic gray"): cubes 0 purple, 1 blue, 2 green, 3 red, 7 yellow, 8 orange; basket 2 and plate 2 are white |
+| Pace | ~80 ms wall per 40 ms step on one RTX 5090 (three RTX cameras); a frame every 2 steps adds ~0.3 s |

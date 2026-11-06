@@ -39,7 +39,7 @@ from ..tools import CALL, RESULT, ToolCall, ToolResult, ToolSpec
 from ..video import VideoFrame
 from . import refer as R
 from .render import Camera, NativeRender, RenderBackend, rasterize
-from .scene import ARM, CARRY_Z, HOME, Scene, TabletopScene
+from .scene import ARM, CARRY_Z as _CARRY_Z, HOME, Scene, TabletopScene
 
 CAMERA, MOTION, EVENT, VIEW = "robot.camera", "robot.motion", "world.event", "user.view"
 ACTION, PROPRIO = "robot.action", "robot.state"
@@ -122,6 +122,11 @@ class RobotWorld(Node):
         self.reads = (CALL["agent"],) + ((ACTION,) if actions == "chunk" else ())
         self._cache: dict = {}  # the static background per camera: deterministic, shared by every episode
 
+    @property
+    def carry_z(self) -> float:
+        """How high objects are carried: the scene's, if it says (a physical arm may not reach the default)."""
+        return getattr(self.scene, "carry_z", _CARRY_Z)
+
     # ---- the session
 
     def _reached(self, state, x: float, when: str = "") -> str:
@@ -184,6 +189,8 @@ class RobotWorld(Node):
         if st.get("render") is not None:
             await self.render.close(st["render"])
             st["render"] = None
+        if hasattr(self.scene, "end"):  # a simulator in another process (RoboDojo): its episode ends with ours
+            self.scene.end()
 
     def fork(self, state, n):
         if state["t"] > 0 and not self.render.forkable:
@@ -353,7 +360,7 @@ class RobotWorld(Node):
         if name in ("pick", "put") and g["held"] != oid:
             o, h = sc["objects"][oid]["pos"], spec["objects"][oid].height
             steps += [{"op": "move", "hand": hand, "to": (o[0], o[1], h + 0.10)}, {"op": "move", "hand": hand, "to": (o[0], o[1], h)},
-                      {"op": "grasp", "hand": hand, "object": oid}, {"op": "move", "hand": hand, "to": (o[0], o[1], CARRY_Z + h)}]
+                      {"op": "grasp", "hand": hand, "object": oid}, {"op": "move", "hand": hand, "to": (o[0], o[1], self.carry_z + h)}]
         if name in ("place", "put"):
             obj = oid or g["held"]
             steps += self._lower(sc, hand, obj, self._slot(sc, dest, obj))
@@ -396,8 +403,8 @@ class RobotWorld(Node):
         g, h = sc["grippers"][hand], sc["spec"]["objects"][oid].height
         grip = g.get("grip") if g["held"] == oid and g.get("grip") else (0.0, 0.0, -h)  # the object's base, from the gripper
         x, y = p[0] - grip[0], p[1] - grip[1]
-        return [{"op": "move", "hand": hand, "to": (x, y, CARRY_Z - grip[2])}, {"op": "move", "hand": hand, "to": (x, y, 0.02 - grip[2])},
-                {"op": "release", "hand": hand}, {"op": "move", "hand": hand, "to": (x, y, CARRY_Z - grip[2])}]
+        return [{"op": "move", "hand": hand, "to": (x, y, self.carry_z - grip[2])}, {"op": "move", "hand": hand, "to": (x, y, 0.02 - grip[2])},
+                {"op": "release", "hand": hand}, {"op": "move", "hand": hand, "to": (x, y, self.carry_z - grip[2])}]
 
     def _choose(self, st, name, oid, dest, hand) -> tuple[str | None, str | None]:
         """The hand for a skill: the one asked for, if it can; else the one that can (holding the object; reaching it
@@ -459,8 +466,8 @@ class RobotWorld(Node):
         o, h = spec[oid], spec[oid].height
         grip = gs[giver].get("grip") or (0.0, 0.0, -h)
         x, y = HANDOVER_AT
-        meet = (x - grip[0], y - grip[1], CARRY_Z - grip[2])  # the giver's point: the object's base at carrying height
-        z = CARRY_Z + max(0.4 * h, h - 0.065)  # the receiver closes below the giver's fingers: on a tall object (a bottle) not
+        meet = (x - grip[0], y - grip[1], self.carry_z - grip[2])  # the giver's point: the object's base at carrying height
+        z = self.carry_z + max(0.4 * h, h - 0.065)  # the receiver closes below the giver's fingers: on a tall object (a bottle) not
         # low down, or its wrist ends up in the object when it puts it down, held from the side, near the table
         side = hands[to].side or (1 if hands[giver].side < 0 else -1)
         near = (x + side * (o.size + 0.10), y, z)
@@ -517,7 +524,9 @@ class RobotWorld(Node):
                 failed = f"the grasp missed {ev.get('object', 'the object')}: the gripper is empty"
             elif ev["type"] == "dropped":
                 failed = f"dropped {ev['object']}" + (" and it broke" if ev.get("broke") else "")
-        if failed is None and (step["op"] != "move" or not self.scene.moving(sc)):
+            elif ev["type"] == "blocked":  # (a physics backend's planner found no way to the pose)
+                failed = f"the {ev.get('hand', 'arm')} hand cannot reach that pose"
+        if failed is None and not self.scene.moving(sc):  # (a physical gripper takes ticks to close or open, as an arm to move)
             sk["k"] += 1
         st["chunk"].append(self._raster(sc))
         done = failed is None and sk["k"] >= len(sk["plan"])
