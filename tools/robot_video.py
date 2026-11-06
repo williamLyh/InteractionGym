@@ -43,11 +43,11 @@ def _mix(ep: dict, media: MediaStore, dur_ms: int) -> np.ndarray:
         if "media" not in t:
             continue
         a = media.load(t["media"])
-        x = a.samples.astype(np.float32)
+        x = np.asarray(a.samples, dtype=np.float32)
+        if x.size and np.abs(x).max() > 2.0:  # 16-bit PCM
+            x = x / 32768.0
         if a.sr != SR:
             x = np.interp(np.arange(0, len(x), a.sr / SR), np.arange(len(x)), x).astype(np.float32)
-        if x.dtype.kind == "i" or np.abs(x).max() > 2.0:
-            x = x / 32768.0
         x = x[: int((t["end_time"] - t["start_time"]) * SR / 1000)]  # the part actually played
         i = int(t["start_time"] * SR / 1000)
         out[i : i + len(x)] += x[: len(out) - i]

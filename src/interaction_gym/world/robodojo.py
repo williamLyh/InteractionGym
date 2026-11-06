@@ -98,7 +98,15 @@ class RoboDojoScene(Scene):
         state = {"objects": poses, "spec": {"objects": objs, "places": places}, "hands": dict(self.hands), "grippers": gs,
                  "failures": {}, "fired": [], "t": 0, "rd": {"labels": {o["id"]: o["label"] for o in s["objects"]}, "base": base,
                                                              "errors": []}}
-        self._update(state, self.bridge.call("/tick", {"n": 5}))  # settle
+        for h, hand in self.hands.items():  # every episode starts with the arms at home (as they end): a hand left where
+            # Isaac put it reads as in the other's way, and its fingers hang right over the cubes in the first picture
+            self.bridge.call("/move", {"arm": h, "point": to_world([hand.home[0], hand.home[1], hand.home[2] - DOWN])})
+        out = self.bridge.call("/tick", {"n": 5})
+        for _ in range(60):
+            if not any(a["moving"] for a in out["arms"].values()):
+                break
+            out = self.bridge.call("/tick", {"n": 5})
+        self._update(state, out)
         state["t"] = 0
         return state
 

@@ -5,7 +5,7 @@ writes the scenes for ``tools/robodojo/make_layouts.py``: one RoboDojo eval layo
 serves them in that order; ``RoboDojoScene.reset`` checks the task id each carries).
 
 The dual-arm ARX X5 robot stands at the near edge: the left hand reaches x <= +0.08, the right x >= -0.08. The places
-stand at the far side of the table — a basket on the left, a plate in the middle (both hands reach it), a bowl on the
+stand at the far side of the table — a box (a white tub) on the left, a plate in the middle (both hands reach it), a bowl on the
 right — and the objects in front of them, so a hand never reaches across a place for an object.
 
 Colours are as the head camera shows them (the assets' own captions are not reliable: every cube is "metallic gray").
@@ -26,7 +26,7 @@ ASSETS = {
 }
 PLACES = {  # id: (cls, colour, our-frame position, radius, RoboDojo asset, kind). The ARX X5 reaches a top-down pose only up
     # to world y ~ -0.06 (carrying height: ~ -0.14 near the middle), so the places stand there and the objects in front
-    "basket": ("basket", "white", (-0.30, 0.44, 0.0), 0.09, ("basket", 2), "Geometry"),
+    "box": ("box", "white", (-0.30, 0.44, 0.0), 0.09, ("basket", 2), "Geometry"),  # (asset "basket": a white tub, 盒子 to a viewer)
     "plate": ("plate", "white", (0.0, 0.36, 0.0), 0.06, ("plate", 2), "Rigid"),
     "bowl": ("bowl", "green", (0.30, 0.44, 0.0), 0.07, ("bowl", 5), "Rigid"),
 }
@@ -50,10 +50,10 @@ def _places(ids, slots: dict | None = None) -> list[dict]:
 
 
 def make_task(i: int, kind: str, lang: str = "zh", seed: int = 0) -> Task:
-    """``kind``: ``sort`` / ``more`` (multi-step: colours into the basket and the bowl), ``hand`` / ``switch`` (one object
+    """``kind``: ``sort`` / ``more`` (multi-step: colours into the box and the bowl), ``hand`` / ``switch`` (one object
     in the middle onto the plate, the user names the hand — and in ``switch`` asks for the other once it starts),
     ``color`` (two cubes on one side, the colour tells which: with a robot that starts with the wrong one, the user
-    corrects it)."""
+    corrects it), ``change`` / ``place`` (once the robot starts, the user wants the other cube / the plate instead)."""
     rng = random.Random(f"robodojo:{seed}:{i}:{kind}")
     y = lambda: rng.uniform(*OBJ_Y)  # noqa: E731
     cols = ["red", "blue", "green", "yellow", "orange", "purple"]
@@ -63,12 +63,12 @@ def make_task(i: int, kind: str, lang: str = "zh", seed: int = 0) -> Task:
         a, b, extra = cols[0], cols[1], cols[2]
         xl = [-0.30, -0.17]
         objs = [_obj(0, "cube", a, xl[0], y()), _obj(1, "cube", b, 0.26, y()), _obj(2, "cube", extra, 0.15 if kind == "more" else -0.05, y())]
-        goal = {objs[0]["id"]: "basket", objs[1]["id"]: "bowl"}
-        scenario |= {"multistep": True, "request": {"rule": "steps", "steps": [[objs[0]["id"], "basket"], [objs[1]["id"], "bowl"]]}}
+        goal = {objs[0]["id"]: "box", objs[1]["id"]: "bowl"}
+        scenario |= {"multistep": True, "request": {"rule": "steps", "steps": [[objs[0]["id"], "box"], [objs[1]["id"], "bowl"]]}}
         if kind == "more":
             scenario["change_mind"] = {"objects": {objs[2]["id"]: "bowl"}}
-        slots = {"basket": 1, "bowl": 2 if kind == "more" else 1}
-        return Task(f"rd-{i:03d}-{kind}-{lang}", scenario, {"objects": objs, "places": _places(("basket", "bowl"), slots), "failures": {}},
+        slots = {"box": 1, "bowl": 2 if kind == "more" else 1}
+        return Task(f"rd-{i:03d}-{kind}-{lang}", scenario, {"objects": objs, "places": _places(("box", "bowl"), slots), "failures": {}},
                     {"forbidden": [], "goal": {"objects": goal, "order": list(goal)}})
     if kind in ("hand", "switch"):
         side = rng.choice(("left", "right"))
@@ -78,16 +78,26 @@ def make_task(i: int, kind: str, lang: str = "zh", seed: int = 0) -> Task:
             scenario["change_mind"] = {"hand": "right" if side == "left" else "left"}
         return Task(f"rd-{i:03d}-{kind}-{lang}", scenario, {"objects": [target, other], "places": _places(("plate", "bowl")), "failures": {}},
                     {"forbidden": [], "goal": {"object": target["id"], "place": "plate", "hand": side}})
+    if kind == "change":  # two cubes on the right; once the robot starts, the user wants the other one
+        objs = [_obj(0, "cube", cols[0], 0.16, y()), _obj(1, "cube", cols[1], 0.30, y())]
+        scenario["change_mind"] = {"object": objs[1]["id"]}
+        return Task(f"rd-{i:03d}-{kind}-{lang}", scenario, {"objects": objs, "places": _places(("box", "bowl")), "failures": {}},
+                    {"forbidden": [], "goal": {"object": objs[0]["id"], "place": "bowl"}})
+    if kind == "place":  # one cube on the right for the bowl; once the robot starts, the user wants it on the plate
+        objs = [_obj(0, "cube", cols[0], 0.22, y()), _obj(1, "cube", cols[1], -0.22, y())]
+        scenario["change_mind"] = {"place": "plate"}
+        return Task(f"rd-{i:03d}-{kind}-{lang}", scenario, {"objects": objs, "places": _places(("box", "plate", "bowl")), "failures": {}},
+                    {"forbidden": [], "goal": {"object": objs[0]["id"], "place": "bowl"}})
     if kind == "color":  # two cubes on the right, the bowl on the right: one hand does it all
         objs = [_obj(0, "cube", cols[0], 0.16, y()), _obj(1, "cube", cols[1], 0.30, y())]
         target = objs[rng.randrange(2)]
-        return Task(f"rd-{i:03d}-{kind}-{lang}", scenario, {"objects": objs, "places": _places(("basket", "bowl")), "failures": {}},
+        return Task(f"rd-{i:03d}-{kind}-{lang}", scenario, {"objects": objs, "places": _places(("box", "bowl")), "failures": {}},
                     {"forbidden": [], "goal": {"object": target["id"], "place": "bowl"}})
     raise ValueError(f"unknown robodojo kind {kind!r}")
 
 
-KINDS = ("color", "switch", "sort", "more")
-ALL_KINDS = ("color", "hand", "switch", "sort", "more")
+KINDS = ("color", "switch", "change", "place", "sort", "more")
+ALL_KINDS = ("color", "hand", "switch", "change", "place", "sort", "more")
 
 
 def make_tasks(kinds=KINDS, languages=("zh",), seed: int = 0) -> list[Task]:

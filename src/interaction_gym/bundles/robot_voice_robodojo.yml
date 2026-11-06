@@ -9,7 +9,7 @@
 - extends: robot_voice_bimanual
 
 - id: tasks
-  config: {robodojo: true, languages: [zh], n: 4}
+  config: {robodojo: true, languages: [zh]}
 
 - id: world  # (a patch replaces the whole config)
   config:
