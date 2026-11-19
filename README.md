@@ -9,6 +9,11 @@ InteractionGym is a set of closed-loop environments for **training and evaluatin
 
 Status: research code, version 0.1.0; APIs may still change. **Demo and example episodes:** https://yinhongliu.com/InteractionGym/ (source in [demo/](demo/))
 
+## News
+
+- **2026-11-19.** [vllm-project/vllm-omni#8485](https://github.com/vllm-project/vllm-omni/pull/8485) is merged: input-clocked (lockstep) duplex sessions, the server-side protocol InteractionGym's virtual-time simulation is built on, are now part of vLLM-Omni `main` ([`5363d0b5a`](https://github.com/vllm-project/vllm-omni/commit/5363d0b5a3378dffb7f095c6c9e2970bfeef2919)). Upstream has the protocol, not yet the models: no shipped model opts in, and the token trace and the Thinker-only path are still ours, so the [install below](#agent-server-vllm-omni--our-patch-required-for-full-duplex-agents) keeps the patch until a release contains #8485 and the opt-ins are upstream too (the next PRs).
+- **2026-10-13.** [vllm-project/vllm-omni#8638](https://github.com/vllm-project/vllm-omni/pull/8638) is merged (MiniCPM-o's per-session audio feature extractor, in vllm-omni 0.32.0 and later).
+
 ## Install
 
 Python 3.12 with [uv](https://docs.astral.sh/uv/):
@@ -23,7 +28,7 @@ Optional extras are `vllm-omni`, `tau`, `automationbench` and `fdbench` (Full-Du
 ### Agent server: vLLM-Omni + our patch (required for full-duplex agents)
 
 > [!IMPORTANT]
-> Stock vLLM-Omni does **not** have what InteractionGym needs: lockstep (input-clocked) sessions, the token trace, Thinker-only MiniCPM-o, and the per-session feature-extractor fix. Install `vllm-omni==0.31.0rc1` in its own environment and apply our patch before serving any agent.
+> Stock vLLM-Omni releases do **not** have what InteractionGym needs: lockstep (input-clocked) sessions, the token trace, Thinker-only MiniCPM-o, and the per-session feature-extractor fix. vLLM-Omni `main` has the lockstep protocol since 2026-11-19 ([#8485](https://github.com/vllm-project/vllm-omni/pull/8485)), but no shipped model opts into it yet, and the token trace and the Thinker-only path are not upstream, so a server still needs the patch. Install `vllm-omni==0.31.0rc1` in its own environment and apply our patch before serving any agent.
 
 ```bash
 python3.12 -m venv ~/envs/omni
@@ -32,7 +37,7 @@ python3.12 -m venv ~/envs/omni
 python3 scripts/apply_vllm_omni_patch.py --python ~/envs/omni/bin/python      # --status to check, --revert to undo
 ```
 
-The patch carries open upstream PRs ([vllm-omni#8485](https://github.com/vllm-project/vllm-omni/pull/8485), [#8638](https://github.com/vllm-project/vllm-omni/pull/8638)) and follow-ups; each part is dropped once it is merged and released. Supported bases (0.31.0rc1, or a source checkout of main `61cae20d`), CUDA pins and other install pitfalls: [patches/vllm-omni/README.md](patches/vllm-omni/README.md). Reinstalling vLLM-Omni removes the patch; apply it again.
+Two of the patch's six parts are upstream now: the lockstep protocol ([vllm-omni#8485](https://github.com/vllm-project/vllm-omni/pull/8485), merged 2026-11-19, not in a release yet) and the per-session feature extractor ([#8638](https://github.com/vllm-project/vllm-omni/pull/8638), merged, in 0.32.0+). The token trace, the MiniCPM-o and Qwen3-Omni input-clock opt-ins (the follow-up PRs, to be opened next) and the Thinker-only path are not. A part is dropped when the patch moves to a base that contains it. Supported bases (0.31.0rc1, or a source checkout of main `61cae20d`), CUDA pins and other install pitfalls: [patches/vllm-omni/README.md](patches/vllm-omni/README.md). Reinstalling vLLM-Omni removes the patch; apply it again.
 
 ## Quick start (no GPU)
 

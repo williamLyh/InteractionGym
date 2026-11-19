@@ -260,6 +260,11 @@
 
 
 ### Changed
+- **vLLM-Omni upstream status.** [vllm-omni#8485](https://github.com/vllm-project/vllm-omni/pull/8485) (input-clocked lockstep sessions, patch part 01) was merged
+  into vLLM-Omni `main` on 2026-11-19 (`5363d0b5a`); [#8638](https://github.com/vllm-project/vllm-omni/pull/8638) (part 05) on 2026-10-13, released in 0.32.0. The README
+  has a News section; the patch README records both, the differences between the merged #8485 and the `eacc510a`
+  revision the patch carries (the adapter works with both), and why the patch is still needed (no release contains
+  #8485; the model opt-ins, the token trace and the Thinker-only path are not upstream).
 - **Voice packs keep only clips whose labels hold** (r12 trajectory review): a recorded backchannel only if its words
   are a minimal listening token (`user.is_listening_token`: "mm-hmm", "yeah", "嗯嗯", "对对"; clip-bank
   "backchannels" were often replies, "Well said.", "应该没错"); a recorded aside only if marked `"to": "other"`

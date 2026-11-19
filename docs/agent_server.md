@@ -95,13 +95,15 @@ The server features `VllmOmniDuplexAgent` uses beyond stock vLLM-Omni come in on
 of upstream main at `61cae20d` is next to it). It contains:
 
 - input-clocked lockstep, `session.extra_body.clock = "input"`, and `extra_body.silence_continuation = false`:
-  upstream PR [vllm-project/vllm-omni#8485](https://github.com/vllm-project/vllm-omni/pull/8485) as revised after
-  review (the adapter's input-clocked mode, including the resend of refused inputs, depends on it);
+  upstream PR [vllm-project/vllm-omni#8485](https://github.com/vllm-project/vllm-omni/pull/8485), merged into vLLM-Omni `main` on 2026-11-19
+  ([`5363d0b5a`](https://github.com/vllm-project/vllm-omni/commit/5363d0b5a3378dffb7f095c6c9e2970bfeef2919); not in a release yet). The patch carries the PR's `eacc510a` revision; the merged one differs
+  in details listed in the patch README ("Merged #8485 vs. part 01"), and the adapter's input-clocked mode, including the
+  resend of refused inputs, works with both;
 - the per-unit token trace, `session.extra_body.trace_tokens = true` (lockstep sessions only), which also needs
   `duplex_session.enable_debug_events: true` in the deploy YAML; MiniCPM-o 4.5's and Qwen3-Omni's opt-in to the
   input clock (follow-ups of #8485, not opened yet);
 - MiniCPM-o 4.5's per-session audio feature extractor, upstream PR
-  [vllm-project/vllm-omni#8638](https://github.com/vllm-project/vllm-omni/pull/8638);
+  [vllm-project/vllm-omni#8638](https://github.com/vllm-project/vllm-omni/pull/8638) (merged 2026-10-13, in vllm-omni 0.32.0 and later);
 - MiniCPM-o 4.5's Thinker-only text sessions and the `minicpmo_4_5_thinker` pipeline for the one-GPU deployment
   (InteractionGym only, not upstream).
 
@@ -112,7 +114,7 @@ optional plugin hooks); sessions that do not opt in behave exactly as on stock v
 
 ### Lockstep (input-clocked) duplex sessions
 
-Opt in per session in the first `session.update`: `session.extra_body.clock = "input"`. The contract below is that of PR #8485 as revised after review (the authoritative text is `docs/serving/realtime_duplex_api.md` → *Input-clocked sessions* in vLLM-Omni with the patch; the source-checkout patch adds it). Then:
+Opt in per session in the first `session.update`: `session.extra_body.clock = "input"`. The contract below is that of PR #8485 as carried by the patch (the authoritative text is `docs/serving/realtime_duplex_api.md` → *Input-clocked sessions*, on upstream `main` since the PR was merged on 2026-11-19, and added by the source-checkout patch before that). Then:
 
 - The server never invents input: there is no wall-clock silence continuation (this implies `silence_continuation: false`). If the client sends nothing, model time does not advance and nothing is emitted. Idle handling is that of any duplex session (`idle_timeout_s` and the lease's `idle_ttl_s`, 300 s by default): a simulated user that pauses longer is released like any idle client.
 - Every `input_audio_buffer.append`, `input_audio_buffer.commit` and `response.create` gets exactly one acknowledgement, in input order:

@@ -4,6 +4,14 @@
 one patch per supported vLLM-Omni base: install vLLM-Omni, apply one patch, and the server has every feature
 InteractionGym uses. When an upstream PR is merged and released, the matching part is removed from the patch.
 
+**Status, 2026-11-19.** Part 01, the lockstep protocol, is upstream: [#8485](https://github.com/vllm-project/vllm-omni/pull/8485) was merged into vLLM-Omni `main`
+as [`5363d0b5a`](https://github.com/vllm-project/vllm-omni/commit/5363d0b5a3378dffb7f095c6c9e2970bfeef2919) (squash of 20 commits). No release contains it yet (0.34.0rc1 was tagged the day before),
+and upstream has no model that opts in: a `clock: "input"` session on a stock `main` server is refused with
+`input_clock_unsupported`. So the patch stays as it is until a release carries #8485 and parts 03-04 are upstream too;
+the next patch will be built on that base with parts 01 and 05 dropped. Part 05 ([#8638](https://github.com/vllm-project/vllm-omni/pull/8638)) has been upstream since
+2026-10-13 and is in vllm-omni 0.32.0 and later. The merged #8485 is the patch's revision `eacc510a` plus the review
+rounds of October and November; the client-visible differences are listed under "Merged #8485 vs. part 01" below.
+
 | file | for |
 |---|---|
 | `vllm_omni-0.31.0rc1-interactiongym.patch` | **vllm-omni 0.31.0rc1 from PyPI** (with `vllm==0.31.0`), applied to site-packages. Also applies to a checkout of tag `v0.31.0rc1`. Package files only. |
@@ -30,11 +38,11 @@ Both combined patches make the same change to `vllm_omni/` (27 files); only the 
 
 | part | what it adds | upstream | remove when |
 |---|---|---|---|
-| 01 `input-clock` | `extra_body.silence_continuation` (`false`: the server never feeds the model silence of its own); input-clocked sessions, `extra_body.clock: "input"`: model time advances only with client input, and every append / commit / `response.create` gets one `input_audio_buffer.processed` after all of its outputs; refused inputs are acknowledged (`decision: "rejected"`, `reason`), so the adapter can resend them; per-unit `units[]` with `listen` / `speak` / `timed_out` ...; the unit timeouts; the `DuplexModelPlugin` hooks (`supports_input_clock`, `unit_decision`, `unit_output_complete`) | [vllm-project/vllm-omni#8485](https://github.com/vllm-project/vllm-omni/pull/8485) (open), head `eacc510a` = fork `williamLyh/vllm-omni` branch `duplex-input-clock` | #8485 is merged and released |
+| 01 `input-clock` | `extra_body.silence_continuation` (`false`: the server never feeds the model silence of its own); input-clocked sessions, `extra_body.clock: "input"`: model time advances only with client input, and every append / commit / `response.create` gets one `input_audio_buffer.processed` after all of its outputs; refused inputs are acknowledged (`decision: "rejected"`, `reason`), so the adapter can resend them; per-unit `units[]` with `listen` / `speak` / `timed_out` ...; the unit timeouts; the `DuplexModelPlugin` hooks (`supports_input_clock`, `unit_decision`, `unit_output_complete`) | [vllm-project/vllm-omni#8485](https://github.com/vllm-project/vllm-omni/pull/8485), **merged 2026-11-19** as [`5363d0b5a`](https://github.com/vllm-project/vllm-omni/commit/5363d0b5a3378dffb7f095c6c9e2970bfeef2919) on `main`; not in a release yet. The part here is the PR's `eacc510a` revision | the patch moves to a base that contains #8485 |
 | 02 `token-trace` | opt-in per-unit token trace: `extra_body.trace_tokens: true` (input-clocked sessions only) sends one `debug.unit_tokens` per unit with the ids each stage consumed and produced; the server must enable it with `duplex_session.enable_debug_events: true`; MiniCPM-o 4.5 reports its Thinker / Talker ids | follow-up of #8485, not opened yet (fork branch `duplex-input-clock-pr2-v3`) | that PR is merged |
 | 03 `minicpmo-input-clock` | MiniCPM-o 4.5 opts into the input clock: units end where Code2Wav's audio for them ends (`tts_is_last_chunk`), `speak_empty` units, backlog submission | follow-up of #8485, not opened yet (`duplex-input-clock-pr3a-v3`) | that PR is merged |
 | 04 `qwen3-omni-input-clock` | Qwen3-Omni opts in (commit-based turns); unit hooks for Nemotron VoiceChat, PersonaPlex and AURA, which do **not** opt in yet (see below) | follow-up of #8485, not opened yet (`duplex-input-clock-pr3b-v3`) | that PR is merged |
-| 05 `minicpmo-fe-per-session` | each MiniCPM-o duplex session gets its own audio feature extractor (the shared one's log-mel floor leaked between sessions and into the next session's reference voice) | [vllm-project/vllm-omni#8638](https://github.com/vllm-project/vllm-omni/pull/8638) (open), head `2bde5dc0` | #8638 is merged and released |
+| 05 `minicpmo-fe-per-session` | each MiniCPM-o duplex session gets its own audio feature extractor (the shared one's log-mel floor leaked between sessions and into the next session's reference voice) | [vllm-project/vllm-omni#8638](https://github.com/vllm-project/vllm-omni/pull/8638), **merged 2026-10-13** as [`4546c6118`](https://github.com/vllm-project/vllm-omni/commit/4546c6118bff354fee05a5878d917fcfac9d7fe9); in vllm-omni 0.32.0 and later | the patch moves to a base of 0.32.0 or later |
 | 06 `minicpmo-thinker-only` | a session whose output modalities exclude audio ends at Stage 0 (the Thinker): no Talker / Code2Wav work, the transcript comes from the Thinker's tokens; pipeline `minicpmo_4_5_thinker` (Stage 0 only, one GPU) for `examples/serving/reference/configs/minicpmo_4_5_thinker_1gpu.yaml`. Generic part: `DuplexModelPlugin.text_output_stage_id` (opt-in per plugin). Audio sessions are unchanged | InteractionGym only, not proposed upstream | kept until upstream has a text-only duplex path |
 
 Parts 01-04 are taken unchanged from the latest revision of the PR stack: #8485 after review (8 commits), with
@@ -46,6 +54,23 @@ Thinker gave the Talker nothing, instead of a plain `speak`.
 What InteractionGym relies on, and the part that provides it: lockstep acknowledgements and resends of refused
 inputs (01, 03), `silence_continuation: false` (01), the token trace `debug.unit_tokens` (02, 03), the per-session
 feature extractor (05), and Thinker-only text sessions and the one-GPU layout (06).
+
+### Merged #8485 vs. part 01
+
+The merged PR went through two more review rounds after `eacc510a`. The contract is the same; these details differ,
+and `VllmOmniDuplexAgent` is compatible with both:
+
+- A refusal (`decision: "rejected"`) of an append that server VAD split into several segments keeps the segments
+  before the refused one; `audio_end_ms` ends where the kept audio ends. The patch rejects the whole append
+  (`audio_end_ms` unchanged). The adapter resends from `audio_end_ms` either way.
+- `session.resumed` carries `session.input_index`, the number of inputs the session admitted, so a client can tell
+  which of its acknowledgements are still owed.
+- An input-clocked session does not advertise `supports_concurrent_turn_requests` (a commit during a response waits
+  for it).
+- `bad_audio` errors carry the client's `event_id`, also in sessions without the clock; turn detection that cannot
+  read an append refuses it like undecodable audio.
+- `units[]` entries that time out are `{"decision": "timed_out", "reason": "no_progress" | "max_age"}` (same as the
+  patch); the authoritative text is now `docs/serving/realtime_duplex_api.md` → *Input-clocked sessions* on upstream `main`.
 
 ### Not included, or different from earlier builds
 

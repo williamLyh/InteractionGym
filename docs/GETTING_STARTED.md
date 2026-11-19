@@ -155,7 +155,8 @@ IG_AGENT_URL='ws://localhost:8010/v1/realtime?duplex=1' IG_MODEL_DIR=/path/to/mo
 ```
 
 This runs in realtime mode (works on stock vLLM-Omni). `--clock input` (lockstep), `--trace-tokens` and the
-Thinker-only server need the patched vLLM-Omni: install `vllm-omni==0.31.0rc1` (with `vllm==0.31.0`) and apply
+Thinker-only server need the patched vLLM-Omni (the lockstep protocol itself is on upstream `main` since
+2026-11-19, vllm-omni#8485, but no release has it and no upstream model opts in yet): install `vllm-omni==0.31.0rc1` (with `vllm==0.31.0`) and apply
 `patches/vllm-omni/vllm_omni-0.31.0rc1-interactiongym.patch`:
 
 ```bash
