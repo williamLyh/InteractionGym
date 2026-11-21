@@ -344,13 +344,10 @@ class _PolicyPort(Node):
         return [], None
 
 
-def _mix(env: "Env", segs, a: int, b: int):
-    """Mixed microphone audio for [a, b): playing audio segments + background tracks."""
+def _dry(segs, a: int, b: int, sr: int, n: int) -> list[float]:
+    """The audio segments among ``segs`` playing during [a, b), summed into ``n`` samples at ``sr``."""
     from .audio import Audio  # core stays free of media dependencies unless audio is used
-    from array import array
 
-    sr = env.agent.sr
-    n = round((b - a) * sr / 1000)
     acc = [0.0] * n
     for seg in segs:
         if not isinstance(seg.data, Audio) or seg.end <= a or seg.t0 >= b:
@@ -360,10 +357,47 @@ def _mix(env: "Env", segs, a: int, b: int):
         off = round((max(a, seg.t0) - a) * sr / 1000)
         for i, v in enumerate(part[: n - off]):
             acc[off + i] += v
+    return acc
+
+
+def _mix(env: "Env", segs, a: int, b: int):
+    """Mixed microphone audio for [a, b): playing audio segments + background tracks; through the room when the
+    episode has one (``Env.room``: the user's voice, surrounding noises and the echo of the agent's own playback)."""
+    from .audio import Audio
+    from array import array
+
+    sr = env.agent.sr
+    n = round((b - a) * sr / 1000)
+    if env.room is not None:
+        acc = _room_mix(env, segs, a, b, sr, n)
+    else:
+        acc = _dry(segs, a, b, sr, n)
     for bg in env.background:
         for i, v in enumerate(bg.slice(a, b)):
             acc[i] += v
     return Audio(array("h", (max(-32768, min(32767, int(v))) for v in acc)), sr)
+
+
+def _room_mix(env: "Env", segs, a: int, b: int, sr: int, n: int) -> list[float]:
+    """[a, b) through ``env.room`` (``acoustics.RoomMic``): the user's segments from the user's spot or path, noise
+    events of the surroundings from the noise spot, the agent's own segments through the loudspeaker (echo)."""
+    import numpy as np
+
+    from .soundscape import EVENT_TYPES
+
+    st = env.sim.states[env.POLICY]
+    segs = list(segs)
+    around = [s for s in segs if s.kind == "noise" and EVENT_TYPES.get(s.label or "", ("user",))[0] == "surroundings"]
+    voice = [s for s in segs if s not in around]
+    played = None
+    if env.room.echo_h is not None:
+        echo = st.setdefault("echo", {})
+        played = np.array(_dry(echo.values(), a, b, sr, n))
+        for k in [k for k, s in echo.items() if s.end <= a]:
+            del echo[k]
+    y = env.room.render(st.setdefault("room", env.room.init_state()), a, n, np.array(_dry(voice, a, b, sr, n)),
+                        np.array(_dry(around, a, b, sr, n)) if around else None, played)
+    return y.tolist()
 
 
 def _chunk(seg: Segment, a: int, b: int, delivered: int = 0) -> Chunk:
@@ -402,6 +436,7 @@ class Env:
         end_idle_ms: int = 3000,
         peek: bool = False,
         background: list[Background] = (),
+        acoustics: dict | None = None,
     ):
         self.nodes = {**nodes, self.POLICY: _PolicyPort(tuple(agent.obs) + (SESSION,))}
         self.agent = agent
@@ -409,6 +444,10 @@ class Env:
         self.fixed_background = [self._at_rate(bg) for bg in background]
         self.background = list(self.fixed_background)
         self.background_specs: list[dict] = []  # what the episode's background is (also for silence: nothing to mix)
+        # the room the microphone is in (``acoustics.scene`` config; ``task.scenario["acoustics"]`` overrides it per
+        # episode, ``false`` turns it off): None = the dry mix
+        self.acoustics = acoustics
+        self.room = None
         self.log_patterns = log
         self.max_ms = max_ms
         self.end_idle_ms = end_idle_ms
@@ -505,16 +544,34 @@ class Env:
                 self.background_specs += specs
                 self.background += [self._at_rate(bg) for bg in tracks]
 
+    def _episode_room(self, task: Task, seed: int) -> None:
+        """The episode's acoustic scene: the env's ``acoustics`` merged with ``task.scenario["acoustics"]``."""
+        over = task.scenario.get("acoustics")
+        cfg = None if over is False else {**(self.acoustics or {}), **(over or {})} if (self.acoustics or over) else None
+        if cfg is None or not self.agent.audio:
+            self.room = None
+            return
+        from .acoustics import scene
+
+        self.room = scene(cfg, seed, self.agent.sr)
+
     async def reset(self, task: Task, seed: int = 0) -> list[Frame]:
         self.seed = seed
         self._episode_background(task, seed)
+        self._episode_room(task, seed)
         self.sim = Sim(self.nodes, task, seed, self.log_patterns)
         self.sim.put([Frame(SESSION, 0, self.initial_session(task))], src="env")
         await self.sim.advance_to(0)
         return self._drain()
 
     async def step(self, action: list[Frame]) -> tuple[list[Frame], float, bool]:
-        self.sim.put(self._assemble(action), src=self.POLICY)
+        frames = self._assemble(action)
+        if self.room is not None and self.room.echo_h is not None:  # what the device's loudspeaker will play
+            echo = self.sim.states[self.POLICY].setdefault("echo", {})
+            for f in frames:
+                if f.stream == self.agent.out and isinstance(f.data, Segment):
+                    echo[f.data.id] = f.data
+        self.sim.put(frames, src=self.POLICY)
         r0 = self.sim.reward
         t_end = self.sim.t + self.agent.chunk_ms
         await self.sim.advance_to(t_end if self.max_ms is None else min(t_end, self.max_ms))  # never past max_ms

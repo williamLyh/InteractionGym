@@ -2,18 +2,23 @@
 from the device's loudspeaker back into its microphone (echo).
 
 - ``Room``: a floor plan (a polygon, metres, anticlockwise) extruded to a ceiling height, with a material per wall
-  and for the floor and ceiling (names from pyroomacoustics' database, octave bands 125 Hz - 8 kHz). ``LIVING_ROOM``
-  is the one plan for now: an L-shaped living room with an open kitchen nook and a window wall.
+  and for the floor and ceiling (names from pyroomacoustics' database, octave bands 125 Hz - 8 kHz, or a number: an
+  energy absorption for every band, e.g. 0.99 for an open sky) and named spots (where a device sits, where a person
+  is, where a noise comes from). ``ROOMS``: a few sample plans, from a dead bedroom to a tiled bathroom and a roofless
+  courtyard. No schema for floor plans yet: a plan is just this dataclass.
 - ``rir``: the impulse response from a point to a point, by pyroomacoustics' hybrid simulator (image sources for the
-  early reflections, ray tracing for the tail, air absorption). Cached per (room, source, receiver, rate).
-- ``reverberate``: a recording (TTS output, user or agent) convolved with a room response. Post-hoc, on a whole
-  track: the direct path is put back where the dry onset was (timestamps and labels are unchanged) and the active
-  speech level is kept (so ``soundscape``'s SNRs keep their reference, ``SPEECH_DBFS``).
-- ``echo``: the agent's track as the device's microphone picks it up from the device's own loudspeaker: a small
-  loudspeaker's band and soft clipping, the speaker-to-mic response (propagation delay kept), at a signal-to-echo
-  ratio relative to nominal speech.
-- ``mic_track``: the device microphone's track for one episode: reverberant user + echo of the agent (+ any noise).
+  early reflections, ray tracing for the tail, air absorption). Deterministic per seed, cached.
+- ``RoomMic``: one episode's acoustic scene (room, device, the user's spot or path, a noise spot, echo or not),
+  rendered window by window as the episode runs (``Env`` with ``acoustics``; tails carry over in a state that forks
+  with the episode), or in one go on whole tracks (``render``). A moving user: responses at points every ``step_m``
+  along the path, cross-faded sample by sample by where the user is (no Doppler: walking speed).
+- ``reverberate`` / ``echo`` / ``mic_track``: the same, post-hoc on whole tracks with a fixed placement.
 - ``rir_stats``: RT60 (from T30), DRR and C50 of a response, to check a room against measured ones.
+
+Levels: the user's voice keeps its level through the room (an AGC'd microphone: ``soundscape``'s SNRs keep their
+reference, ``SPEECH_DBFS``); the echo is set by its signal-to-echo ratio against nominal speech. The direct path of
+voices and noises is put back where the dry onset was, so timestamps and labels do not move; the echo keeps its
+propagation delay.
 
 Needs the ``acoustics`` extra (pyroomacoustics, numpy); imported lazily, the rest of the package does not need it.
 """
@@ -29,25 +34,32 @@ from .audio import Audio, active_level, gain
 from .soundscape import SPEECH_DBFS
 
 Point = tuple[float, float, float]
+Material = str | float
 
 
 @dataclass(frozen=True)
 class Room:
-    """A floor plan extruded to ``height``. ``walls``: one material name for every wall, or one per wall in corner
-    order (wall i runs from corner i to corner i+1). Furniture and people are not modelled as objects: their
-    absorption is folded into the floor (a rug) and ``scattering``."""
+    """A floor plan extruded to ``height``. ``walls``: one material for every wall, or one per wall in corner order
+    (wall i runs from corner i to corner i+1). Furniture and people are not modelled as objects: their absorption is
+    folded into the surfaces (a rug, curtains) and ``scattering``. ``spots``: named points; ``device``, ``user`` and
+    ``noise`` name the default ones."""
 
     name: str
     corners: tuple[tuple[float, float], ...]
     height: float
-    walls: str | tuple[str, ...] = "plasterboard"
-    floor: str = "linoleum_on_concrete"
-    ceiling: str = "ceiling_plasterboard"
+    walls: Material | tuple[Material, ...] = "plasterboard"
+    floor: Material = "linoleum_on_concrete"
+    ceiling: Material = "ceiling_plasterboard"
     scattering: float = 0.3
+    spots: tuple[tuple[str, Point], ...] = ()
+    device: str = ""
+    user: str = ""
+    noise: str = ""
+    about: str = ""
 
-    def wall_materials(self) -> tuple[str, ...]:
+    def wall_materials(self) -> tuple[Material, ...]:
         n = len(self.corners)
-        w = (self.walls,) * n if isinstance(self.walls, str) else tuple(self.walls)
+        w = (self.walls,) * n if isinstance(self.walls, (str, int, float)) else tuple(self.walls)
         assert len(w) == n, f"{self.name}: {len(w)} wall materials for {n} walls"
         return w
 
@@ -60,9 +72,50 @@ class Room:
                 inside = not inside
         return inside and 0 < z < self.height
 
+    def spot(self, where) -> Point:
+        """A point for ``where``: a spot name or coordinates."""
+        if isinstance(where, str):
+            d = dict(self.spots)
+            if where not in d:
+                raise KeyError(f"{self.name} has no spot {where!r}; its spots are {', '.join(d)}")
+            return d[where]
+        p = tuple(float(v) for v in where)
+        assert len(p) == 3, f"a point is (x, y, z), got {where!r}"
+        return p
+
+    def placement(self, device=None, user=None) -> Placement:
+        """Where the device's microphone and loudspeaker are and where the user is. ``device``: a spot, a point, or
+        ``"held"`` (a phone in the user's hand, ~30 cm from the mouth); ``user``: a spot or a point."""
+        u = self.spot(user or self.user)
+        if device == "held":
+            mic = self._near(u, (0.25, 0.0, -0.15))
+        else:
+            mic = self.spot(device or self.device)
+        return Placement(mic=mic, speaker=self._near(mic, (0.0, 0.1, 0.0)), user=u)
+
+    def _near(self, p: Point, d: Point) -> Point:
+        """``p`` moved by ``d``, or by ``d`` turned about the vertical, whichever keeps it inside the room."""
+        for sx, sy in ((1, 1), (-1, -1), (1, -1), (-1, 1)):
+            for dx, dy in ((d[0], d[1]), (d[1], d[0])):
+                q = (p[0] + sx * dx, p[1] + sy * dy, p[2] + d[2])
+                if self.contains(q):
+                    return q
+        raise ValueError(f"{self.name}: no room next to {p}")
+
+
+@dataclass(frozen=True)
+class Placement:
+    """Where things are in the room: the device (its microphone and its loudspeaker) and the user's mouth / ears."""
+
+    mic: Point = (1.5, 1.2, 0.8)  # a phone / smart speaker on the coffee table
+    speaker: Point = (1.5, 1.3, 0.8)  # the device's loudspeaker, 10 cm from its microphone
+    user: Point = (3.5, 1.6, 1.2)  # seated on the sofa, ~2 m away
+
+
+# ---------------------------------------------------------------- sample floor plans
 
 # An L-shaped living room (6 x 3 m, plus a 3.5 x 2 m kitchen nook), 2.6 m ceiling, ~42 m^2 floor. The east wall is a
-# window; a rug and soft furniture cover the floor (``carpet_cotton``). RT60 ~0.5-0.55 s (furnished living rooms
+# window, the kitchen wall tiled; a rug and soft furniture cover the floor. RT60 ~0.55 s (furnished living rooms
 # measure 0.3-0.6 s); DRR ~-10 dB at the default 2 m.
 #
 #   y 5 +--------+
@@ -77,23 +130,71 @@ LIVING_ROOM = Room(
     height=2.6,
     walls=("plasterboard", "glass_window", "plasterboard", "plasterboard", "ceramic_tiles", "plasterboard"),
     floor="carpet_cotton",
+    spots=(("coffee_table", (1.5, 1.2, 0.8)), ("tv_stand", (0.3, 1.5, 0.6)), ("kitchen_counter", (0.4, 4.4, 0.95)),
+           ("sofa", (3.5, 1.6, 1.2)), ("armchair", (1.2, 2.6, 1.1)), ("kitchen", (1.5, 4.3, 1.6)),
+           ("window", (5.5, 1.5, 1.6)), ("tv", (0.3, 1.5, 1.0))),
+    device="coffee_table", user="sofa", noise="tv",
+    about="L-shaped living room with a kitchen nook, rug and sofa; RT60 ~0.55 s",
 )
 
+ROOMS: dict[str, Room] = {r.name: r for r in (
+    LIVING_ROOM,
+    # a thick carpet, curtains, a wardrobe and a bed: the deadest room of a home
+    Room(name="bedroom", corners=((0.0, 0.0), (3.6, 0.0), (3.6, 3.2), (0.0, 3.2)), height=2.5,
+         walls=("curtains_cotton_0.5", "wooden_lining", "curtains_velvet", "plasterboard"), floor="carpet_hairy",
+         ceiling="plasterboard", scattering=0.5,
+         spots=(("nightstand", (0.4, 0.5, 0.6)), ("desk", (3.2, 2.8, 0.8)), ("bed", (1.4, 1.0, 0.8)),
+                ("at_desk", (3.0, 2.5, 1.2)), ("door", (3.3, 0.3, 1.6)), ("hallway", (3.4, 0.2, 1.0))),
+         device="nightstand", user="bed", noise="hallway",
+         about="carpeted bedroom with curtains and a wardrobe; RT60 ~0.35 s"),
+    # a tiled splashback, wooden cabinets, a window with blinds, appliances (scattering): hard and lively
+    Room(name="kitchen", corners=((0.0, 0.0), (3.2, 0.0), (3.2, 4.0), (0.0, 4.0)), height=2.5,
+         walls=("ceramic_tiles", "wooden_lining", "plasterboard", "blinds_half_open"), floor="linoleum_on_concrete",
+         ceiling="plasterboard", scattering=0.6,
+         spots=(("counter", (0.4, 2.0, 0.95)), ("table", (2.2, 3.2, 0.75)), ("stove", (2.7, 0.6, 1.6)),
+                ("at_table", (2.0, 2.8, 1.2)), ("sink", (0.5, 3.4, 1.6)), ("hood", (2.8, 0.3, 1.8))),
+         device="counter", user="stove", noise="hood",
+         about="kitchen with a tiled wall and cabinets; RT60 ~0.7 s"),
+    # tiles everywhere but the door: the most reverberant room of a home
+    Room(name="bathroom", corners=((0.0, 0.0), (2.2, 0.0), (2.2, 2.6), (0.0, 2.6)), height=2.4,
+         walls=("ceramic_tiles", "wooden_door", "ceramic_tiles", "ceramic_tiles"), floor="ceramic_tiles",
+         ceiling="plasterboard", scattering=0.3,
+         spots=(("shelf", (0.2, 1.3, 1.2)), ("sink", (1.0, 0.4, 1.6)), ("shower", (1.7, 2.1, 1.7)),
+                ("shower_head", (1.8, 2.3, 2.0))),
+         device="shelf", user="sink", noise="shower_head",
+         about="tiled bathroom; RT60 ~1.6 s"),
+    # a large open-plan office: absorbing ceiling, carpet tiles, glass facades
+    Room(name="open_office", corners=((0.0, 0.0), (12.0, 0.0), (12.0, 8.0), (0.0, 8.0)), height=3.0,
+         walls=("glass_window", "plasterboard", "glass_window", "plasterboard"), floor="carpet_tufted_9.5mm",
+         ceiling="ceiling_fibre_absorber", scattering=0.5,
+         spots=(("desk", (3.0, 3.0, 0.75)), ("at_desk", (3.0, 2.6, 1.2)), ("next_desk", (4.6, 3.2, 1.2)),
+                ("meeting_table", (9.5, 6.0, 1.2)), ("coworkers", (6.0, 4.5, 1.2))),
+         device="desk", user="at_desk", noise="coworkers",
+         about="12 x 8 m open-plan office with an absorbing ceiling; RT60 ~0.5 s, long distances"),
+    # semi-open: four brick facades and no roof (the sky absorbs everything)
+    Room(name="courtyard", corners=((0.0, 0.0), (10.0, 0.0), (10.0, 8.0), (0.0, 8.0)), height=8.0,
+         walls="brickwork", floor="concrete_floor", ceiling=0.99, scattering=0.3,
+         spots=(("bench", (3.0, 3.0, 0.5)), ("on_bench", (3.4, 3.0, 1.1)), ("far_corner", (8.5, 6.5, 1.6)),
+                ("gate", (9.8, 4.0, 1.5))),
+         device="bench", user="on_bench", noise="gate",
+         about="roofless brick courtyard (semi-open space): echoes between the facades, no ceiling; RT60 ~1.3 s"),
+)}
 
-@dataclass(frozen=True)
-class Placement:
-    """Where things are in the room: the device (its microphone and its loudspeaker) and the user's mouth / ears."""
 
-    mic: Point = (1.5, 1.2, 0.8)  # a phone / smart speaker on the coffee table
-    speaker: Point = (1.5, 1.3, 0.8)  # the device's loudspeaker, 10 cm from its microphone
-    user: Point = (3.5, 1.6, 1.2)  # seated on the sofa, ~2 m away
+def room(name_or_room) -> Room:
+    if isinstance(name_or_room, Room):
+        return name_or_room
+    if name_or_room not in ROOMS:
+        raise KeyError(f"no room {name_or_room!r}; the sample rooms are {', '.join(ROOMS)}")
+    return ROOMS[name_or_room]
 
 
-PLACEMENT = Placement()
+PLACEMENT = LIVING_ROOM.placement()
 
 SR = 16000
 ISM_ORDER = 3  # image sources up to this order for the early part; ray tracing does the tail
 N_RAYS = 10000
+STEP_M = 0.3  # a moving source: one response every this many metres along its path
 
 
 def _np():
@@ -105,7 +206,7 @@ def _np():
     return np, pra
 
 
-@lru_cache(maxsize=256)
+@lru_cache(maxsize=1024)
 def _rir(room: Room, src: Point, rcv: Point, sr: int, seed: int):
     np, pra = _np()
     for p, what in ((src, "source"), (rcv, "receiver")):
@@ -153,6 +254,31 @@ def _convolve(x, h):
     return fftconvolve(x, h)
 
 
+@lru_cache(maxsize=8)
+def _pink(sr: int, level: float = SPEECH_DBFS, seconds: float = 2.0):
+    """Seeded pink noise at an RMS of ``level`` dBFS: the speech-like probe that calibrates the gains."""
+    np, _ = _np()
+    rng = np.random.default_rng(0)
+    n = round(seconds * sr)
+    spec = np.fft.rfft(rng.standard_normal(n))
+    spec[1:] /= np.sqrt(np.arange(1, len(spec)))
+    x = np.fft.irfft(spec, n)
+    x *= 32768 * 10 ** (level / 20) / np.sqrt(np.mean(x ** 2))
+    x.setflags(write=False)
+    return x
+
+
+def _rms(x) -> float:
+    np, _ = _np()
+    return float(np.sqrt(np.mean(np.asarray(x) ** 2)))
+
+
+def _unity(h, sr: int):
+    """``h`` scaled so that speech-like noise comes out at the level it went in (an AGC'd microphone)."""
+    x = _pink(sr)
+    return h * (_rms(x) / _rms(_convolve(x, h)[: len(x)]))
+
+
 def reverberate(audio: Audio, room: Room = LIVING_ROOM, src: Point = PLACEMENT.user, rcv: Point = PLACEMENT.mic,
                 tail: bool = True, keep_level: bool = True, seed: int = 0) -> Audio:
     """``audio`` as heard at ``rcv`` when played at ``src`` in ``room``. The direct path stays where the dry samples
@@ -179,19 +305,41 @@ def _headroom(y) -> float:
     return 1.0 if peak <= 32000 else 32000 / peak
 
 
-def loudspeaker(audio: Audio, low_hz: float = 200.0, high_hz: float = 7000.0, drive: float = 1.5) -> Audio:
-    """``audio`` through a small device loudspeaker: little below ``low_hz`` or above ``high_hz`` (2nd-order
-    Butterworth band-pass) and soft clipping (tanh; ``drive`` > 1 clips harder at full scale)."""
-    np, _ = _np()
-    from scipy.signal import butter, sosfilt
+SPEAKER_BAND = (200.0, 7000.0)  # a small device loudspeaker: little below / above (Hz)
+SPEAKER_DRIVE = 1.5  # soft clipping (tanh): > 1 clips harder at full scale
 
+
+def _speaker_sos(sr: int):
+    from scipy.signal import butter
+
+    return butter(2, [SPEAKER_BAND[0], min(SPEAKER_BAND[1], 0.45 * sr)], btype="bandpass", fs=sr, output="sos")
+
+
+def _speaker(x, sos, zi=None):
+    """Float samples (int16 scale) through the loudspeaker: band-pass then soft clipping. Returns (y, zi)."""
+    np, _ = _np()
+    from scipy.signal import sosfilt
+
+    if zi is None:
+        y = sosfilt(sos, x / 32768)
+    else:
+        y, zi = sosfilt(sos, x / 32768, zi=zi)
+    return np.tanh(SPEAKER_DRIVE * y) / math.tanh(SPEAKER_DRIVE) * 32767, zi
+
+
+def loudspeaker(audio: Audio) -> Audio:
+    """``audio`` through a small device loudspeaker: little below / above ``SPEAKER_BAND`` (2nd-order Butterworth
+    band-pass) and soft clipping (tanh)."""
     if not len(audio):
         return audio
-    high_hz = min(high_hz, 0.45 * audio.sr)
-    sos = butter(2, [low_hz, high_hz], btype="bandpass", fs=audio.sr, output="sos")
-    x = sosfilt(sos, _to_np(audio) / 32768)
-    y = np.tanh(drive * x) / math.tanh(drive)
-    return _from_np(y * 32767, audio.sr)
+    return _from_np(_speaker(_to_np(audio), _speaker_sos(audio.sr))[0], audio.sr)
+
+
+def _echo_path(h, sr: int, ser_db: float, ref_dbfs: float = SPEECH_DBFS):
+    """``h`` (speaker to mic, delay kept) scaled so that nominal speech played through the loudspeaker arrives
+    ``ser_db`` below ``ref_dbfs``."""
+    y = _convolve(_speaker(_pink(sr, ref_dbfs), _speaker_sos(sr))[0], h)[: len(_pink(sr, ref_dbfs))]
+    return h * (32768 * 10 ** ((ref_dbfs - ser_db) / 20) / _rms(y))
 
 
 def echo(agent: Audio, room: Room = LIVING_ROOM, placement: Placement = PLACEMENT, ser_db: float = 0.0,
@@ -238,6 +386,151 @@ def mic_track(user: Audio, agent: Audio | None = None, room: Room = LIVING_ROOM,
     if noise is not None:
         parts.append(noise)
     return mix(*parts)[: len(user)]
+
+
+# ---------------------------------------------------------------- one episode's scene, rendered as it runs
+
+
+def _dist(p: Point, q: Point) -> float:
+    return math.dist(p, q)
+
+
+def _path(room: Room, user) -> tuple[tuple[int, Point], ...]:
+    """The user's position over time as waypoints ``((t_ms, point), ...)``: a spot or a point (standing still), or a
+    list of waypoints ``{"t": ms, "at": spot | point}`` / ``(ms, spot | point)``; linear in between, still before
+    the first and after the last."""
+    if user is None or isinstance(user, str) or (len(user) == 3 and all(isinstance(v, (int, float)) for v in user)):
+        return ((0, room.spot(user or room.user)),)
+    wps = []
+    for w in user:
+        t, at = (w["t"], w["at"]) if isinstance(w, dict) else w
+        wps.append((int(t), room.spot(at)))
+    assert wps and all(a[0] < b[0] for a, b in zip(wps, wps[1:])), f"waypoint times must increase: {user!r}"
+    return tuple(wps)
+
+
+class RoomMic:
+    """One episode's acoustic scene and its renderer. ``user``: a spot, a point or a path (``_path``); ``device``: a
+    spot, a point or ``"held"``; ``noise``: where surrounding noises (a TV, a door, someone else talking) come from;
+    ``echo_ser_db``: the device plays the agent out loud at this signal-to-echo ratio (None: a headset)."""
+
+    def __init__(self, room_: Room | str = LIVING_ROOM, device=None, user=None, noise=None, echo_ser_db: float | None = None,
+                 sr: int = SR, seed: int = 0, step_m: float = STEP_M):
+        np, _ = _np()
+        self.room = room(room_)
+        self.sr, self.seed, self.echo_ser_db, self.step_m = sr, seed, echo_ser_db, step_m
+        self.path = _path(self.room, user)
+        if device == "held":  # the phone moves with the user: one fixed short response for the whole path
+            self.path = (self.path[0],)
+        first = self.room.placement(device, self.path[0][1])
+        self.mic, self.speaker = first.mic, first.speaker
+        self.device = device or self.room.device
+        # points every step_m along the path; arc length of each waypoint
+        self._wp_t = np.array([t for t, _ in self.path], dtype=float)
+        self._wp_s = np.concatenate([[0.0], np.cumsum([_dist(a[1], b[1]) for a, b in zip(self.path, self.path[1:])])])
+        length = float(self._wp_s[-1])
+        k = max(1, math.ceil(length / step_m - 1e-9)) if length > 0 else 0
+        self._arcs = np.linspace(0.0, length, k + 1) if k else np.array([0.0])
+        self.points = [self._at_arc(s) for s in self._arcs]
+        self.user_h = [self._voice_h(p) for p in self.points]
+        self.noise_at = self.room.spot(noise or self.room.noise)
+        self.noise_h = self._voice_h(self.noise_at)
+        self.echo_h = None
+        if echo_ser_db is not None:
+            self.echo_h = _echo_path(rir(self.room, self.speaker, self.mic, sr, seed), sr, echo_ser_db)
+            self._sos = _speaker_sos(sr)
+        self._len = max(len(h) for h in self.user_h + [self.noise_h] + ([self.echo_h] if self.echo_h is not None else []))
+
+    def _voice_h(self, p: Point):
+        h = rir(self.room, p, self.mic, self.sr, self.seed)
+        return _unity(h[direct_index(h):], self.sr)
+
+    def _at_arc(self, s: float) -> Point:
+        np, _ = _np()
+        i = int(np.searchsorted(self._wp_s, s, side="right")) - 1
+        if i >= len(self.path) - 1:
+            return self.path[-1][1]
+        a, b = self.path[i][1], self.path[i + 1][1]
+        seg = self._wp_s[i + 1] - self._wp_s[i]
+        f = 0.0 if seg <= 0 else (s - self._wp_s[i]) / seg
+        return tuple(round(x + f * (y - x), 4) for x, y in zip(a, b))
+
+    @property
+    def moving(self) -> bool:
+        return len(self.points) > 1
+
+    def spec(self) -> dict:
+        """What the scene is, for the trajectory: room, positions, path, echo, and the user-to-mic figures."""
+        d = {"room": self.room.name, "device": self.device, "mic": list(self.mic), "user": [list(p) for _, p in self.path],
+             "noise": list(self.noise_at), "echo_ser_db": self.echo_ser_db, "seed": self.seed}
+        if len(self.path) > 1:
+            d["path_ms"] = [t for t, _ in self.path]
+            d["path_points"] = len(self.points)
+        h = rir(self.room, self.path[0][1], self.mic, self.sr, self.seed)
+        d["user_to_mic"] = rir_stats(h, self.sr)
+        return d
+
+    def init_state(self) -> dict:
+        """The renderer's per-episode state: the tails still to come, the loudspeaker filter's memory."""
+        np, _ = _np()
+        st = {"acc": np.zeros(0)}
+        if self.echo_h is not None:
+            st["zi"] = np.zeros((self._sos.shape[0], 2))
+        return st
+
+    def _u(self, t0_ms: float, n: int):
+        """Fractional index into ``points`` for each of ``n`` samples from ``t0_ms``."""
+        np, _ = _np()
+        t = t0_ms + np.arange(n) * 1000 / self.sr
+        s = np.interp(t, self._wp_t, self._wp_s)
+        return np.interp(s, self._arcs, np.arange(len(self._arcs), dtype=float))
+
+    def render(self, state: dict, t0_ms: float, n: int, voice=None, noise=None, played=None):
+        """``n`` microphone samples from ``t0_ms``: the dry ``voice`` (the user: speech, its own coughs) through the
+        user's response(s), ``noise`` (surrounding sounds) through the noise spot's, the agent's ``played`` audio
+        through the loudspeaker and the echo path; plus the tails of earlier windows. Float arrays (int16 scale) of
+        ``n`` samples or None. Updates ``state``."""
+        np, _ = _np()
+        y = np.zeros(n + self._len)
+        if voice is not None and voice.any():
+            if not self.moving:
+                y[: n + len(self.user_h[0]) - 1] += _convolve(voice, self.user_h[0])
+            else:
+                u = self._u(t0_ms, n)
+                for k in range(int(u.min()), min(len(self.points) - 1, int(u.max()) + 1) + 1):
+                    w = np.clip(1 - np.abs(u - k), 0, None)
+                    if w.any():
+                        y[: n + len(self.user_h[k]) - 1] += _convolve(voice * w, self.user_h[k])
+        if noise is not None and noise.any():
+            y[: n + len(self.noise_h) - 1] += _convolve(noise, self.noise_h)
+        if self.echo_h is not None:
+            x, state["zi"] = _speaker(played if played is not None else np.zeros(n), self._sos, state["zi"])
+            if x.any():
+                y[: n + len(self.echo_h) - 1] += _convolve(x, self.echo_h)
+        acc = state["acc"]
+        if len(acc):
+            y[: len(acc)] += acc
+        state["acc"] = np.trim_zeros(y[n:], "b")
+        return y[:n]
+
+    def render_tracks(self, user: Audio, agent: Audio | None = None, noise: Audio | None = None) -> Audio:
+        """Post-hoc, in one go: whole tracks on the episode clock (same rate as the scene) to the microphone's track,
+        as long as ``user``."""
+        np, _ = _np()
+        n = len(user)
+        fit = lambda a: None if a is None else np.pad(_to_np(a)[:n], (0, max(0, n - len(a))))
+        return _from_np(self.render(self.init_state(), 0, n, _to_np(user), fit(noise), fit(agent)), self.sr)
+
+
+def scene(cfg: dict, seed: int = 0, sr: int = SR) -> RoomMic:
+    """A ``RoomMic`` from a config dict: ``{"room", "device", "user", "noise", "echo_ser_db", "step_m", "seed"}``
+    (all optional; ``seed`` defaults to the episode's)."""
+    known = {"room", "device", "user", "noise", "echo_ser_db", "step_m", "seed"}
+    unknown = set(cfg) - known
+    if unknown:
+        raise KeyError(f"acoustics: unknown keys {sorted(unknown)}; known: {sorted(known)}")
+    return RoomMic(cfg.get("room", LIVING_ROOM.name), cfg.get("device"), cfg.get("user"), cfg.get("noise"),
+                   cfg.get("echo_ser_db"), sr, int(cfg.get("seed", seed)), float(cfg.get("step_m", STEP_M)))
 
 
 def rir_stats(h, sr: int = SR) -> dict:

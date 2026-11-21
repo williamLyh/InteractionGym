@@ -3,13 +3,18 @@
 ## [Unreleased]
 
 ### Added
-- **Room acoustics** (`interaction_gym.acoustics`, extra `acoustics`: pyroomacoustics): a recording as a microphone
-  across a room hears it, and the agent's playback echoed from the device's loudspeaker into its microphone. One floor
-  plan for now (`LIVING_ROOM`: L-shaped, 2.6 m, RT60 ~0.55 s) and one placement (device on the coffee table, user
-  2 m away). Post-hoc on whole tracks: `reverberate` keeps onsets (the direct path stays where the dry onset was) and
-  the active level; `echo` scales to a signal-to-echo ratio; `mic_track` = reverberant user + echo + background;
-  `rir_stats` gives RT60 / DRR / C50. Deterministic per seed. Not wired into episodes yet;
-  `scripts/room_acoustics.py` renders a user and an agent clip for listening.
+- **Room acoustics** (`interaction_gym.acoustics`, extra `acoustics`: pyroomacoustics): the agent's microphone in a
+  room. Six sample plans (`ROOMS`: bedroom ~0.35 s RT60, living room ~0.55 s, kitchen ~0.7 s, open-plan office,
+  tiled bathroom ~1.6 s, a roofless courtyard), each with named spots (where the device sits, where people are,
+  where noises come from); `device: held` is a phone in the user's hand. In an episode:
+  `--set 'env.acoustics={"room": "kitchen", "user": "sink", "echo_ser_db": 0}'` (or `task.scenario["acoustics"]`,
+  `false` to turn it off): the user's voice from its spot, surrounding noise events from the noise spot, the agent's
+  own playback echoed from the device's loudspeaker (`echo_ser_db`; none = a headset), rendered window by window with
+  the tails carried in the episode state (forks with it; identical to rendering the whole track at once). A moving
+  user: `user: [{t: 0, at: kitchen}, {t: 4000, at: sofa}]` (responses every 0.3 m, cross-faded sample by sample).
+  Onsets and the voice's level are kept, so labels and SNRs are unchanged; the trajectory records the scene
+  (`meta.env.acoustics`). Post-hoc on whole tracks: `reverberate`, `echo`, `mic_track`, `RoomMic.render_tracks`;
+  `scripts/room_acoustics.py` renders clips through every room for listening.
 - `driver.id_sep` (default `/`): the separator of the parts of an episode id (tag, task, `s<seed>`, arm); `--set driver.id_sep='"-"'`
   gives the scripts' flat `task-s0` names, which the viewer pages and the site use as file names.
 - **Recorded turns with real pauses** (`scenario["first_turn"] = {"pieces": [{"audio", "text", "gap_ms"}, ...]}`,

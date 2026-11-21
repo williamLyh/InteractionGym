@@ -117,6 +117,8 @@ def _env_context(env: Env, log: list[Frame]) -> dict:
         out["user_tools"] = user_tools
     if env.background_specs:  # the always-on background (context, no turn): what it is, even when nothing is mixed
         out["background"] = [dict(s) for s in env.background_specs]
+    if getattr(env, "room", None) is not None:  # the room the microphone is in (acoustics)
+        out["acoustics"] = env.room.spec()
     frames = [f for f in log if f.stream == SESSION]
     if not frames:
         return out
