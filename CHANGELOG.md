@@ -3,6 +3,13 @@
 ## [Unreleased]
 
 ### Added
+- **Room acoustics** (`interaction_gym.acoustics`, extra `acoustics`: pyroomacoustics): a recording as a microphone
+  across a room hears it, and the agent's playback echoed from the device's loudspeaker into its microphone. One floor
+  plan for now (`LIVING_ROOM`: L-shaped, 2.6 m, RT60 ~0.55 s) and one placement (device on the coffee table, user
+  2 m away). Post-hoc on whole tracks: `reverberate` keeps onsets (the direct path stays where the dry onset was) and
+  the active level; `echo` scales to a signal-to-echo ratio; `mic_track` = reverberant user + echo + background;
+  `rir_stats` gives RT60 / DRR / C50. Deterministic per seed. Not wired into episodes yet;
+  `scripts/room_acoustics.py` renders a user and an agent clip for listening.
 - `driver.id_sep` (default `/`): the separator of the parts of an episode id (tag, task, `s<seed>`, arm); `--set driver.id_sep='"-"'`
   gives the scripts' flat `task-s0` names, which the viewer pages and the site use as file names.
 - **Recorded turns with real pauses** (`scenario["first_turn"] = {"pieces": [{"audio", "text", "gap_ms"}, ...]}`,
