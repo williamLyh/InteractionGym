@@ -16,6 +16,7 @@ sample). Written to ``--out``:
     ... --all-rooms                       # every sample room at its default spots
     ... --room living_room --walk kitchen@0,sofa@4000   # the user walks from the kitchen to the sofa
     ... --room living_room --device held  # a phone in the user's hand
+    ... --rooms-json rooms.json           # real rooms (scripts/swiss_dwellings_rooms.py), each with a plan.svg
 
 Clips: mono 16-bit WAV, any rate (resampled to ``--sr``); convert an MP3 first (``ffmpeg -i x.mp3 -ac 1 x.wav``).
 """
@@ -70,6 +71,8 @@ def main(argv=None) -> int:
     ap.add_argument("--out", required=True, help="output directory")
     ap.add_argument("--room", default=A.LIVING_ROOM.name, choices=sorted(A.ROOMS))
     ap.add_argument("--all-rooms", action="store_true", help="every sample room, at its default spots")
+    ap.add_argument("--rooms-json", type=Path, default=None,
+                    help="rooms as data (e.g. scripts/swiss_dwellings_rooms.py's output): every one, at its default spots")
     ap.add_argument("--device", default=None, help="a spot of the room, or 'held' (a phone in the user's hand)")
     ap.add_argument("--at", default=None, help="the user's spot (default: the room's)")
     ap.add_argument("--walk", default=None, help="the user's path: spot@ms,spot@ms,... (overrides --at)")
@@ -100,7 +103,15 @@ def main(argv=None) -> int:
             noise = Audio(array("h", (max(-32768, min(32767, round(x))) for x in bg.slice(0, round(total * 1000 / sr)))), sr)
 
     scenes = []
-    if args.all_rooms:
+    if args.rooms_json:
+        for d in json.loads(args.rooms_json.read_text()):
+            scenes.append((d["name"], A.RoomMic(d, args.device, args.at, None, args.echo_ser, sr, args.seed)))
+            if args.walk:
+                try:
+                    scenes.append((d["name"] + "-walk", A.RoomMic(d, args.device, walk(args.walk), None, args.echo_ser, sr, args.seed)))
+                except KeyError as e:  # this room has no such spot
+                    print(f"{d['name']}: no walk ({e})")
+    elif args.all_rooms:
         scenes = [(r, A.RoomMic(r, args.device, None, None, args.echo_ser, sr, args.seed)) for r in sorted(A.ROOMS)]
     else:
         user_at = walk(args.walk) if args.walk else args.at
@@ -111,6 +122,7 @@ def main(argv=None) -> int:
     for name, mic in scenes:
         name += suffix
         st = render(out / name, mic, user_t, agent_t, noise)
+        (out / name / "plan.svg").write_text(A.plan_svg(st))
         summary[name] = st["user_to_mic"]
         print(f"{name:28s} {st['user_to_mic']}")
     (out / "summary.json").write_text(json.dumps(summary, indent=2))

@@ -257,3 +257,15 @@ def test_plan_drawing_in_trajectory_viewer_and_sink(tmp_path):
     sink.out = tmp_path
     sink.write(ep, env, None)
     assert (tmp_path / "rooms" / "x__e.svg").read_text() == svg
+
+
+def test_room_from_plain_data_with_an_outline():
+    d = {"name": "flat-living", "corners": [[0, 0], [4, 0], [4, 3], [0, 3]], "height": 2.5,
+         "walls": ["plasterboard", "glass_window", "plasterboard", "wooden_door"], "floor": "carpet_cotton",
+         "spots": {"shelf": [0.4, 1.5, 0.8], "center": [2.5, 1.5, 1.2]}, "device": "shelf", "user": "center",
+         "noise": "center", "outline": [[[4, 0], [7, 0], [7, 3], [4, 3]]]}
+    r = A.room(d)
+    assert isinstance(r, A.Room) and r.spot("shelf") == (0.4, 1.5, 0.8) and hash(r)
+    s = A.scene({"room": d})
+    assert s.room == r and s.spec()["plan"]["outline"] == [[[4, 0], [7, 0], [7, 3], [4, 3]]]
+    assert 'clip-path="url(#planbox)"' in A.plan_svg(s.spec())

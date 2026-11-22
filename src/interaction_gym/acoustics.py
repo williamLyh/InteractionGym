@@ -56,6 +56,16 @@ class Room:
     user: str = ""
     noise: str = ""
     about: str = ""
+    outline: tuple[tuple[tuple[float, float], ...], ...] = ()  # the rest of the dwelling, for drawing only
+
+    @classmethod
+    def from_dict(cls, d: dict) -> Room:
+        """A room from plain data (JSON): lists become tuples."""
+        t = lambda v: tuple(t(x) for x in v) if isinstance(v, list) else v
+        d = dict(d)
+        if isinstance(d.get("spots"), dict):
+            d["spots"] = tuple((k, tuple(v)) for k, v in d["spots"].items())
+        return cls(**{k: t(v) for k, v in d.items()})
 
     def wall_materials(self) -> tuple[Material, ...]:
         n = len(self.corners)
@@ -182,8 +192,11 @@ ROOMS: dict[str, Room] = {r.name: r for r in (
 
 
 def room(name_or_room) -> Room:
+    """A ``Room``, a sample room's name, or a room as plain data (``Room.from_dict``: e.g. a converted real plan)."""
     if isinstance(name_or_room, Room):
         return name_or_room
+    if isinstance(name_or_room, dict):
+        return Room.from_dict(name_or_room)
     if name_or_room not in ROOMS:
         raise KeyError(f"no room {name_or_room!r}; the sample rooms are {', '.join(ROOMS)}")
     return ROOMS[name_or_room]
@@ -473,6 +486,8 @@ class RoomMic:
         r = self.room
         d["plan"] = {"corners": [list(c) for c in r.corners], "height": r.height, "walls": list(r.wall_materials()),
                      "floor": r.floor, "ceiling": r.ceiling, "spots": {k: list(p) for k, p in r.spots}, "about": r.about}
+        if r.outline:
+            d["plan"]["outline"] = [[list(c) for c in poly] for poly in r.outline]
         return d
 
     def plan_svg(self) -> str:
@@ -609,6 +624,12 @@ def plan_svg(spec: dict, width: int = 720) -> str:
     plan = spec["plan"]
     xs, ys = [c[0] for c in plan["corners"]], [c[1] for c in plan["corners"]]
     x0, x1, y0, y1 = min(xs), max(xs), min(ys), max(ys)
+    if plan.get("outline"):  # show the dwelling around the room, but keep the room the subject: at most ~2 m around it
+        m = max(1.5, 0.35 * max(x1 - x0, y1 - y0))
+        oxs = [c[0] for poly in plan["outline"] for c in poly]
+        oys = [c[1] for poly in plan["outline"] for c in poly]
+        x0, x1 = max(min(oxs), x0 - m), min(max(oxs), x1 + m)
+        y0, y1 = max(min(oys), y0 - m), min(max(oys), y1 + m)
     pw, ph = 430, 330  # the plan's box
     sc = min((pw - 40) / max(x1 - x0, 1e-6), (ph - 50) / max(y1 - y0, 1e-6))
     ox, oy = 20 + (pw - 40 - sc * (x1 - x0)) / 2, 20 + (ph - 50 - sc * (y1 - y0)) / 2
@@ -616,6 +637,11 @@ def plan_svg(spec: dict, width: int = 720) -> str:
     ink, muted, line = "#1f2328", "#6e7781", "#d0d7de"
     out = [f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {width} {ph + 30}" width="100%" style="max-width:{width}px;font:11px -apple-system,BlinkMacSystemFont,Segoe UI,sans-serif">',
            f'<rect width="{width}" height="{ph + 30}" rx="8" fill="#fbfbfc"/>']
+    if plan.get("outline"):  # the rest of the dwelling, clipped to the plan's box
+        out.append(f'<clipPath id="planbox"><rect x="10" y="10" width="{pw - 20}" height="{ph - 40}"/></clipPath><g clip-path="url(#planbox)">')
+        for poly in plan["outline"]:
+            out.append(f'<polygon points="{" ".join(f"{a},{b}" for a, b in map(P, poly))}" fill="none" stroke="{line}" stroke-width="1"/>')
+        out.append("</g>")
     pts = " ".join(f"{a},{b}" for a, b in map(P, plan["corners"]))
     fl = _kind(plan["floor"])
     out.append(f'<polygon points="{pts}" fill="{_KIND_COLOR[fl]}" fill-opacity="0.08" stroke="none"/>')
@@ -656,15 +682,18 @@ def plan_svg(spec: dict, width: int = 720) -> str:
     out.append(f'<path d="M{x - 7},{y + 6} L{x},{y - 7} L{x + 7},{y + 6} z" fill="#e08a1e"/>'
                f'<text x="{x + 9}" y="{y + 4}" fill="#b3690a">noise{(" · " + escape(name_of[noise])) if noise in name_of else ""}</text>')
     x, y = P(mic)
-    close = math.dist(P(mic), P(user0)) < 70  # the labels would collide: the device's go below its marker
-    ly = (y + 22, y + 35) if close else (y - 6, y + 7)
+    # labels on the far sides of the device and the user, so that they do not run into each other
+    right = P(user0)[0] < x  # the user is to the left: the device's labels go right
+    lx, anchor = (x + 9, "start") if right else (x - 9, "end")
+    ly = (y - 6, y + 7)
     dev = "phone (held)" if spec.get("device") == "held" else f'device · {escape(str(spec.get("device")))}'
     echo = spec.get("echo_ser_db")
     out.append(f'<rect x="{x - 6}" y="{y - 6}" width="12" height="12" rx="2" fill="{ink}"/>'
-               f'<text x="{x - 6 if close else x + 9}" y="{ly[0]}" fill="{ink}" font-weight="600">{dev}</text>'
-               f'<text x="{x - 6 if close else x + 9}" y="{ly[1]}" fill="{muted}">{"loudspeaker on: echo " + format(echo, "g") + " dB SER" if echo is not None else "headset: no echo"}</text>')
+               f'<text x="{lx}" y="{ly[0]}" fill="{ink}" font-weight="600" text-anchor="{anchor}">{dev}</text>'
+               f'<text x="{lx}" y="{ly[1]}" fill="{muted}" text-anchor="{anchor}">{"loudspeaker on: echo " + format(echo, "g") + " dB SER" if echo is not None else "headset: no echo"}</text>')
     x, y = P(user0)
-    out.append(f'<circle cx="{x}" cy="{y}" r="7" fill="#2f6fde"/><text x="{x + 10}" y="{y - 10}" fill="#2f6fde" font-weight="600">'
+    ux_, ua = (x - 10, "end") if right else (x + 10, "start")
+    out.append(f'<circle cx="{x}" cy="{y}" r="7" fill="#2f6fde"/><text x="{ux_}" y="{y - 10}" fill="#2f6fde" font-weight="600" text-anchor="{ua}">'
                f'user{(" · " + escape(name_of[user0])) if user0 in name_of else ""}</text>')
     # scale bar and legend
     sx, sy = 20, ph - 12

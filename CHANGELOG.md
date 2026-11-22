@@ -18,6 +18,9 @@
   The scene is drawn (`acoustics.plan_svg`: plan with walls coloured by material, spots, device, user and its path,
   noise source, RT60 / DRR / C50 and the energy decay): a "Room acoustics" card in the viewer page, and
   `sink/room_plans` writes `rooms/<episode id>.svg` per episode.
+  Real rooms: `scripts/swiss_dwellings_rooms.py` turns rooms of Swiss Dwellings apartments (CC BY 4.0; polygons,
+  heights, windows, doors, kitchen blocks and fixtures) into rooms as plain data (`Room.from_dict`, usable as
+  `acoustics.room`), with furnishing assumed by room type; the dwelling around the room is drawn as context.
 - `driver.id_sep` (default `/`): the separator of the parts of an episode id (tag, task, `s<seed>`, arm); `--set driver.id_sep='"-"'`
   gives the scripts' flat `task-s0` names, which the viewer pages and the site use as file names.
 - **Recorded turns with real pauses** (`scenario["first_turn"] = {"pieces": [{"audio", "text", "gap_ms"}, ...]}`,
