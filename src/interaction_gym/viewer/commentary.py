@@ -305,8 +305,10 @@ def view_data(episodes: list[dict], traces: list[dict] | None = None, agent_page
                     "total": None if total is None or (isinstance(total, float) and math.isnan(total)) else total,
                     "units": units(by_id.get(eid)), "agent_page": (agent_pages or {}).get(eid)}
         room = ((ep.get("meta") or {}).get("env") or {}).get("acoustics")
-        if room and room.get("plan"):  # the room the agent's microphone was in, drawn (acoustics.plan_svg: pure Python)
-            from ..acoustics import plan_svg
-
+        if room and room.get("plan"):  # the room the agent's microphone was in, drawn (RealEcho's plan_svg)
+            try:
+                from realecho.draw import plan_svg
+            except ImportError:  # the acoustics extra is not installed: no drawing
+                continue
             out[eid]["room_svg"] = plan_svg(room)
     return out

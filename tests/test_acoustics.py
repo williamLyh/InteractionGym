@@ -1,12 +1,13 @@
-"""Room reverb and loudspeaker echo (the ``acoustics`` extra): plausible room figures, deterministic responses,
-onsets and levels kept, echo at the asked signal-to-echo ratio."""
+"""The env's microphone in a room (the ``acoustics`` extra: RealEcho, whose own tests cover the acoustics): the
+post-hoc helpers on ``Audio``, an episode rendered through a room (window by window = in one go), scenario overrides,
+the echo of the agent's own playback, and the scene recorded, drawn in the viewer and by the sink."""
 
 import math
 from array import array
 
 import pytest
 
-pytest.importorskip("pyroomacoustics")
+pytest.importorskip("realecho")
 
 from interaction_gym import acoustics as A
 from interaction_gym.audio import Audio, active_level
@@ -28,31 +29,6 @@ def burst(at_ms=500, ms=400, total_ms=2000, level=SPEECH_DBFS, hz=440.0):
 def onset(audio, thr=0.05):
     peak = max(abs(x) for x in audio.samples)
     return next(i for i, x in enumerate(audio.samples) if abs(x) >= thr * peak)
-
-
-def test_plan_contains():
-    r = A.LIVING_ROOM
-    assert r.contains(A.PLACEMENT.user) and r.contains(A.PLACEMENT.mic)
-    assert r.contains((1.0, 4.5, 1.5))  # the kitchen nook
-    assert not r.contains((5.0, 4.5, 1.5))  # outside the L
-    assert not r.contains((1.0, 1.0, 3.0))  # above the ceiling
-
-
-def test_rir_is_deterministic_and_plausible():
-    h = A.rir()
-    assert (h == A.rir()).all()
-    A._rir.cache_clear()
-    h1 = A.rir(seed=1)
-    assert (h == A.rir()).all() and (len(h1) != len(h) or not (h == h1).all())
-    st = A.rir_stats(h)
-    assert 0.3 <= st["rt60_s"] <= 0.8  # a furnished living room
-    assert -16 < st["drr_db"] < 0  # 2 m away: past the critical distance
-    assert A.rir_stats(A.rir(src=A.PLACEMENT.speaker))["drr_db"] > 10  # 10 cm away: the direct path dominates
-
-
-def test_outside_point_is_refused():
-    with pytest.raises(AssertionError):
-        A.rir(src=(5.0, 4.5, 1.5))
 
 
 def test_reverberate_keeps_onset_and_level():
@@ -87,75 +63,6 @@ def test_mic_track():
 
 
 # ---------------------------------------------------------------- rooms, spots, scenes
-
-
-def test_sample_rooms_are_plausible():
-    # (RT60 range) per room: a dead bedroom ... a tiled bathroom
-    want = {"bedroom": (0.2, 0.5), "living_room": (0.4, 0.7), "kitchen": (0.5, 0.9), "bathroom": (1.0, 2.2),
-            "open_office": (0.25, 0.6), "courtyard": (0.8, 2.0)}
-    assert set(want) == set(A.ROOMS)
-    for name, (lo, hi) in want.items():
-        r = A.ROOMS[name]
-        assert all(r.contains(p) for _, p in r.spots), name
-        pl = r.placement()
-        assert lo <= A.rir_stats(A.rir(r, pl.user, pl.mic))["rt60_s"] <= hi, name
-
-
-def test_spots_and_held_device_change_the_sound():
-    r = A.LIVING_ROOM
-    far = A.rir_stats(A.rir(r, r.spot("kitchen"), r.spot("coffee_table")))
-    near = A.rir_stats(A.rir(r, r.spot("sofa"), r.placement("held", "sofa").mic))
-    assert near["drr_db"] > far["drr_db"] + 8  # a phone in hand vs across the room
-    assert A._dist(r.placement("held", "sofa").mic, r.spot("sofa")) < 0.35
-    with pytest.raises(KeyError):
-        r.spot("garage")
-
-
-def _windows(mic, voice, played=None, ms=100):
-    """``mic`` rendered window by window (as an episode runs) over whole float tracks."""
-    import numpy as np
-
-    st, n, out = mic.init_state(), round(ms * mic.sr / 1000), []
-    for i in range(0, len(voice), n):
-        p = None if played is None else played[i: i + n]
-        out.append(mic.render(st, i * 1000 / mic.sr, len(voice[i: i + n]), voice[i: i + n], None, p))
-    return np.concatenate(out)
-
-
-def test_streaming_equals_one_go():
-    import numpy as np
-
-    voice = A._to_np(burst(at_ms=100, ms=600, total_ms=3000))
-    played = A._to_np(burst(at_ms=1500, ms=600, total_ms=3000, hz=660.0))
-    for mic in (A.RoomMic(echo_ser_db=0.0), A.RoomMic("bathroom"),
-                A.RoomMic(user=[(0, "sofa"), (2000, "window")])):
-        one = mic.render(mic.init_state(), 0, len(voice), voice, None, played)
-        assert np.allclose(_windows(mic, voice, played), one, atol=1e-6)
-
-
-def test_moving_user():
-    import numpy as np
-
-    mic = A.RoomMic(user=[{"t": 0, "at": "kitchen"}, {"t": 3000, "at": "sofa"}])
-    assert mic.moving and len(mic.points) >= 10 and mic.points[0] == A.LIVING_ROOM.spot("kitchen")
-    assert mic.spec()["path_ms"] == [0, 3000]
-    # a steady tone while walking towards the device: louder at the end than at the start (closer: more direct
-    # sound, less reverb in the same total level)... and the level changes smoothly, without jumps
-    tone = A._to_np(burst(at_ms=0, ms=4000, total_ms=4000))
-    y = mic.render(mic.init_state(), 0, len(tone), tone)
-    frames = np.sqrt(np.mean(y[: len(y) // 160 * 160].reshape(-1, 160) ** 2, axis=1))
-    db = 20 * np.log10(frames[10:] + 1e-9)
-    assert np.abs(np.diff(db)).max() < 3.0  # 10 ms frames: no clicks at the cross-fades
-    still = A.RoomMic(user="kitchen").render(A.RoomMic(user="kitchen").init_state(), 0, len(tone), tone)
-    assert not np.allclose(y, still)
-
-
-def test_scene_config():
-    s = A.scene({"room": "kitchen", "user": "sink", "echo_ser_db": 5}, seed=3)
-    assert s.room.name == "kitchen" and s.path[0][1] == A.ROOMS["kitchen"].spot("sink") and s.seed == 3
-    assert s.echo_h is not None and A.scene({}).echo_h is None
-    with pytest.raises(KeyError):
-        A.scene({"rooom": "kitchen"})
 
 
 # ---------------------------------------------------------------- in an episode
@@ -258,14 +165,3 @@ def test_plan_drawing_in_trajectory_viewer_and_sink(tmp_path):
     sink.write(ep, env, None)
     assert (tmp_path / "rooms" / "x__e.svg").read_text() == svg
 
-
-def test_room_from_plain_data_with_an_outline():
-    d = {"name": "flat-living", "corners": [[0, 0], [4, 0], [4, 3], [0, 3]], "height": 2.5,
-         "walls": ["plasterboard", "glass_window", "plasterboard", "wooden_door"], "floor": "carpet_cotton",
-         "spots": {"shelf": [0.4, 1.5, 0.8], "center": [2.5, 1.5, 1.2]}, "device": "shelf", "user": "center",
-         "noise": "center", "outline": [[[4, 0], [7, 0], [7, 3], [4, 3]]]}
-    r = A.room(d)
-    assert isinstance(r, A.Room) and r.spot("shelf") == (0.4, 1.5, 0.8) and hash(r)
-    s = A.scene({"room": d})
-    assert s.room == r and s.spec()["plan"]["outline"] == [[[4, 0], [7, 0], [7, 3], [4, 3]]]
-    assert 'clip-path="url(#planbox)"' in A.plan_svg(s.spec())

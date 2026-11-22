@@ -104,7 +104,7 @@ class RoomPlansSink(Sink):
         room = ep.get("meta", {}).get("env", {}).get("acoustics")
         if not room or not room.get("plan"):
             return
-        from ...acoustics import plan_svg
+        from realecho.draw import plan_svg
 
         d = self.where(ep) / self.cfg.dir
         d.mkdir(parents=True, exist_ok=True)

@@ -28,8 +28,9 @@ automationbench = ["pydantic>=2"]
 # Full-Duplex-Bench metric rules, prompts, mock APIs and tool schemas (benchmarks.full_duplex_bench / fdb2 / fdb3):
 # a separate distribution under CC BY-NC 4.0 (non-commercial only), extras/fdbench; NOT part of this Apache-2.0 package
 fdbench = ["interaction-gym-fdbench"]
-# acoustics: room reverb and loudspeaker echo (pyroomacoustics: MIT; numpy / scipy come with it)
-acoustics = ["pyroomacoustics>=0.9", "numpy>=2"]
+# acoustics: the agent's microphone in a room (reverb, moving talkers, loudspeaker echo) by RealEcho
+# (github.com/williamLyh/RealEcho, Apache-2.0; pyroomacoustics, numpy, scipy)
+acoustics = ["realecho"]
 
 [dependency-groups]
 dev = ["pytest>=8", "jsonschema>=4", "interaction-gym-fdbench"]  # the tests cover the FD-Bench loaders too
@@ -54,3 +55,4 @@ pythonpath = ["src", "."]
 [tool.uv.sources]
 tau2 = { git = "https://github.com/sierra-research/tau2-bench", rev = "5bfa7e37b36656b37dc6d022156be6563c1007f3" }
 interaction-gym-fdbench = { path = "extras/fdbench", editable = true }
+realecho = { git = "https://github.com/williamLyh/RealEcho", rev = "68a8459" }

@@ -479,8 +479,7 @@ dependencies = [
 
 [package.optional-dependencies]
 acoustics = [
-    { name = "numpy" },
-    { name = "pyroomacoustics" },
+    { name = "realecho" },
 ]
 automationbench = [
     { name = "pydantic" },
@@ -506,10 +505,9 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "interaction-gym-fdbench", marker = "extra == 'fdbench'", editable = "extras/fdbench" },
-    { name = "numpy", marker = "extra == 'acoustics'", specifier = ">=2" },
     { name = "pydantic", marker = "extra == 'automationbench'", specifier = ">=2" },
-    { name = "pyroomacoustics", marker = "extra == 'acoustics'", specifier = ">=0.9" },
     { name = "pyyaml", specifier = ">=6" },
+    { name = "realecho", marker = "extra == 'acoustics'", git = "https://github.com/williamLyh/RealEcho?rev=68a8459" },
     { name = "tau2", marker = "extra == 'tau'", git = "https://github.com/sierra-research/tau2-bench?rev=5bfa7e37b36656b37dc6d022156be6563c1007f3" },
     { name = "websockets", marker = "extra == 'tau'", specifier = ">=13.0" },
     { name = "websockets", marker = "extra == 'vllm-omni'", specifier = ">=13.0" },
@@ -961,6 +959,16 @@ wheels = [
     { url = "https://files.pythonhosted.org/packages/74/93/7baea19427dcfbe1e5a372d81473250b379f04b1bd3c4c5ff825e2327202/pyyaml-6.0.3-cp312-cp312-win32.whl", hash = "sha256:96b533f0e99f6579b3d4d4995707cf36df9100d67e0c8303a0c55b27b5f99bc5", size = 137658, upload-time = "2025-09-25T21:32:20.209Z" },
     { url = "https://files.pythonhosted.org/packages/86/bf/899e81e4cce32febab4fb42bb97dcdf66bc135272882d1987881a4b519e9/pyyaml-6.0.3-cp312-cp312-win_amd64.whl", hash = "sha256:5fcd34e47f6e0b794d17de1b4ff496c00986e1c83f7ab2fb8fcfe9616ff7477b", size = 154003, upload-time = "2025-09-25T21:32:21.167Z" },
     { url = "https://files.pythonhosted.org/packages/1a/08/67bd04656199bbb51dbed1439b7f27601dfb576fb864099c7ef0c3e55531/pyyaml-6.0.3-cp312-cp312-win_arm64.whl", hash = "sha256:64386e5e707d03a7e172c0701abfb7e10f0fb753ee1d773128192742712a98fd", size = 140344, upload-time = "2025-09-25T21:32:22.617Z" },
+]
+
+[[package]]
+name = "realecho"
+version = "0.1.0"
+source = { git = "https://github.com/williamLyh/RealEcho?rev=68a8459#68a84599e7496f87c8ecd5c55be73a2fe3ac74fe" }
+dependencies = [
+    { name = "numpy" },
+    { name = "pyroomacoustics" },
+    { name = "scipy" },
 ]
 
 [[package]]

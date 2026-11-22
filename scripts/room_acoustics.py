@@ -16,7 +16,7 @@ sample). Written to ``--out``:
     ... --all-rooms                       # every sample room at its default spots
     ... --room living_room --walk kitchen@0,sofa@4000   # the user walks from the kitchen to the sofa
     ... --room living_room --device held  # a phone in the user's hand
-    ... --rooms-json rooms.json           # real rooms (scripts/swiss_dwellings_rooms.py), each with a plan.svg
+    ... --rooms-json rooms.json           # real rooms (realecho-swiss-dwellings), each with a plan.svg
 
 Clips: mono 16-bit WAV, any rate (resampled to ``--sr``); convert an MP3 first (``ffmpeg -i x.mp3 -ac 1 x.wav``).
 """
@@ -51,12 +51,12 @@ def walk(spec: str) -> list[tuple[int, str]]:
 
 def render(out: Path, mic: A.RoomMic, user_t: Audio, agent_t: Audio | None, noise: Audio | None) -> dict:
     out.mkdir(parents=True, exist_ok=True)
-    user_mic = mic.render_tracks(user_t)
+    user_mic = A.render_tracks(mic, user_t)
     user_mic.write_wav(out / "user_at_mic.wav")
     if agent_t is not None:
         ear = mic.path[-1][1]
         A.reverberate(A.loudspeaker(agent_t), mic.room, mic.speaker, ear, tail=False, seed=mic.seed).write_wav(out / "agent_at_user.wav")
-    full = mic.render_tracks(user_t, agent_t, noise)
+    full = A.render_tracks(mic, user_t, agent_t, noise)
     full.write_wav(out / "mic.wav")
     stats = {**mic.spec(), "surroundings_noise": noise is not None,
              "levels_dbfs": {"user_dry": active_level(user_t), "user_at_mic": active_level(user_mic), "mic": active_level(full)}}
@@ -72,7 +72,7 @@ def main(argv=None) -> int:
     ap.add_argument("--room", default=A.LIVING_ROOM.name, choices=sorted(A.ROOMS))
     ap.add_argument("--all-rooms", action="store_true", help="every sample room, at its default spots")
     ap.add_argument("--rooms-json", type=Path, default=None,
-                    help="rooms as data (e.g. scripts/swiss_dwellings_rooms.py's output): every one, at its default spots")
+                    help="rooms as data (e.g. realecho-swiss-dwellings' output): every one, at its default spots")
     ap.add_argument("--device", default=None, help="a spot of the room, or 'held' (a phone in the user's hand)")
     ap.add_argument("--at", default=None, help="the user's spot (default: the room's)")
     ap.add_argument("--walk", default=None, help="the user's path: spot@ms,spot@ms,... (overrides --at)")

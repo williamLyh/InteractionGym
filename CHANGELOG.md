@@ -3,8 +3,8 @@
 ## [Unreleased]
 
 ### Added
-- **Room acoustics** (`interaction_gym.acoustics`, extra `acoustics`: pyroomacoustics): the agent's microphone in a
-  room. Six sample plans (`ROOMS`: bedroom ~0.35 s RT60, living room ~0.55 s, kitchen ~0.7 s, open-plan office,
+- **Room acoustics** (`interaction_gym.acoustics`, extra `acoustics`: [RealEcho](https://github.com/williamLyh/RealEcho),
+  where the acoustics live; this module puts it on the gym's `Audio` and levels): the agent's microphone in a room. Six sample plans (`ROOMS`: bedroom ~0.35 s RT60, living room ~0.55 s, kitchen ~0.7 s, open-plan office,
   tiled bathroom ~1.6 s, a roofless courtyard), each with named spots (where the device sits, where people are,
   where noises come from); `device: held` is a phone in the user's hand. In an episode:
   `--set 'env.acoustics={"room": "kitchen", "user": "sink", "echo_ser_db": 0}'` (or `task.scenario["acoustics"]`,
@@ -18,9 +18,8 @@
   The scene is drawn (`acoustics.plan_svg`: plan with walls coloured by material, spots, device, user and its path,
   noise source, RT60 / DRR / C50 and the energy decay): a "Room acoustics" card in the viewer page, and
   `sink/room_plans` writes `rooms/<episode id>.svg` per episode.
-  Real rooms: `scripts/swiss_dwellings_rooms.py` turns rooms of Swiss Dwellings apartments (CC BY 4.0; polygons,
-  heights, windows, doors, kitchen blocks and fixtures) into rooms as plain data (`Room.from_dict`, usable as
-  `acoustics.room`), with furnishing assumed by room type; the dwelling around the room is drawn as context.
+  Real rooms: RealEcho's `realecho-swiss-dwellings` turns rooms of Swiss Dwellings apartments (CC BY 4.0; polygons,
+  heights, windows, doors, kitchen blocks and fixtures) into rooms as plain data (usable as `env.acoustics.room`), with furnishing assumed by room type; the dwelling around the room is drawn as context.
 - `driver.id_sep` (default `/`): the separator of the parts of an episode id (tag, task, `s<seed>`, arm); `--set driver.id_sep='"-"'`
   gives the scripts' flat `task-s0` names, which the viewer pages and the site use as file names.
 - **Recorded turns with real pauses** (`scenario["first_turn"] = {"pieces": [{"audio", "text", "gap_ms"}, ...]}`,
