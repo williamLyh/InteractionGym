@@ -238,3 +238,22 @@ def test_episode_scenario_overrides_and_echo():
     lv = lambda a: active_level(a[during.start: during.stop]) or -120
     # calibrated on speech-like (pink) noise: a pure tone in the loudspeaker's band comes out a few dB hotter
     assert lv(hands_free) > lv(headset) + 20 and abs(lv(hands_free) - SPEECH_DBFS) < 6
+
+
+def test_plan_drawing_in_trajectory_viewer_and_sink(tmp_path):
+    from interaction_gym.plugins.builtin.sinks import RoomPlansSink, RoomPlansSinkConfig
+    from interaction_gym.traj import episode
+    from interaction_gym.viewer import render_html
+
+    env, _ = _episode(acoustics={"room": "living_room", "user": [{"t": 0, "at": "kitchen"}, {"t": 2000, "at": "sofa"}],
+                                 "echo_ser_db": 0})
+    ep = episode(env, "x/e")
+    room = ep["meta"]["env"]["acoustics"]
+    assert room["plan"]["corners"][0] == [0.0, 0.0] and room["edc_db"][0] == 0.0 and room["path_ms"] == [0, 2000]
+    svg = A.plan_svg(room)
+    assert svg.startswith("<svg") and svg.endswith("</svg>") and "user · kitchen" in svg and "echo 0 dB SER" in svg
+    assert "Room acoustics" in render_html([ep]) and "user · kitchen" in render_html([ep])
+    sink = RoomPlansSink(RoomPlansSinkConfig())
+    sink.out = tmp_path
+    sink.write(ep, env, None)
+    assert (tmp_path / "rooms" / "x__e.svg").read_text() == svg

@@ -15,6 +15,9 @@
   Onsets and the voice's level are kept, so labels and SNRs are unchanged; the trajectory records the scene
   (`meta.env.acoustics`). Post-hoc on whole tracks: `reverberate`, `echo`, `mic_track`, `RoomMic.render_tracks`;
   `scripts/room_acoustics.py` renders clips through every room for listening.
+  The scene is drawn (`acoustics.plan_svg`: plan with walls coloured by material, spots, device, user and its path,
+  noise source, RT60 / DRR / C50 and the energy decay): a "Room acoustics" card in the viewer page, and
+  `sink/room_plans` writes `rooms/<episode id>.svg` per episode.
 - `driver.id_sep` (default `/`): the separator of the parts of an episode id (tag, task, `s<seed>`, arm); `--set driver.id_sep='"-"'`
   gives the scripts' flat `task-s0` names, which the viewer pages and the site use as file names.
 - **Recorded turns with real pauses** (`scenario["first_turn"] = {"pieces": [{"audio", "text", "gap_ms"}, ...]}`,

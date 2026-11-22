@@ -304,4 +304,9 @@ def view_data(episodes: list[dict], traces: list[dict] | None = None, agent_page
         out[eid] = {"headlines": headlines(ep, (ep.get("meta") or {}).get("controlled") or "agent"),
                     "total": None if total is None or (isinstance(total, float) and math.isnan(total)) else total,
                     "units": units(by_id.get(eid)), "agent_page": (agent_pages or {}).get(eid)}
+        room = ((ep.get("meta") or {}).get("env") or {}).get("acoustics")
+        if room and room.get("plan"):  # the room the agent's microphone was in, drawn (acoustics.plan_svg: pure Python)
+            from ..acoustics import plan_svg
+
+            out[eid]["room_svg"] = plan_svg(room)
     return out

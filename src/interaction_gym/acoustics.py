@@ -114,8 +114,8 @@ class Placement:
 
 # ---------------------------------------------------------------- sample floor plans
 
-# An L-shaped living room (6 x 3 m, plus a 3.5 x 2 m kitchen nook), 2.6 m ceiling, ~42 m^2 floor. The east wall is a
-# window, the kitchen wall tiled; a rug and soft furniture cover the floor. RT60 ~0.55 s (furnished living rooms
+# An L-shaped living room (6 x 3 m, plus a 3.5 x 2 m kitchen nook), 2.6 m ceiling. The east wall is a
+# window, the kitchen wall tiled; a rug and soft furniture cover the floor (25 m^2). RT60 ~0.55 s (furnished living rooms
 # measure 0.3-0.6 s); DRR ~-10 dB at the default 2 m.
 #
 #   y 5 +--------+
@@ -468,7 +468,15 @@ class RoomMic:
             d["path_points"] = len(self.points)
         h = rir(self.room, self.path[0][1], self.mic, self.sr, self.seed)
         d["user_to_mic"] = rir_stats(h, self.sr)
+        d["speaker"] = list(self.speaker)
+        d["edc_db"] = edc_db(h, self.sr)
+        r = self.room
+        d["plan"] = {"corners": [list(c) for c in r.corners], "height": r.height, "walls": list(r.wall_materials()),
+                     "floor": r.floor, "ceiling": r.ceiling, "spots": {k: list(p) for k, p in r.spots}, "about": r.about}
         return d
+
+    def plan_svg(self) -> str:
+        return plan_svg(self.spec())
 
     def init_state(self) -> dict:
         """The renderer's per-episode state: the tails still to come, the loudspeaker filter's memory."""
@@ -533,6 +541,21 @@ def scene(cfg: dict, seed: int = 0, sr: int = SR) -> RoomMic:
                    cfg.get("echo_ser_db"), sr, int(cfg.get("seed", seed)), float(cfg.get("step_m", STEP_M)))
 
 
+def edc_db(h, sr: int = SR, step_ms: int = 10, max_ms: int = 1500) -> list[float]:
+    """The energy decay curve (Schroeder backward integral) of ``h`` from its direct path, in dB, every ``step_ms``
+    up to ``max_ms`` or -60 dB."""
+    np, _ = _np()
+    e = np.asarray(h, dtype=np.float64)[direct_index(h):] ** 2
+    c = np.cumsum(e[::-1])[::-1]
+    c = 10 * np.log10(np.maximum(c / c[0], 1e-12))
+    out = []
+    for i in range(0, min(len(c), round(max_ms * sr / 1000)), round(step_ms * sr / 1000)):
+        out.append(round(float(c[i]), 1))
+        if c[i] < -60:
+            break
+    return out
+
+
 def rir_stats(h, sr: int = SR) -> dict:
     """``{"rt60_s", "drr_db", "c50_db"}`` of an impulse response: RT60 extrapolated from the -5..-35 dB slope of the
     Schroeder decay (T30), the direct-to-reverberant ratio (direct = +-2.5 ms around the direct peak) and the clarity
@@ -548,3 +571,146 @@ def rir_stats(h, sr: int = SR) -> dict:
     db = lambda a, b: 10 * math.log10(a / b) if a > 0 and b > 0 else float("inf")
     return {"rt60_s": round(float(pra.experimental.measure_rt60(h, fs=sr, decay_db=30)), 3),
             "drr_db": round(db(direct, total - direct), 1), "c50_db": round(db(early, total - early), 1)}
+
+
+# ---------------------------------------------------------------- the scene, drawn (pure Python: for the viewer)
+
+
+def _kind(m) -> str:
+    """A material's family, for colouring the plan."""
+    if isinstance(m, (int, float)):
+        return "open" if m >= 0.9 else "absorber" if m >= 0.4 else "hard"
+    m = m.lower()
+    for k, words in (("glass", ("glass", "glazing", "window")), ("soft", ("curtain", "carpet", "absorber", "fibre", "felt", "panel",
+                     "rockwool", "mineral", "blinds", "foam", "acoustical")), ("wood", ("wood", "plywood", "door")),
+                     ("hard", ("tile", "brick", "concrete", "marble", "stone", "hard", "lime", "linoleum"))):
+        if any(w in m for w in words):
+            return k
+    return "plaster"
+
+
+_KIND_COLOR = {"glass": "#4a90d9", "soft": "#5aa469", "wood": "#a8743f", "hard": "#c8553d", "plaster": "#8a8f98",
+               "open": "#8a8f98", "absorber": "#5aa469"}
+_KIND_NAME = {"glass": "glass", "soft": "soft / absorbing", "wood": "wood", "hard": "hard / reflective",
+              "plaster": "plaster", "open": "open (absorbs all)", "absorber": "absorbing"}
+
+
+def _mat(m) -> str:
+    return (f"open (absorbs {m:g})" if m >= 0.9 else f"absorbs {m:g}") if isinstance(m, (int, float)) else str(m)
+
+
+def plan_svg(spec: dict, width: int = 720) -> str:
+    """A top-down drawing of an acoustic scene (``RoomMic.spec()``, as in ``meta.env.acoustics``): walls coloured by
+    material, the room's spots, the device, the user (and its path, with times), the noise source, the user-to-mic
+    distance, and the room's figures with the energy decay curve. Self-contained SVG on its own light card (fixed
+    colours: it reads the same on a light or a dark page, and as a file)."""
+    from html import escape
+
+    plan = spec["plan"]
+    xs, ys = [c[0] for c in plan["corners"]], [c[1] for c in plan["corners"]]
+    x0, x1, y0, y1 = min(xs), max(xs), min(ys), max(ys)
+    pw, ph = 430, 330  # the plan's box
+    sc = min((pw - 40) / max(x1 - x0, 1e-6), (ph - 50) / max(y1 - y0, 1e-6))
+    ox, oy = 20 + (pw - 40 - sc * (x1 - x0)) / 2, 20 + (ph - 50 - sc * (y1 - y0)) / 2
+    P = lambda p: (round(ox + (p[0] - x0) * sc, 1), round(oy + (y1 - p[1]) * sc, 1))  # y up
+    ink, muted, line = "#1f2328", "#6e7781", "#d0d7de"
+    out = [f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {width} {ph + 30}" width="100%" style="max-width:{width}px;font:11px -apple-system,BlinkMacSystemFont,Segoe UI,sans-serif">',
+           f'<rect width="{width}" height="{ph + 30}" rx="8" fill="#fbfbfc"/>']
+    pts = " ".join(f"{a},{b}" for a, b in map(P, plan["corners"]))
+    fl = _kind(plan["floor"])
+    out.append(f'<polygon points="{pts}" fill="{_KIND_COLOR[fl]}" fill-opacity="0.08" stroke="none"/>')
+    kinds = []
+    for (a, b), m in zip(zip(plan["corners"], plan["corners"][1:] + plan["corners"][:1]), plan["walls"]):
+        k = _kind(m)
+        kinds.append(k)
+        (ax, ay), (bx, by) = P(a), P(b)
+        dash = ' stroke-dasharray="6 4"' if k == "open" else ""
+        out.append(f'<line x1="{ax}" y1="{ay}" x2="{bx}" y2="{by}" stroke="{_KIND_COLOR[k]}" stroke-width="5" stroke-linecap="round"{dash}>'
+                   f'<title>wall: {escape(_mat(m))}</title></line>')
+    # spots
+    mic, user0, noise = tuple(spec["mic"]), tuple(spec["user"][0]), tuple(spec["noise"])
+    marked = [(q[0], q[1]) for q in (mic, user0, noise)]
+    for name, p in plan["spots"].items():
+        if any(math.dist(p[:2], q) < 0.3 for q in marked):  # where a marker already is (e.g. the TV on its stand)
+            continue
+        x, y = P(p)
+        out.append(f'<circle cx="{x}" cy="{y}" r="2.5" fill="{muted}"/><text x="{x + 5}" y="{y + 3}" fill="{muted}">{escape(name)}</text>')
+    name_of = {tuple(p): n for n, p in plan["spots"].items()}
+    # user -> mic distance
+    (ux, uy), (mx, my) = P(user0), P(mic)
+    dist = math.dist(user0, mic)
+    out.append(f'<line x1="{ux}" y1="{uy}" x2="{mx}" y2="{my}" stroke="{muted}" stroke-dasharray="3 3"/>')
+    if math.dist((ux, uy), (mx, my)) > 60:  # else too short to label (the figures say it)
+        out.append(f'<text x="{(ux + mx) / 2 + 4}" y="{(uy + my) / 2 - 4}" fill="{muted}">{dist:.1f} m</text>')
+    # the path
+    if len(spec["user"]) > 1:
+        path = " ".join(f"{a},{b}" for a, b in map(P, spec["user"]))
+        out.append('<defs><marker id="arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto">'
+                   '<path d="M0,0 L10,5 L0,10 z" fill="#2f6fde"/></marker></defs>')
+        out.append(f'<polyline points="{path}" fill="none" stroke="#2f6fde" stroke-width="2" marker-end="url(#arr)"/>')
+        for t, p in zip(spec.get("path_ms", []), spec["user"]):
+            x, y = P(p)
+            out.append(f'<circle cx="{x}" cy="{y}" r="3" fill="#2f6fde"/><text x="{x + 6}" y="{y + 12}" fill="#2f6fde">{t / 1000:g} s</text>')
+    # noise, device, user
+    x, y = P(noise)
+    out.append(f'<path d="M{x - 7},{y + 6} L{x},{y - 7} L{x + 7},{y + 6} z" fill="#e08a1e"/>'
+               f'<text x="{x + 9}" y="{y + 4}" fill="#b3690a">noise{(" · " + escape(name_of[noise])) if noise in name_of else ""}</text>')
+    x, y = P(mic)
+    close = math.dist(P(mic), P(user0)) < 70  # the labels would collide: the device's go below its marker
+    ly = (y + 22, y + 35) if close else (y - 6, y + 7)
+    dev = "phone (held)" if spec.get("device") == "held" else f'device · {escape(str(spec.get("device")))}'
+    echo = spec.get("echo_ser_db")
+    out.append(f'<rect x="{x - 6}" y="{y - 6}" width="12" height="12" rx="2" fill="{ink}"/>'
+               f'<text x="{x - 6 if close else x + 9}" y="{ly[0]}" fill="{ink}" font-weight="600">{dev}</text>'
+               f'<text x="{x - 6 if close else x + 9}" y="{ly[1]}" fill="{muted}">{"loudspeaker on: echo " + format(echo, "g") + " dB SER" if echo is not None else "headset: no echo"}</text>')
+    x, y = P(user0)
+    out.append(f'<circle cx="{x}" cy="{y}" r="7" fill="#2f6fde"/><text x="{x + 10}" y="{y - 10}" fill="#2f6fde" font-weight="600">'
+               f'user{(" · " + escape(name_of[user0])) if user0 in name_of else ""}</text>')
+    # scale bar and legend
+    sx, sy = 20, ph - 12
+    out.append(f'<line x1="{sx}" y1="{sy}" x2="{sx + sc}" y2="{sy}" stroke="{ink}" stroke-width="2"/><text x="{sx + sc + 5}" y="{sy + 4}" fill="{muted}">1 m</text>')
+    lx = sx + sc + 40
+    for k in dict.fromkeys(kinds + [fl]):
+        out.append(f'<rect x="{lx}" y="{sy - 4}" width="12" height="6" fill="{_KIND_COLOR[k]}"/><text x="{lx + 16}" y="{sy + 2}" fill="{muted}">{_KIND_NAME[k]}</text>')
+        lx += 22 + 6 * len(_KIND_NAME[k])
+    # figures
+    st = spec.get("user_to_mic", {})
+    area = 0.5 * abs(sum(a[0] * b[1] - b[0] * a[1] for a, b in zip(plan["corners"], plan["corners"][1:] + plan["corners"][:1])))
+    rx = pw + 20
+    rows = [(spec["room"].replace("_", " "), "", "600"), (plan.get("about", ""), "", "400"),
+            (f"{area:.0f} m² · {plan['height']:g} m high", "", "400"),
+            (f"floor {_mat(plan['floor'])} · ceiling {_mat(plan['ceiling'])}", "", "400"), ("", "", "400"),
+            ("RT60", f"{st.get('rt60_s', float('nan')):.2f} s", "400"), ("DRR (user→mic" + (", at start)" if len(spec["user"]) > 1 else ")"), f"{st.get('drr_db', float('nan')):+.1f} dB", "400"),
+            ("C50", f"{st.get('c50_db', float('nan')):+.1f} dB", "400"), ("distance", f"{dist:.2f} m", "400")]
+    y = 30
+    for label, val, w in rows:
+        if label:
+            words, lines = str(label).split(" "), [""]
+            for wd in words:  # wrap at ~42 characters
+                if len(lines[-1]) + len(wd) > 42:
+                    lines.append("")
+                lines[-1] = (lines[-1] + " " + wd).strip()
+            for i, ln in enumerate(lines):
+                out.append(f'<text x="{rx}" y="{y}" fill="{ink if w == "600" or val else muted}" font-weight="{w}">{escape(ln)}</text>')
+                if i < len(lines) - 1:
+                    y += 14
+            if val:
+                out.append(f'<text x="{width - 12}" y="{y}" fill="{ink}" text-anchor="end" font-weight="600">{escape(val)}</text>')
+        y += 16
+    # the energy decay curve: 0 .. -60 dB over its length
+    edc = spec.get("edc_db") or []
+    if len(edc) > 1:
+        gx, gy, gw, gh = rx, y + 6, width - 12 - rx, 90
+        t_end = (len(edc) - 1) * 10
+        out.append(f'<text x="{gx}" y="{gy - 4}" fill="{muted}">energy decay (user→mic)</text>')
+        out.append(f'<rect x="{gx}" y="{gy}" width="{gw}" height="{gh}" fill="none" stroke="{line}"/>')
+        for db in (-20, -40):
+            yy = gy + gh * (-db) / 60
+            out.append(f'<line x1="{gx}" y1="{yy}" x2="{gx + gw}" y2="{yy}" stroke="{line}" stroke-dasharray="2 3"/>'
+                       f'<text x="{gx + 3}" y="{yy - 2}" fill="{muted}" font-size="9">{db} dB</text>')
+        poly = " ".join(f"{round(gx + gw * i * 10 / max(t_end, 1), 1)},{round(gy + gh * min(60.0, -v) / 60, 1)}" for i, v in enumerate(edc))
+        out.append(f'<polyline points="{poly}" fill="none" stroke="#2f6fde" stroke-width="1.5"/>')
+        out.append(f'<text x="{gx}" y="{gy + gh + 12}" fill="{muted}" font-size="9">0</text>'
+                   f'<text x="{gx + gw}" y="{gy + gh + 12}" fill="{muted}" font-size="9" text-anchor="end">{t_end / 1000:g} s</text>')
+    out.append("</svg>")
+    return "".join(out)

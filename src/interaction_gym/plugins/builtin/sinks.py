@@ -92,6 +92,34 @@ def html(ctx, cfg: HtmlSinkConfig) -> HtmlSink:
 
 
 @dataclass
+class RoomPlansSinkConfig:
+    dir: str = "rooms"
+
+
+class RoomPlansSink(Sink):
+    def __init__(self, cfg: RoomPlansSinkConfig):
+        self.cfg = cfg
+
+    def write(self, ep, env, agent) -> None:
+        room = ep.get("meta", {}).get("env", {}).get("acoustics")
+        if not room or not room.get("plan"):
+            return
+        from ...acoustics import plan_svg
+
+        d = self.where(ep) / self.cfg.dir
+        d.mkdir(parents=True, exist_ok=True)
+        (d / (ep["meta"]["episode_id"].replace("/", "__") + ".svg")).write_text(plan_svg(room))
+
+
+@plugin("sink", "room_plans", config=RoomPlansSinkConfig)
+def room_plans(ctx, cfg: RoomPlansSinkConfig) -> RoomPlansSink:
+    """Draws the room of each episode that has one (``env.acoustics``) as ``<dir>/<episode id>.svg``: the plan, the
+    device, the user and its path, the noise source, RT60 / DRR / C50 and the energy decay. The viewer page shows the
+    same drawing in its "Room acoustics" card."""
+    return RoomPlansSink(cfg)
+
+
+@dataclass
 class TracesSinkConfig:
     path: str = "agent_traces.jsonl"
 
