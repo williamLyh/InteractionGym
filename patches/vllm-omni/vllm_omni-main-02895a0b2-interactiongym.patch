@@ -1,0 +1,2343 @@
+diff --git a/docs/design/fullduplex.md b/docs/design/fullduplex.md
+index 058cb7cb7..e1259cfc7 100644
+--- a/docs/design/fullduplex.md
++++ b/docs/design/fullduplex.md
+@@ -660,6 +660,7 @@ vllm_omni/
+ │           ├── control.py           SessionControl: server VAD and the events that reconfigure it
+ │           ├── append_task.py       AppendAttempt: one append in flight and the rollback its failure owes
+ │           ├── input_clock.py       InputClock: model units and input acknowledgements of input-clocked sessions
++│           ├── token_trace.py       TokenTracer: the opt-in per-unit token trace (debug.unit_tokens)
+ │           ├── helpers.py           pure reads and payload builders over a session
+ │           ├── lease.py             DuplexLeaseState (idle TTL, disconnect grace, resume generation)
+ │           └── overlap_policy.py / commit_policy.py / playback_ledger.py
+@@ -1401,7 +1402,12 @@ chunk, put the unit's last codec frames (usually 200–440 ms of audio; no
+ structural bound) into audio emitted with the next unit, as in real-time
+ operation, so the codec path is the same with and without the clock. Only
+ the chunk that ends the turn flushes everything; the API doc states this lag
+-in the model's entry.
++in the model's entry. Qwen3-Omni opts in and uses the defaults: its units are
++committed turns and the final stage's segment end completes the turn.
++Nemotron VoiceChat, PersonaPlex and AURA do not opt in yet, each waiting for
++an engine prerequisite (the deployment's Code2Wav chunk sizes, which a plugin
++cannot see; for AURA, one final segment end per unit while its turn emits one
++per sentence, and a unit length that would count retained video bytes).
+ 
+ What a plugin must guarantee before it opts in:
+ 
+@@ -1447,6 +1453,22 @@ keeps its epoch when nothing else was running), so a called-off submission
+ that already reached Stage0 has its output dropped instead of shifting the
+ count.
+ 
++The opt-in token trace (`extra_body.trace_tokens`, `session/token_trace.py`)
++rides on the input clock's units, so it exists only for input-clocked
++sessions (`token_trace_requires_input_clock` otherwise) and is fixed at
++creation. When a session is traced, the `StageProgress` of every segment end
++also carries its output; the clock hands it to the `TokenTracer`, which asks
++the plugin's `unit_token_trace(stage_id, output, context, cursor,
++runtime_config)` for the ids one stage consumed and produced for the unit
++(default: the deltas of the stage output's `prompt_token_ids` / `token_ids`
++within one stage request; a model whose stage prompt is built from
++embeddings reports the real ids it has), and emits one `debug.unit_tokens`
++when the unit completes, before the acknowledgement that covers it.
++`token_trace_started` / `token_trace_stopped` bracket a traced session. The
++trace is refused unless the deploy config sets
++`duplex_session.enable_debug_events: true` (error `token_trace_disabled`),
++because it exposes the full model context.
++
+ Frame-based plugins use `engine/duplex/intermediate.py::build_duplex_append_prompt`
+ for the shared request identity, sequencing and config snapshots. Token budgets,
+ PCM framing and model-specific worker fields remain in the plugins.
+diff --git a/docs/serving/realtime_duplex_api.md b/docs/serving/realtime_duplex_api.md
+index 86a8100cb..3c26dd92c 100644
+--- a/docs/serving/realtime_duplex_api.md
++++ b/docs/serving/realtime_duplex_api.md
+@@ -1253,6 +1253,7 @@ below).
+ | `clock` | unset | `"input"` makes the session *input-clocked*: model time advances only with client input, and every client input is acknowledged once its outputs are out (see below). Set it when the session is created. |
+ | `input_clock_unit_timeout_s` | `15` | Input-clocked sessions only: liveness valve, see [Timeouts](#timeouts). Set it when the session is created. |
+ | `input_clock_unit_max_s` | `60` | Input-clocked sessions only: maximum unit age, see [Timeouts](#timeouts). Set it when the session is created. |
++| `trace_tokens` | `false` | Input-clocked sessions only: `true` sends one `debug.unit_tokens` event per model unit with the token ids each stage consumed and produced (see [Per-unit token trace](#per-unit-token-trace)). Debug aid; needs a server with `duplex_session.enable_debug_events: true`. Set it when the session is created. |
+ 
+ #### Input-clocked sessions
+ 
+@@ -1404,6 +1405,7 @@ Models that support input-clocked sessions, and how each maps onto units:
+ | Model | Unit | Decision | A speaking unit is complete when | Input |
+ | --- | --- | --- | --- | --- |
+ | MiniCPM-o 4.5 | 1 s audio chunk (an append submits every whole chunk it completes) | Stage 0 `listen` ends the unit; any other Stage-0 segment end makes it a speaking unit | its Talker segment has ended and Code2Wav has emitted the chunk that flushes the unit's remaining codes (`tts_is_last_chunk`) | audio only |
++| Qwen3-Omni | committed turn | none | the final stage finished the turn | as without the clock |
+ 
+ For a speaking MiniCPM-o 4.5 unit, the acknowledgement guarantees that the
+ unit's text (unless the unit has 5 or fewer codec frames in all, whose text
+@@ -1433,6 +1435,9 @@ waits for that response, also on a model that otherwise runs concurrent turn
+ requests, and the session's advertised
+ `capabilities.supports_concurrent_turn_requests` is `false` accordingly.
+ 
++For a commit-based model such as Qwen3-Omni, appends are acknowledged at once
++and the commit is acknowledged once the turn's whole response has been sent.
++
+ ##### Acknowledgement contract
+ 
+ - **An input that only buffers audio.** An append that does not complete a
+@@ -1614,6 +1619,74 @@ A session without `clock: "input"` does not create the input clock: it
+ never receives `input_audio_buffer.processed`, and the clock adds no work to
+ its mailbox, appends or teardown.
+ 
++#### Per-unit token trace
++
++To check what a duplex model actually sees and says per unit — unit
++delimiters, audio placeholder tokens, listen/speak control tokens, TTS
++boundaries — create an input-clocked session with
++`extra_body.trace_tokens = true` as well. For every model unit the server
++sends one event when the unit completes, before the
++`input_audio_buffer.processed` that covers it, and once, before the first
++unit, the initial context as unit `-1` with `decision: "prompt"` when the
++model reports it:
++
++```json
++{
++  "type": "debug.unit_tokens",
++  "event_id": "event_…",
++  "session_id": "sess_…",
++  "unit_index": 3,
++  "end_ms": 4000,
++  "decision": "speak",
++  "stages": [
++    {"stage": "thinker", "input": [[151718, "<|chunk_eos|>"], [151684, "</unit>"], [151683, "<unit>"], [151698, "<|audio|>"]], "output": [[151706, "<|speak|>"], [9625, "ĠFrance"]]},
++    {"stage": "talker", "input": [[9625, "ĠFrance"], [151687, "<audio_bos>"]], "output": [[5838, "s3:5838"]]}
++  ],
++  "special_ids": [151683, 151684, 151698, 151706, 151718]
++}
++```
++
++`input` is what the stage appended to its context for the unit and `output`
++what it generated, every id included (a viewer collapses repeated audio
++placeholders). Text is the raw tokenizer piece (`convert_ids_to_tokens`), so
++special tokens stay visible; ids outside the text vocabulary (codec codes)
++carry a model-defined label. `special_ids` lists the tokenizer's special and
++added ids among them. Stages that did not run for the unit, or did not end a
++segment for it, are omitted. `end_ms` is the unit's `units[].end_ms` in the
++acknowledgement that reports it. A unit settled without its model output
++(`cancelled`, `aborted`, `timed_out`, ...; see the `units[].decision` table
++above) is reported with that decision and whatever ids were collected for it
++by then; at teardown these traces precede the teardown acknowledgement and
++the session's terminal event, and nothing is traced after it.
++
++The trace relies on the input clock's unit tracking, so it is available only
++together with `clock: "input"`: a session that asks for it without the clock
++is refused with error `token_trace_requires_input_clock`. Like the clock, it
++is set when the session is created; a `session.update` that turns it on or
++off is rejected with `input_clock_update_unsupported`.
++
++The trace is off on the server side by default: it carries the full model
++context, including server-side system prompts and templates a client cannot
++otherwise see. An operator enables it in the deploy config:
++
++```yaml
++duplex_session:
++  enable_debug_events: true
++```
++
++Without it, a session that asks for `extra_body.trace_tokens: true` is
++refused with error `token_trace_disabled` (`invalid_request_error`); nothing
++is traced.
++
++Trace events count against the session's output budget like any other event
++(see [Output limits and slow consumers](#output-limits-and-slow-consumers));
++the prompt trace (unit `-1`) carries the whole initial context and can be
++large, so a slow consumer of a traced session reaches `output_backpressure`
++sooner. The tokenizer that names the ids is loaded when the session is
++created. The trace is a debug aid: if collecting or rendering it fails, the
++failure is logged, the affected event is sent without token pieces or not at
++all, and the session and its acknowledgements are unaffected.
++
+ ### Compatibility with the OpenAI Realtime protocol
+ 
+ The Realtime dialect is, by design, an OpenAI-Realtime-compatible surface:
+@@ -1805,6 +1878,7 @@ formats (`pcm16`, `pcm_s16le`, `s16le`, `pcm_f32le`, `g711_ulaw`,
+ | `input_audio_buffer.speech_stopped` | 1 | Speech end detected. |
+ | `input_audio_buffer.committed` | 2 | Commit accepted. OpenAI name; wraps the native `input.committed` payload under `event` (`turn_id`, `epoch`, `response_create_deferred`, ...). |
+ | `input_audio_buffer.cleared` | 1 | Input buffer cleared (after `input_audio_buffer.clear` or `input.cancel`). |
++| `debug.unit_tokens` | 3 | Opt-in (`extra_body.trace_tokens`, input-clocked sessions): the token ids each stage consumed and produced for one model unit (see [Per-unit token trace](#per-unit-token-trace)). |
+ | `input_audio_buffer.processed` | 3 | Input-clocked sessions only: one per append / commit / `response.create`, after all of its outputs (see [Input-clocked sessions](#input-clocked-sessions)). |
+ | `conversation.item.added` | 2 | Item entered history (GA spelling). OpenAI name; carries `previous_item_id` and echoes the originating event. |
+ | `conversation.item.created` | 2 | Same as `conversation.item.added` in the beta spelling; both are emitted. |
+diff --git a/tests/engine/duplex/test_input_clock_models.py b/tests/engine/duplex/test_input_clock_models.py
+new file mode 100644
+index 000000000..181378358
+--- /dev/null
++++ b/tests/engine/duplex/test_input_clock_models.py
+@@ -0,0 +1,84 @@
++# SPDX-License-Identifier: Apache-2.0
++# SPDX-FileCopyrightText: Copyright contributors to the vLLM-Omni project
++
++"""Input-clocked sessions on Qwen3-Omni (fake stage outputs, the real plugin).
++
++MiniCPM-o 4.5 has its own module. Qwen3-Omni's units are committed turns and
++the default hooks apply: the final stage's segment end completes the turn. The
++frame-clocked models (Nemotron VoiceChat, PersonaPlex) and AURA do not opt in:
++each waits for an engine prerequisite (see their plugins and the design doc).
++"""
++
++from __future__ import annotations
++
++import pytest
++
++from tests.engine.duplex.test_input_clock import COMMIT, _begin, _clock, _decisions, _progress
++from tests.engine.duplex.test_session_runner import _fake_encode_audio
++from vllm_omni.engine.duplex.session.input_clock import InputClock, InputClockUnit
++from vllm_omni.model_executor.models.aura_omni.duplex.plugin import AuraDuplexPlugin
++from vllm_omni.model_executor.models.minicpmo_4_5.duplex.plugin import MiniCPMO45DuplexPlugin
++from vllm_omni.model_executor.models.nemotron_voicechat.duplex.plugin import NemotronVoiceChatDuplexPlugin
++from vllm_omni.model_executor.models.personaplex.duplex.plugin import PersonaPlexDuplexPlugin
++from vllm_omni.model_executor.models.qwen3_omni.duplex.plugin import Qwen3OmniDuplexPlugin
++
++pytestmark = [pytest.mark.core_model, pytest.mark.cpu]
++
++
++def _commit(clock: InputClock, *, epoch: int = 0, ms: int = 1000) -> InputClockUnit:
++    """One committed turn: a commit that submits one Stage-0 request, accepted by Stage 0."""
++    ack = _begin(clock, COMMIT)
++    unit = clock.new_unit(input_us=ms * 1000, epoch=epoch, turn=f"turn-{clock.input_count}")
++    clock.unit_submitted(unit)
++    clock.end_input(ack)
++    return unit
++
++
++def test_a_qwen3_omni_turn_uses_the_default_final_stage_segment_end_and_survives_a_cancel() -> None:
++    clock, sent = _clock(Qwen3OmniDuplexPlugin(_fake_encode_audio))
++    _commit(clock)
++    _progress(clock, stage_id=0, final_stage_id=2)  # Thinker finished
++    _progress(clock, stage_id=1, final_stage_id=2)  # Talker finished
++    _progress(clock, stage_id=2, final_stage_id=2, segment_finished=False, output=object())
++    assert sent == []
++    _progress(clock, stage_id=2, final_stage_id=2, output=object())
++    assert sent[0].units == ({"end_ms": 1000, "decision": "speak"},)
++
++    _commit(clock)
++    _progress(clock, stage_id=0, final_stage_id=2)
++    clock.cancel_open("client_cancelled", before_epoch=1)
++    _commit(clock, epoch=1)
++    _progress(clock, stage_id=2, final_stage_id=2, output=object(), epoch=0)  # late output of the cancelled turn
++    _progress(clock, stage_id=0, final_stage_id=2, epoch=1)
++    _progress(clock, stage_id=1, final_stage_id=2, epoch=1)
++    assert len(sent) == 2
++    _progress(clock, stage_id=2, final_stage_id=2, output=object(), epoch=1)
++    assert _decisions(sent) == [[("speak", None)], [("cancelled", "client_cancelled")], [("speak", None)]]
++
++
++def test_a_text_only_turn_completes_at_its_final_stage_segment_end() -> None:
++    """A Qwen3-Omni turn without audio output ends on the Thinker (final stage 0)."""
++    clock, sent = _clock(Qwen3OmniDuplexPlugin(_fake_encode_audio))
++    _commit(clock)
++    _progress(clock, stage_id=0, final_stage_id=0)
++    assert sent[0].units == ({"end_ms": 1000, "decision": "speak"},)
++
++
++def test_only_models_without_an_open_prerequisite_opt_into_the_input_clock() -> None:
++    """MiniCPM-o 4.5 and Qwen3-Omni opt in; the others wait for an engine prerequisite."""
++    assert {
++        cls: cls.supports_input_clock
++        for cls in (
++            MiniCPMO45DuplexPlugin,
++            Qwen3OmniDuplexPlugin,
++            NemotronVoiceChatDuplexPlugin,
++            PersonaPlexDuplexPlugin,
++            AuraDuplexPlugin,
++        )
++    } == {
++        MiniCPMO45DuplexPlugin: True,
++        Qwen3OmniDuplexPlugin: True,
++        NemotronVoiceChatDuplexPlugin: False,
++        PersonaPlexDuplexPlugin: False,
++        AuraDuplexPlugin: False,
++    }
+diff --git a/tests/engine/duplex/test_minicpmo_text_only_sessions.py b/tests/engine/duplex/test_minicpmo_text_only_sessions.py
+new file mode 100644
+index 000000000..e92840eee
+--- /dev/null
++++ b/tests/engine/duplex/test_minicpmo_text_only_sessions.py
+@@ -0,0 +1,112 @@
++# SPDX-License-Identifier: Apache-2.0
++# SPDX-FileCopyrightText: Copyright contributors to the vLLM-Omni project
++
++"""Text-only MiniCPM-o 4.5 duplex sessions through the session runner: the pipeline ends at Stage 0.
++
++A session whose output modalities exclude audio runs on a Stage-0-only stage port (``minicpmo_4_5_thinker``) or on
++the full pipeline with its final stage set to Stage 0 (``text_output_stage_id``). Either way a Stage-0 segment end
++is the unit's end: a speaking unit's text is emitted by the data plane as the Talker's last chunk would have been,
++the turn ends on ``<|turn_eos|>``, a listen unit is the plugin's listen decision, and an input-clocked session
++acknowledges each unit on that segment end, with no Talker or Code2Wav output to wait for.
++"""
++
++from __future__ import annotations
++
++from types import SimpleNamespace
++
++import pytest
++
++from tests.engine.duplex.test_minicpmo_input_clock import CHUNK_EOS, INPUT_CLOCK, SPEAK
++from tests.engine.duplex.test_session_runner import (
++    LISTEN_TOKEN_ID,
++    append_audio,
++    close_harness,
++    open_harness,
++    types,
++)
++
++pytestmark = [pytest.mark.core_model, pytest.mark.cpu]
++
++TURN_EOS, TTS_BOS = 151717, 151703
++META = {
++    "meta.listen_token_id": LISTEN_TOKEN_ID,
++    "meta.speak_token_id": SPEAK,
++    "meta.chunk_eos_token_id": CHUNK_EOS,
++    "meta.turn_eos_token_id": TURN_EOS,
++    "meta.tts_bos_token_id": TTS_BOS,
++}
++
++
++class _Tokenizer:
++    def decode(self, ids, skip_special_tokens=True):
++        return " ".join(f"t{i}" for i in ids if i < 1000)
++
++
++def _stage0_unit(request_id: str, token_ids: list[int]) -> SimpleNamespace:
++    return SimpleNamespace(
++        request_id=request_id,
++        finished=False,
++        outputs=[SimpleNamespace(text="", token_ids=token_ids, stop_reason=token_ids[-1], multimodal_output={})],
++        multimodal_output=dict(META),
++    )
++
++
++def _acks(events):
++    return [(e.input_index, e.units) for e in events if e.type == "input_audio_buffer.processed"]
++
++
++@pytest.mark.parametrize("stage_count", [1, 3], ids=["thinker-only port", "full pipeline"])
++async def test_a_text_only_session_ends_each_unit_at_stage0(stage_count: int) -> None:
++    h = await open_harness(extra_body=INPUT_CLOCK, stage_count=stage_count, modalities=("text",))
++    h.runner.plugin.data_plane.tokenizer = _Tokenizer()
++    try:
++        assert h.manager.final_stage_id_for(h.session) == 0
++        # The harness builds the output context itself: give it the session's final stage.
++        h.port._stage_count = 1
++
++        await h.run(append_audio())
++        request_id = h.stage0_request_id()
++        # A listen unit outside a response: the plugin's decision, emitted as response.listen.
++        events = await h.deliver_and_settle(
++            _stage0_unit(request_id, [LISTEN_TOKEN_ID]), stage_id=0, segment_finished=True
++        )
++        assert _acks(events) == [(1, ({"end_ms": 1000, "decision": "listen"},))], types(events)
++        assert "response.listen" in types(events)
++
++        await h.run(append_audio())
++        events = await h.deliver_and_settle(
++            _stage0_unit(request_id, [SPEAK, 21, 22, CHUNK_EOS]), stage_id=0, segment_finished=True
++        )
++        assert _acks(events) == [(2, ({"end_ms": 2000, "decision": "speak"},))], types(events)
++        assert "response.output_audio.delta" not in types(events)
++        text_events = [e for e in events if "transcript" in e.type or "output_text" in e.type]
++        assert text_events, types(events)
++        assert types(events).index(text_events[0].type) < types(events).index("input_audio_buffer.processed")
++
++        await h.run(append_audio())
++        # Completion ids are cumulative: a listen inside the response (previous terminator, then <|listen|>) is
++        # still the unit's decision, not emitted as response.listen while the response is open.
++        events = await h.deliver_and_settle(
++            _stage0_unit(request_id, [CHUNK_EOS, LISTEN_TOKEN_ID]), stage_id=0, segment_finished=True
++        )
++        assert _acks(events) == [(3, ({"end_ms": 3000, "decision": "listen"},))], types(events)
++
++        await h.run(append_audio())
++        events = await h.deliver_and_settle(
++            _stage0_unit(request_id, [SPEAK, 23, TURN_EOS, LISTEN_TOKEN_ID]), stage_id=0, segment_finished=True
++        )
++        assert _acks(events) == [(4, ({"end_ms": 4000, "decision": "speak"},))], types(events)
++        assert "response.done" in types(events), types(events)
++    finally:
++        await close_harness(h)
++
++
++async def test_an_audio_session_keeps_the_full_pipeline() -> None:
++    """``final_stage_id_for`` only shortens sessions without audio output."""
++    h = await open_harness(extra_body=INPUT_CLOCK, stage_count=3, modalities=("text",))
++    try:
++        audio_session = SimpleNamespace(config=SimpleNamespace(modalities=["audio", "text"]))
++        assert h.manager.final_stage_id_for(audio_session) == 2
++        assert h.manager.final_stage_id_for(h.session) == 0
++    finally:
++        await close_harness(h)
+diff --git a/tests/engine/duplex/test_minicpmo_token_trace.py b/tests/engine/duplex/test_minicpmo_token_trace.py
+new file mode 100644
+index 000000000..5ff133084
+--- /dev/null
++++ b/tests/engine/duplex/test_minicpmo_token_trace.py
+@@ -0,0 +1,135 @@
++# SPDX-License-Identifier: Apache-2.0
++# SPDX-FileCopyrightText: Copyright contributors to the vLLM-Omni project
++
++"""MiniCPM-o 4.5 ids in the per-unit token trace (``extra_body.trace_tokens``)."""
++
++from __future__ import annotations
++
++from types import SimpleNamespace
++
++import pytest
++
++from tests.engine.duplex.test_session_runner import _fake_encode_audio
++from vllm_omni.engine.duplex.contracts import DuplexFence, duplex_resource_request_id
++from vllm_omni.model_executor.models.minicpmo_4_5.duplex import token_trace
++from vllm_omni.model_executor.models.minicpmo_4_5.duplex.plugin import MiniCPMO45DuplexPlugin
++
++pytestmark = [pytest.mark.core_model, pytest.mark.cpu]
++
++UNIT, UNIT_END, AUDIO, LISTEN, SPEAK, CHUNK_EOS = 151683, 151684, 151698, 151705, 151706, 151718
++
++
++def _plugin() -> MiniCPMO45DuplexPlugin:
++    return MiniCPMO45DuplexPlugin(_fake_encode_audio)
++
++
++def _thinker_output(
++    prompt_len: int, generated: list[int], real_rows: list[int], request_id: str = "r"
++) -> SimpleNamespace:
++    return SimpleNamespace(
++        request_id=request_id,
++        prompt_token_ids=[UNIT] * prompt_len,
++        outputs=[SimpleNamespace(token_ids=generated, multimodal_output={"duplex_prompt_token_ids": real_rows})],
++    )
++
++
++def test_the_thinker_trace_reads_the_worker_ids_and_splits_off_the_session_context() -> None:
++    plugin = _plugin()
++    cursor: dict[str, object] = {}
++    runtime_config = {"duplex_first_append_context_tokens": 3}
++    first_rows = [1, 2, 3, UNIT, AUDIO, AUDIO]
++    first = plugin.unit_token_trace(
++        stage_id=0,
++        output=_thinker_output(6, [LISTEN], first_rows),
++        context=None,
++        cursor=cursor,
++        runtime_config=runtime_config,
++    )
++    assert first == {"stage": "thinker", "input": [UNIT, AUDIO, AUDIO], "output": [LISTEN], "prompt_input": [1, 2, 3]}
++
++    # The second segment's row is prompt-length (pads in front of the new ids), accumulated after the first.
++    second_rows = first_rows + [0] * 6 + [LISTEN, UNIT_END, UNIT, AUDIO]
++    second = plugin.unit_token_trace(
++        stage_id=0,
++        output=_thinker_output(10, [LISTEN, SPEAK, 9, CHUNK_EOS], second_rows),
++        context=None,
++        cursor=cursor,
++        runtime_config=runtime_config,
++    )
++    assert second == {"stage": "thinker", "input": [LISTEN, UNIT_END, UNIT, AUDIO], "output": [SPEAK, 9, CHUNK_EOS]}
++
++
++def test_a_window_rebuild_and_a_new_epoch_are_reported_whole_without_a_second_prompt() -> None:
++    plugin = _plugin()
++    cursor: dict[str, object] = {}
++    runtime_config = {"duplex_first_append_context_tokens": 3}
++    rows = [1, 2, 3, UNIT, AUDIO, AUDIO]
++    plugin.unit_token_trace(
++        stage_id=0,
++        output=_thinker_output(6, [LISTEN], rows),
++        context=None,
++        cursor=cursor,
++        runtime_config=runtime_config,
++    )
++    # The sliding window rebuilt a shorter prompt within the same request.
++    rebuilt = plugin.unit_token_trace(
++        stage_id=0,
++        output=_thinker_output(4, [LISTEN, LISTEN], rows + [9, 9, UNIT, AUDIO]),
++        context=None,
++        cursor=cursor,
++        runtime_config=runtime_config,
++    )
++    assert rebuilt == {"stage": "thinker", "input": [9, 9, UNIT, AUDIO], "output": [LISTEN]}
++    # A new epoch opens a new request whose prompt is longer than the old cursor.
++    epoch = plugin.unit_token_trace(
++        stage_id=0,
++        output=_thinker_output(8, [SPEAK], [7] * 8, request_id="r-epoch-1"),
++        context=None,
++        cursor=cursor,
++        runtime_config=runtime_config,
++    )
++    assert epoch == {"stage": "thinker", "input": [7] * 8, "output": [SPEAK]}
++
++
++def _request_id(session_id: str, epoch: int = 0) -> str:
++    return duplex_resource_request_id(DuplexFence(session_id, epoch=epoch), "stage0")
++
++
++def test_the_talker_trace_uses_the_recorded_handoff_only_for_traced_sessions() -> None:
++    plugin = _plugin()
++    traced, other = _request_id("s-trace"), _request_id("s-other")
++    talker = SimpleNamespace(
++        request_id=traced, prompt_token_ids=[0, 0, 0], outputs=[SimpleNamespace(token_ids=[41, 42, 6561])]
++    )
++
++    token_trace.record_handoff(traced, [9625, 374])  # not traced yet: dropped
++    plugin.token_trace_started(session_id="s-trace")
++    try:
++        token_trace.record_handoff(other, [1])  # another, untraced session: never recorded
++        token_trace.record_handoff(traced, [9625, 374])
++        trace = plugin.unit_token_trace(stage_id=1, output=talker, context=None, cursor={}, runtime_config={})
++        assert trace == {
++            "stage": "talker",
++            "input": [9625, 374, [151687, "<audio_bos>"]],
++            "output": [[41, "s3:41"], [42, "s3:42"], [6561, "s3:6561"]],
++        }
++        fallback = plugin.unit_token_trace(stage_id=1, output=talker, context=None, cursor={}, runtime_config={})
++        assert fallback is not None and fallback["input"] == [[0, "placeholder:0"]] * 3
++        assert token_trace.pop_handoff(other) is None
++    finally:
++        plugin.token_trace_stopped(session_id="s-trace")
++    assert token_trace.pop_handoff(traced) is None
++
++
++def test_a_new_epoch_drops_the_cancelled_epochs_handoffs_and_stop_drops_everything() -> None:
++    old, new = _request_id("s-epoch", 0), _request_id("s-epoch", 1)
++    token_trace.start("s-epoch")
++    try:
++        token_trace.record_handoff(old, [1, 2])  # a barge-in aborts the Talker before it takes this
++        token_trace.record_handoff(new, [3])
++        assert token_trace.pop_handoff(old) is None
++        assert token_trace.pop_handoff(new) == [3]
++        token_trace.record_handoff(new, [4])
++    finally:
++        token_trace.stop("s-epoch")
++    assert token_trace.pop_handoff(new) is None
+diff --git a/tests/engine/duplex/test_session_runner_model_time.py b/tests/engine/duplex/test_session_runner_model_time.py
+index 6b9f093c9..9bae47b1f 100644
+--- a/tests/engine/duplex/test_session_runner_model_time.py
++++ b/tests/engine/duplex/test_session_runner_model_time.py
+@@ -17,6 +17,7 @@ import pytest
+ from tests.engine.duplex.test_session_runner import (
+     LISTEN_TOKEN_ID,
+     SESSION_ID,
++    Harness,
+     RecordingStagePort,
+     _fake_encode_audio,
+     _SplitDetector,
+@@ -45,6 +46,7 @@ from vllm_omni.engine.duplex.session.manager import DuplexSessionManager
+ from vllm_omni.engine.duplex.session.runner import DuplexSessionRunner
+ from vllm_omni.model_executor.models.minicpmo_4_5.duplex.input import MiniCPMO45PcmAppendBuffer
+ from vllm_omni.model_executor.models.minicpmo_4_5.duplex.plugin import MiniCPMO45DuplexPlugin
++from vllm_omni.protocol.duplex.events import DuplexEvent
+ 
+ pytestmark = [pytest.mark.core_model, pytest.mark.cpu]
+ 
+@@ -1959,3 +1961,183 @@ async def test_a_failing_append_in_the_backlog_chain_stops_the_backlog(monkeypat
+         assert _units(ack) == [("dropped", None)], "one unit was tried; the backlog stopped at the failed chain"
+     finally:
+         await close_harness(h)
++
++
++# --------------------------------------------------------------------------- #
++# Token trace (extra_body.trace_tokens)                                      #
++# --------------------------------------------------------------------------- #
++
++
++DEBUG_EVENTS = DuplexSessionRuntimeConfig(enable_debug_events=True)
++TRACED = {**INPUT_CLOCK, "trace_tokens": True}
++
++
++async def _deliver_traced_listen(h: Harness, request_id: str) -> list[DuplexEvent]:
++    return await h.deliver_and_settle(
++        listen_output(request_id),
++        stage_id=0,
++        segment_finished=True,
++        segment_token_ids=[11, 12, LISTEN_TOKEN_ID],
++        segment_output_metadata={"meta.listen_token_id": LISTEN_TOKEN_ID},
++    )
++
++
++@pytest.mark.usefixtures("input_clock_model")
++async def test_a_traced_session_sends_each_unit_trace_before_its_acknowledgement() -> None:
++    h = await open_harness(extra_body=TRACED, runtime_config=DEBUG_EVENTS)
++    try:
++        assert h.runner.token_traced
++        await h.run(append_audio())
++        events = await _deliver_traced_listen(h, h.stage0_request_id())
++        assert types(events) == ["response.listen", "debug.unit_tokens", "input_audio_buffer.processed"]
++        trace = events[1].to_realtime()
++        assert (trace["unit_index"], trace["end_ms"], trace["decision"]) == (0, 1000, "listen")
++        assert trace["stages"][0]["output"][-1][0] == LISTEN_TOKEN_ID
++    finally:
++        await close_harness(h)
++
++
++class _UnnamingTokenizer:
++    all_special_ids = [1]
++
++    def get_added_vocab(self) -> dict[str, int]:
++        return {}
++
++    def convert_ids_to_tokens(self, ids: list[int]) -> list[str]:
++        raise IndexError("piece table out of range")
++
++
++@pytest.mark.usefixtures("input_clock_model")
++async def test_a_trace_rendering_failure_neither_withholds_acknowledgements_nor_breaks_the_close() -> None:
++    h = await open_harness(extra_body=TRACED, runtime_config=DEBUG_EVENTS)
++    try:
++        h.runner.trace_tokenizer = _UnnamingTokenizer()
++        await h.run(append_audio())
++        events = await _deliver_traced_listen(h, h.stage0_request_id())
++        assert types(events) == ["response.listen", "debug.unit_tokens", "input_audio_buffer.processed"]
++
++        await h.run(append_audio())
++        h.runner._input_clock._units[0].traces.append({"stage": "thinker", "input": [5, 6], "output": [7]})
++        events = await h.run(commands.CloseSession())
++
++        assert [t for t in types(events) if t != "debug.unit_tokens"][-2:] == [
++            "input_audio_buffer.processed",
++            "session.closed",
++        ]
++        assert SESSION_ID not in h.manager.runners
++    finally:
++        await close_harness(h)
++
++
++@pytest.mark.usefixtures("input_clock_model")
++async def test_an_open_that_fails_after_the_trace_started_stops_it(monkeypatch: pytest.MonkeyPatch) -> None:
++    started: list[str] = []
++    stopped: list[str] = []
++    monkeypatch.setattr(
++        MiniCPMO45DuplexPlugin, "token_trace_started", lambda self, *, session_id: started.append(session_id)
++    )
++    monkeypatch.setattr(
++        MiniCPMO45DuplexPlugin, "token_trace_stopped", lambda self, *, session_id: stopped.append(session_id)
++    )
++
++    def _fail(self, session, *, stage_id):
++        raise RuntimeError("stage request reservation failed")
++
++    monkeypatch.setattr(DuplexSessionManager, "ensure_stage_request", _fail)
++    with pytest.raises(AssertionError):  # the harness insists on a successful open
++        await open_harness(extra_body=TRACED, runtime_config=DEBUG_EVENTS)
++
++    assert started == [SESSION_ID] and stopped == [SESSION_ID]
++
++
++@pytest.mark.usefixtures("input_clock_model")
++async def test_a_unit_trace_is_taken_from_the_output_as_it_arrived() -> None:
++    """The trace reads the output when the clock takes it: later growth of the live token lists is not this unit's."""
++    h = await open_harness(extra_body=TRACED, runtime_config=DEBUG_EVENTS)
++    try:
++        await h.run(append_audio())
++        output = listen_output(h.stage0_request_id())
++        live = output.outputs[0].token_ids
++        h.deliver(
++            output,
++            stage_id=0,
++            segment_finished=True,
++            segment_token_ids=[11, 12, LISTEN_TOKEN_ID],
++            segment_output_metadata={"meta.listen_token_id": LISTEN_TOKEN_ID},
++        )
++        live.extend([13, 14])  # the next unit's tokens, before the clock takes the segment end
++        events = await h.settle()
++
++        (trace,) = [e.to_realtime() for e in events if e.type == "debug.unit_tokens"]
++        assert [piece[0] for piece in trace["stages"][0]["output"]] == [11, 12, LISTEN_TOKEN_ID]
++    finally:
++        await close_harness(h)
++
++
++@pytest.mark.usefixtures("input_clock_model")
++async def test_a_traced_session_closed_with_a_unit_in_flight_sends_its_trace_before_the_teardown() -> None:
++    h = await open_harness(extra_body=TRACED, runtime_config=DEBUG_EVENTS)
++    try:
++        await h.run(append_audio())
++        events = await h.run(commands.CloseSession())
++        assert types(events) == ["debug.unit_tokens", "input_audio_buffer.processed", "session.closed"]
++        assert events[0].decision == "aborted"
++        late = await _deliver_traced_listen(h, h.stage0_request_id())
++        assert "debug.unit_tokens" not in types(late), "nothing is traced after the terminal event"
++    finally:
++        await close_harness(h)
++
++
++@pytest.mark.usefixtures("input_clock_model")
++@pytest.mark.parametrize(
++    ("extra_body", "debug_events", "code"),
++    [
++        (TRACED, False, "token_trace_disabled"),
++        ({"trace_tokens": True}, True, "token_trace_requires_input_clock"),
++    ],
++    ids=["debug-events-off", "without-the-clock"],
++)
++async def test_a_session_asking_for_a_token_trace_it_cannot_have_is_refused(
++    extra_body: dict[str, object], debug_events: bool, code: str
++) -> None:
++    runtime_config = DuplexSessionRuntimeConfig(max_sessions=2, enable_debug_events=debug_events)
++    h = await open_harness(runtime_config=runtime_config)
++    try:
++        config = DuplexSessionConfig(model="openbmb/MiniCPM-o-4_5", extra_body={"auto_response": True, **extra_body})
++        await h.manager.handle(
++            OpenDuplexSessionMessage(
++                control_id="c-trace",
++                session_id="trace-refused",
++                session_config=config,
++                output_buffer=DuplexOutputBuffer(max_bytes=1 << 20, max_events=64),
++            )
++        )
++        result = await asyncio.wait_for(h.results.get(), timeout=2.0)
++        assert (result.ok, result.error_code) == (False, code)
++        assert "trace-refused" not in h.manager.runners
++    finally:
++        await close_harness(h)
++
++
++@pytest.mark.usefixtures("input_clock_model")
++@pytest.mark.parametrize(
++    ("debug_events", "code"),
++    [(False, "token_trace_disabled"), (True, "input_clock_update_unsupported")],
++    ids=["debug-events-off", "fixed-at-creation"],
++)
++async def test_a_session_update_cannot_turn_the_token_trace_on(debug_events: bool, code: str) -> None:
++    h = await open_harness(
++        extra_body=INPUT_CLOCK, runtime_config=DuplexSessionRuntimeConfig(enable_debug_events=debug_events)
++    )
++    try:
++        events = await h.run(commands.UpdateSession(patch={"extra_body": {"trace_tokens": True}}, event_id="evt-tr"))
++        errors = [event for event in events if event.type == "error"]
++        assert [(e.code, e.related_event_id) for e in errors] == [(code, "evt-tr")]
++        assert "session.updated" not in types(events)
++        assert "trace_tokens" not in h.session.config.extra_body
++        await h.run(append_audio())
++        events = await _deliver_traced_listen(h, h.stage0_request_id())
++        assert "debug.unit_tokens" not in types(events)
++        assert not h.runner.token_traced
++    finally:
++        await close_harness(h)
+diff --git a/tests/engine/duplex/test_token_trace.py b/tests/engine/duplex/test_token_trace.py
+new file mode 100644
+index 000000000..82ea4fdb9
+--- /dev/null
++++ b/tests/engine/duplex/test_token_trace.py
+@@ -0,0 +1,290 @@
++# SPDX-License-Identifier: Apache-2.0
++# SPDX-FileCopyrightText: Copyright contributors to the vLLM-Omni project
++
++"""Per-unit token trace (``extra_body.trace_tokens``), with fake stage outputs and tokenizer."""
++
++from __future__ import annotations
++
++from types import SimpleNamespace
++
++import pytest
++
++from vllm_omni.engine.duplex.contracts import DuplexFence, DuplexOutputContext, DuplexRequestIdentity
++from vllm_omni.engine.duplex.plugin import (
++    DuplexModelPlugin,
++    DuplexRuntimeConfigError,
++    DuplexUnitDecision,
++    default_unit_token_trace,
++    token_id_list,
++)
++from vllm_omni.engine.duplex.session import token_trace as token_trace_module
++from vllm_omni.engine.duplex.session.input_clock import InputClock, StageProgress
++from vllm_omni.engine.duplex.session.token_trace import (
++    TokenTracer,
++    check_token_trace_allowed,
++    check_token_trace_unchanged,
++    load_trace_tokenizer,
++    token_trace_enabled,
++)
++from vllm_omni.model_executor.models.minicpmo_4_5.duplex.plugin import MiniCPMO45DuplexPlugin
++from vllm_omni.protocol.duplex.events import DuplexEvent, InputProcessed, UnitTokens
++
++pytestmark = [pytest.mark.core_model, pytest.mark.cpu]
++
++SESSION = "sess-trace"
++
++
++class _Tokenizer:
++    all_special_ids = [100]
++
++    @staticmethod
++    def get_added_vocab() -> dict[str, int]:
++        return {"<unit>": 101}
++
++    @staticmethod
++    def convert_ids_to_tokens(ids: list[int]) -> list[str]:
++        names = {100: "<|listen|>", 101: "<unit>"}
++        return [names.get(i, f"tok{i}") for i in ids]
++
++
++class _DefaultHooks(MiniCPMO45DuplexPlugin):
++    """A real plugin with the contract's default input-clock and token-trace hooks."""
++
++    unit_decision = DuplexModelPlugin.unit_decision
++    unit_output_complete = DuplexModelPlugin.unit_output_complete
++    unit_token_trace = DuplexModelPlugin.unit_token_trace
++
++    def __init__(self) -> None:
++        super().__init__(lambda *args: None)
++
++
++class _PromptHooks(_DefaultHooks):
++    """Splits the first unit's input into the session context and the unit, and labels codec ids."""
++
++    def unit_token_trace(self, *, stage_id, output, context, cursor, runtime_config):
++        trace = default_unit_token_trace(stage_id=stage_id, output=output, cursor=cursor)
++        if stage_id == 0 and not cursor.get("seen"):
++            cursor["seen"] = True
++            trace["prompt_input"], trace["input"] = trace["input"][:2], trace["input"][2:]
++        if stage_id == 1:
++            trace["output"] = [[i, f"code:{i}"] for i in trace["output"]]
++        return trace
++
++
++def _stage_output(prompt: list[int], generated: list[int], request_id: str = "req-0") -> SimpleNamespace:
++    return SimpleNamespace(
++        request_id=request_id, prompt_token_ids=prompt, outputs=[SimpleNamespace(token_ids=generated)]
++    )
++
++
++def _session(plugin: DuplexModelPlugin, tokenizer: object = _Tokenizer) -> tuple[InputClock, list[DuplexEvent]]:
++    sent: list[DuplexEvent] = []
++    clock = InputClock(emit=sent.extend, plugin=plugin, runtime_config=dict)
++    clock.tracer = TokenTracer(plugin=plugin, tokenizer_loader=lambda: tokenizer, emit=sent.extend)
++    return clock, sent
++
++
++def _progress(
++    clock: InputClock,
++    stage_id: int,
++    output: object,
++    *,
++    decision: str | None = None,
++    final: int = 1,
++    segment_finished: bool = True,
++) -> None:
++    """A segment end of a traced session: the runner hands every stage's output along."""
++    context = DuplexOutputContext(
++        identity=DuplexRequestIdentity(session_id=SESSION, fence=DuplexFence(SESSION, epoch=0)),
++        final_stage_id=final,
++        segment_finished=segment_finished,
++    )
++    clock.on_stage_progress(
++        StageProgress(
++            stage_id=stage_id,
++            final_stage_id=final,
++            epoch=0,
++            segment_finished=segment_finished,
++            decision=DuplexUnitDecision(label=decision, ends_unit=True) if decision is not None else None,
++            output=output,
++            context=context,
++        )
++    )
++
++
++def _input(clock: InputClock) -> None:
++    ack = clock.admit_input("input_audio_buffer.append")
++    clock.begin_input(ack)
++    clock.note_input_audio(ack, samples=16000, sample_rate_hz=16000)
++    clock.unit_submitted(clock.new_unit(input_us=1_000_000, epoch=0))
++    clock.end_input(ack)
++
++
++def test_opt_in_and_id_helpers() -> None:
++    assert token_trace_enabled({"trace_tokens": True})
++    assert not token_trace_enabled({"trace_tokens": "yes"}) and not token_trace_enabled(None)
++    clocked = {"clock": "input", "trace_tokens": True}
++    check_token_trace_allowed(clocked, debug_events_enabled=True)
++    check_token_trace_allowed({}, debug_events_enabled=False)  # not asked for: nothing to check
++    for extra_body, debug_events, code in [
++        (clocked, False, "token_trace_disabled"),
++        ({"trace_tokens": True}, True, "token_trace_requires_input_clock"),
++    ]:
++        with pytest.raises(DuplexRuntimeConfigError) as excinfo:
++            check_token_trace_allowed(extra_body, debug_events_enabled=debug_events)
++        assert excinfo.value.code == code
++    check_token_trace_unchanged(clocked, dict(clocked))
++    with pytest.raises(DuplexRuntimeConfigError) as excinfo:
++        check_token_trace_unchanged({"clock": "input"}, clocked)
++    assert excinfo.value.code == "input_clock_update_unsupported"
++    assert token_id_list((1, "2", None)) == [1, 2]
++    assert token_id_list(SimpleNamespace(tolist=lambda: [3])) == [3]
++    assert token_id_list("12") == []
++
++
++def test_the_default_trace_reports_deltas_since_the_previous_segment() -> None:
++    cursor: dict[str, object] = {}
++    first = default_unit_token_trace(stage_id=0, output=_stage_output([1, 2, 3], [100]), cursor=cursor)
++    second = default_unit_token_trace(stage_id=0, output=_stage_output([1, 2, 3, 4, 5], [100, 7]), cursor=cursor)
++    assert (first["input"], first["output"]) == ([1, 2, 3], [100])
++    assert (second["input"], second["output"]) == ([4, 5], [7])
++
++    # A prompt that shrank within the same request (e.g. a rebuilt context) is reported whole.
++    shrunk = default_unit_token_trace(stage_id=0, output=_stage_output([9, 9], [100, 7, 8]), cursor=cursor)
++    assert (shrunk["input"], shrunk["output"]) == ([9, 9], [8])
++
++
++def test_the_default_trace_starts_over_for_a_new_stage_request() -> None:
++    """A model that opens one request per turn: the next turn's longer prompt is not sliced by the old offset."""
++    cursor: dict[str, object] = {}
++    default_unit_token_trace(stage_id=0, output=_stage_output([1, 2, 3], [100], request_id="turn-0"), cursor=cursor)
++    turn = default_unit_token_trace(
++        stage_id=0, output=_stage_output([5, 6, 7, 8, 9], [41, 42], request_id="turn-1"), cursor=cursor
++    )
++    assert (turn["input"], turn["output"]) == ([5, 6, 7, 8, 9], [41, 42])
++
++
++def test_each_unit_gets_one_event_before_its_acknowledgement() -> None:
++    clock, sent = _session(_DefaultHooks())
++    _input(clock)
++    _progress(clock, 0, _stage_output([101, 5, 5], [100]), decision="listen")
++
++    assert [type(e) for e in sent] == [UnitTokens, InputProcessed]
++    wire = sent[0].to_realtime()
++    assert wire["type"] == "debug.unit_tokens"
++    assert (wire["unit_index"], wire["end_ms"], wire["decision"]) == (0, 1000, "listen")
++    assert wire["stages"] == [
++        {"stage": "stage0", "input": [[101, "<unit>"], [5, "tok5"], [5, "tok5"]], "output": [[100, "<|listen|>"]]}
++    ]
++    assert wire["special_ids"] == [100, 101]
++
++
++def test_a_speaking_unit_carries_every_stage_and_the_prompt_is_sent_once() -> None:
++    clock, sent = _session(_PromptHooks())
++    _input(clock)
++    _progress(clock, 0, _stage_output([1, 2, 101, 5], [8]), final=2)  # speaking: forwarded
++    _progress(clock, 1, _stage_output([0, 0], [41, 42]), final=2)
++    assert sent == [], "the final stage has not ended the unit yet"
++    _progress(clock, 2, None, final=2)
++
++    prompt, unit = (e.to_realtime() for e in sent[:2])
++    assert (prompt["unit_index"], prompt["decision"], prompt["end_ms"]) == (-1, "prompt", 0)
++    assert prompt["stages"] == [{"stage": "stage0", "input": [[1, "tok1"], [2, "tok2"]]}]
++    assert unit["decision"] == "speak"
++    assert [s["stage"] for s in unit["stages"]] == ["stage0", "stage1"]
++    assert unit["stages"][1]["output"] == [[41, "code:41"], [42, "code:42"]]
++    assert isinstance(sent[2], InputProcessed)
++
++    _input(clock)
++    _progress(clock, 0, _stage_output([1, 2, 101, 5, 101, 6], [8, 100]), decision="listen", final=2)
++    assert [e.to_realtime()["unit_index"] for e in sent if isinstance(e, UnitTokens)] == [-1, 0, 1]
++
++
++def test_settled_units_are_traced_with_their_decision_and_nothing_follows_the_close() -> None:
++    clock, sent = _session(_DefaultHooks())
++    _input(clock)
++    clock.cancel_open("client_cancelled", before_epoch=1)
++    assert [type(e) for e in sent] == [UnitTokens, InputProcessed]
++    assert sent[0].to_realtime()["decision"] == "cancelled"
++
++    clock, sent = _session(_DefaultHooks())
++    _input(clock)
++    clock.close("client_close")
++    assert [type(e) for e in sent] == [UnitTokens, InputProcessed]
++    assert sent[0].to_realtime()["decision"] == "aborted"
++    clock.new_unit(input_us=1_000_000, epoch=0)
++    _progress(clock, 0, _stage_output([1], [100]), decision="listen")
++    assert len(sent) == 2, "nothing is traced after the teardown"
++
++
++def test_a_failing_plugin_hook_does_not_break_the_session() -> None:
++    class _Broken(_DefaultHooks):
++        def unit_token_trace(self, *, stage_id, output, context, cursor, runtime_config):
++            raise RuntimeError("boom")
++
++    clock, sent = _session(_Broken())
++    _input(clock)
++    _progress(clock, 0, _stage_output([1], [100]), decision="listen")
++    assert [type(e) for e in sent] == [UnitTokens, InputProcessed]
++    assert sent[0].to_realtime()["stages"] == []
++
++
++def test_without_a_tokenizer_ids_are_sent_with_their_number_as_text() -> None:
++    clock, sent = _session(_DefaultHooks(), tokenizer=None)
++    _input(clock)
++    _progress(clock, 0, _stage_output([7], [9]), decision="listen")
++    assert sent[0].to_realtime()["stages"][0]["input"] == [[7, "7"]]
++
++
++class _UnnamingTokenizer(_Tokenizer):
++    @staticmethod
++    def convert_ids_to_tokens(ids: list[int]) -> list[str]:
++        raise IndexError("piece table out of range")
++
++
++class _BrokenVocabTokenizer(_Tokenizer):
++    @staticmethod
++    def get_added_vocab() -> dict[str, int]:
++        raise RuntimeError("no added vocabulary")
++
++
++@pytest.mark.parametrize("tokenizer", [_UnnamingTokenizer, _BrokenVocabTokenizer])
++def test_a_tokenizer_failure_neither_withholds_the_acknowledgement_nor_breaks_the_teardown(tokenizer) -> None:
++    clock, sent = _session(_DefaultHooks(), tokenizer=tokenizer)
++    _input(clock)
++    _progress(clock, 0, _stage_output([7], [9]), decision="listen")
++    assert [type(e) for e in sent] == [UnitTokens, InputProcessed], "rendered without pieces, then acknowledged"
++    assert sent[0].to_realtime()["stages"][0]["input"] == [[7, "7"]]
++
++    _input(clock)
++    clock.close("client_close")
++    assert [type(e) for e in sent[2:]] == [UnitTokens, InputProcessed], "the teardown acknowledgement still goes out"
++
++
++def test_a_failing_tracer_never_reaches_the_session(monkeypatch: pytest.MonkeyPatch) -> None:
++    clock, sent = _session(_DefaultHooks())
++    monkeypatch.setattr(clock.tracer, "emit_unit", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("boom")))
++    _input(clock)
++    _progress(clock, 0, _stage_output([7], [9]), decision="listen")
++    assert [type(e) for e in sent] == [InputProcessed]
++
++
++def test_a_segment_end_that_overtakes_its_unit_is_traced_with_that_unit() -> None:
++    """A Talker segment end held until its unit speaks is traced then, so later units' ids stay their own."""
++    clock, sent = _session(_DefaultHooks())
++    _input(clock)
++    _progress(clock, 1, _stage_output([5], [6]), final=2)  # the unit's Talker segment end, ahead of Stage 0
++    _progress(clock, 0, _stage_output([1], [2]), final=2)  # its Stage-0 segment end: it speaks, the held end replays
++    _progress(clock, 2, _stage_output([], [9]), final=2)
++    talker = [stage for stage in sent[0].to_realtime()["stages"] if stage["stage"] == "stage1"]
++    assert talker == [{"stage": "stage1", "input": [[5, "tok5"]], "output": [[6, "tok6"]]}]
++
++
++def test_the_tokenizer_is_loaded_once_off_the_loop_and_a_failure_only_drops_the_pieces(
++    monkeypatch: pytest.MonkeyPatch,
++) -> None:
++    def _fail(model_config):
++        raise OSError("no tokenizer files")
++
++    monkeypatch.setattr(token_trace_module, "cached_tokenizer_from_config", _fail)
++    assert load_trace_tokenizer(object()) is None
+diff --git a/tests/model_executor/models/minicpmo_4_5/duplex/test_text_only_sessions.py b/tests/model_executor/models/minicpmo_4_5/duplex/test_text_only_sessions.py
+new file mode 100644
+index 000000000..bebde7970
+--- /dev/null
++++ b/tests/model_executor/models/minicpmo_4_5/duplex/test_text_only_sessions.py
+@@ -0,0 +1,79 @@
++# SPDX-License-Identifier: Apache-2.0
++# SPDX-FileCopyrightText: Copyright contributors to the vLLM-Omni project
++
++"""Text-only MiniCPM-o 4.5 duplex sessions end at Stage 0 (``text_output_stage_id``): what the plugin decides there.
++
++With Stage 0 as the final stage, a plain listen unit is still the plugin's listen decision, while a unit that spoke
++before its ``<|listen|>`` is left to the data plane, which emits the unit's text and turn end as the Talker would
++have. Audio sessions (final stage 2) are unchanged.
++"""
++
++from __future__ import annotations
++
++from types import SimpleNamespace
++
++import pytest
++
++from vllm_omni.model_executor.models.minicpmo_4_5.duplex.plugin import MiniCPMO45DuplexPlugin
++
++pytestmark = [pytest.mark.core_model, pytest.mark.cpu]
++
++CHUNK_EOS, CHUNK_TTS_EOS, LISTEN, TURN_EOS, SPEAK = 5, 6, 7, 9, 10
++SPECIAL_TOKEN_IDS = {
++    "chunk_eos_token_id": CHUNK_EOS,
++    "chunk_tts_eos_token_id": CHUNK_TTS_EOS,
++    "listen_token_id": LISTEN,
++    "turn_eos_token_id": TURN_EOS,
++    "speak_token_id": SPEAK,
++}
++TEXT = 100
++
++
++def _stage0_output(token_ids: list[int]) -> SimpleNamespace:
++    completion = SimpleNamespace(token_ids=token_ids, stop_reason=token_ids[-1], text="", multimodal_output={})
++    return SimpleNamespace(
++        request_id="duplex-s.c2Vzc2lvbg==.e.0.r.stage0",
++        outputs=[completion],
++        finished=True,
++        multimodal_output={"special_token_ids": dict(SPECIAL_TOKEN_IDS)},
++    )
++
++
++def _decide(token_ids: list[int], *, final_stage_id: int):
++    return MiniCPMO45DuplexPlugin(lambda *args: None).decide_output(
++        stage_id=0,
++        final_stage_id=final_stage_id,
++        segment_finished=True,
++        segment_token_ids=tuple(token_ids),
++        segment_output_metadata={},
++        output=_stage0_output(token_ids),
++    )
++
++
++def test_the_plugin_names_stage0_as_its_text_stage() -> None:
++    assert MiniCPMO45DuplexPlugin.text_output_stage_id == 0
++
++
++@pytest.mark.parametrize("token_ids", [[LISTEN], [CHUNK_EOS, LISTEN], [LISTEN, LISTEN], [TEXT, CHUNK_TTS_EOS, LISTEN]])
++def test_a_text_only_listen_unit_is_the_plugins_listen_decision(token_ids: list[int]) -> None:
++    """Only control tokens (or an earlier unit's terminator) before the listen: the unit said nothing."""
++    decision = _decide(token_ids, final_stage_id=0)
++
++    assert decision is not None
++    assert decision.metadata["duplex_native_decision"] == "listen"
++
++
++@pytest.mark.parametrize(
++    "token_ids", [[TEXT, TEXT, LISTEN], [SPEAK, TEXT, TURN_EOS, LISTEN], [CHUNK_EOS, SPEAK, TEXT, LISTEN]]
++)
++def test_a_text_only_unit_that_spoke_before_its_listen_is_left_to_the_data_plane(token_ids: list[int]) -> None:
++    """The unit's text (and a turn end) must still reach the client; the data plane emits it as the Talker would."""
++    assert _decide(token_ids, final_stage_id=0) is None
++
++
++def test_audio_sessions_decide_as_before() -> None:
++    assert _decide([LISTEN], final_stage_id=2) is not None
++    assert _decide([TEXT, TEXT, LISTEN], final_stage_id=2) is not None, "an audio unit's text goes to the Talker anyway"
++    assert _decide([TEXT, TEXT, TURN_EOS, LISTEN], final_stage_id=2) is None, (
++        "speech closed by listen reaches the Talker"
++    )
+diff --git a/vllm_omni/config/pipeline_registry.py b/vllm_omni/config/pipeline_registry.py
+index aacdc7f54..db99144ad 100644
+--- a/vllm_omni/config/pipeline_registry.py
++++ b/vllm_omni/config/pipeline_registry.py
+@@ -115,7 +115,10 @@ from vllm_omni.model_executor.models.ming_tts.pipeline import (
+     MING_TTS_MOE_PIPELINE,
+     MING_TTS_PIPELINE,
+ )
+-from vllm_omni.model_executor.models.minicpmo_4_5.pipeline import MINICPMO_4_5_PIPELINE
++from vllm_omni.model_executor.models.minicpmo_4_5.pipeline import (
++    MINICPMO_4_5_PIPELINE,
++    MINICPMO_4_5_THINKER_PIPELINE,
++)
+ from vllm_omni.model_executor.models.minimax_h3.pipeline import MINIMAX_H3_DECODE_PIPELINE, MINIMAX_H3_PIPELINE
+ from vllm_omni.model_executor.models.minimax_music3.pipeline import MINIMAX_MUSIC3_PIPELINE
+ from vllm_omni.model_executor.models.moss_tts.pipeline import (
+@@ -229,6 +232,7 @@ OMNI_PIPELINES: dict[str, PipelineConfig | PipelineResolverFunc] = {
+     "ming_tts": MING_TTS_PIPELINE,
+     "ming_tts_moe": MING_TTS_MOE_PIPELINE,
+     "minicpmo_4_5": MINICPMO_4_5_PIPELINE,
++    "minicpmo_4_5_thinker": MINICPMO_4_5_THINKER_PIPELINE,
+     "minimax_h3_disaggregated": MINIMAX_H3_PIPELINE,
+     "minimax_h3_disaggregated_decode": MINIMAX_H3_DECODE_PIPELINE,
+     "minimax_music3": MINIMAX_MUSIC3_PIPELINE,
+diff --git a/vllm_omni/config/stage_config.py b/vllm_omni/config/stage_config.py
+index 5bad80a0b..bd5df73ef 100644
+--- a/vllm_omni/config/stage_config.py
++++ b/vllm_omni/config/stage_config.py
+@@ -810,6 +810,11 @@ class DuplexSessionRuntimeConfig:
+     # ``session.stats.get`` (RFC #8325). Off: nothing is recorded or attached.
+     # Single-host only: stage and API timestamps share one CLOCK_MONOTONIC.
+     collect_stats: bool = False
++    # Debug events that expose model internals to clients (``debug.unit_tokens``,
++    # requested per session with ``extra_body.trace_tokens``). The token trace
++    # carries the full model context, including server-side prompts and
++    # templates a client cannot otherwise see, so operators opt in here.
++    enable_debug_events: bool = False
+ 
+     def __post_init__(self) -> None:
+         if not isinstance(self.model_custom_options, dict):
+diff --git a/vllm_omni/engine/duplex/plugin.py b/vllm_omni/engine/duplex/plugin.py
+index 0c135711e..f97adb323 100644
+--- a/vllm_omni/engine/duplex/plugin.py
++++ b/vllm_omni/engine/duplex/plugin.py
+@@ -537,6 +537,9 @@ class DuplexModelPlugin(ABC):
+         return None
+ 
+     projects_intermediate_outputs: bool = False
++    #: Stage whose output is the model's text reply. When set, a session whose output modalities exclude audio
++    #: ends its pipeline there: later stages (e.g. Talker, vocoder) are never fed.
++    text_output_stage_id: int | None = None
+     supports_auxiliary_requests: bool = False
+     #: Whether sessions of this model may set ``extra_body.clock == "input"``;
+     #: otherwise such a session is refused (``input_clock_unsupported``).
+@@ -957,6 +960,45 @@ class DuplexModelPlugin(ABC):
+         del final_stage_id, new_output, new_context, state, runtime_config
+         return unit.final_segment_finished
+ 
++    # ---- token trace (extra_body.trace_tokens) ----
++
++    def unit_token_trace(
++        self,
++        *,
++        stage_id: int,
++        output: object,
++        context: DuplexOutputContext | None,
++        cursor: dict[str, object],
++        runtime_config: Mapping[str, object],
++    ) -> dict[str, object] | None:
++        """The token ids one stage consumed and produced for one model unit.
++
++        Called on the stage's segment end for each unit, in order (traced
++        input-clocked sessions only). ``cursor``
++        is a per-session, per-stage dict the hook may keep state in (e.g.
++        cumulative lengths). Return ``{"stage": name, "input": [...],
++        "output": [...]}`` whose items are token ids (the engine adds the
++        tokenizer piece) or ready ``[id, text]`` pairs (ids outside the text
++        vocabulary, e.g. codec codes). A Stage-0 result may add
++        ``"prompt_input"``: the initial context folded into the first unit,
++        reported once as unit -1.
++
++        Default: the deltas of the stage output's ``prompt_token_ids`` and of
++        its first completion's ``token_ids`` since the previous segment end. A
++        model whose stage builds its prompt from embeddings (placeholder ids in
++        the scheduler) overrides this to report the real ids.
++        """
++        del context, runtime_config
++        return default_unit_token_trace(stage_id=stage_id, output=output, cursor=cursor)
++
++    def token_trace_started(self, *, session_id: str) -> None:
++        """A traced session was created (lets a plugin start recording what only it sees)."""
++        del session_id
++
++    def token_trace_stopped(self, *, session_id: str) -> None:
++        """The traced session closed: drop anything recorded for it."""
++        del session_id
++
+     # ---- session policy (was ServingRuntimeAdapter) ----
+ 
+     @abstractmethod
+@@ -1342,6 +1384,50 @@ def _silence_pcm_f32le_base64(samples: int) -> str:
+     return base64.b64encode(bytes(max(0, samples) * 4)).decode("ascii")
+ 
+ 
++def token_id_list(value: object) -> list[int]:
++    """Token ids from a list / tuple / tensor / ndarray (anything else gives ``[]``)."""
++    if value is None:
++        return []
++    tolist = getattr(value, "tolist", None)
++    if callable(tolist):
++        try:
++            value = tolist()
++        except (TypeError, ValueError, RuntimeError):
++            return []
++    if not isinstance(value, list | tuple):
++        return []
++    ids: list[int] = []
++    for item in value:
++        try:
++            ids.append(int(item))
++        except (TypeError, ValueError):
++            continue
++    return ids
++
++
++def default_unit_token_trace(*, stage_id: int, output: object, cursor: dict[str, object]) -> dict[str, object]:
++    """Engine-visible deltas of ``prompt_token_ids`` and first-completion ``token_ids`` since the last segment.
++
++    The deltas are taken within one stage request: a model that opens a new
++    request per turn (Qwen3-Omni, AURA) starts both offsets over at 0.
++    """
++    prompt = token_id_list(getattr(output, "prompt_token_ids", None))
++    outputs = getattr(output, "outputs", None)
++    completion = outputs[0] if isinstance(outputs, list) and outputs else None
++    generated = token_id_list(getattr(completion, "token_ids", None)) if completion is not None else []
++    request_id = getattr(output, "request_id", None)
++    if cursor.get("request_id") != request_id:
++        cursor.clear()
++        cursor["request_id"] = request_id
++    prompt_start = cursor.get("prompt_len", 0)
++    output_start = cursor.get("output_len", 0)
++    prompt_start = prompt_start if isinstance(prompt_start, int) and prompt_start <= len(prompt) else 0
++    output_start = output_start if isinstance(output_start, int) and output_start <= len(generated) else 0
++    cursor["prompt_len"] = len(prompt)
++    cursor["output_len"] = len(generated)
++    return {"stage": f"stage{stage_id}", "input": prompt[prompt_start:], "output": generated[output_start:]}
++
++
+ def payload_turn_id(payload: object) -> int | None:
+     if not isinstance(payload, Mapping):
+         return None
+@@ -1374,10 +1460,12 @@ __all__ = [
+     "PcmAppendBuffer",
+     "PcmAppendReservation",
+     "coerce_int",
++    "default_unit_token_trace",
+     "load_duplex_plugin",
+     "payload_turn_id",
+     "reject_changed_runtime_value",
+     "settle_response_runtime",
++    "token_id_list",
+     "validate_duplex_plugin_sampling",
+     "validate_duplex_replica_policy",
+ ]
+diff --git a/vllm_omni/engine/duplex/session/control.py b/vllm_omni/engine/duplex/session/control.py
+index ca0ee8065..3d3fa4694 100644
+--- a/vllm_omni/engine/duplex/session/control.py
++++ b/vllm_omni/engine/duplex/session/control.py
+@@ -33,6 +33,7 @@ from vllm_omni.engine.duplex.session.emitter import SessionEmitter, session_auto
+ from vllm_omni.engine.duplex.session.input_clock import check_input_clock_supported, check_input_clock_unchanged
+ from vllm_omni.engine.duplex.session.lease import DuplexLeaseActivity
+ from vllm_omni.engine.duplex.session.model_channel import ModelChannel
++from vllm_omni.engine.duplex.session.token_trace import check_token_trace_allowed, check_token_trace_unchanged
+ from vllm_omni.engine.duplex.session.tool_calls import ToolCallRejection, ToolCallState
+ from vllm_omni.engine.duplex.turn_detection import (
+     PendingTurnDetectionUpdate,
+@@ -352,6 +353,12 @@ class SessionControl:
+             # The clock mode and its timeouts are fixed at creation, like the
+             # acknowledgements they decide.
+             check_input_clock_unchanged(session.config.extra_body, candidate_config.extra_body)
++            # So is the token trace, which rides on the clock's units.
++            check_token_trace_allowed(
++                candidate_config.extra_body,
++                debug_events_enabled=bool(self._ctx.manager.runtime_config.enable_debug_events),
++            )
++            check_token_trace_unchanged(session.config.extra_body, candidate_config.extra_body)
+         except DuplexRuntimeConfigError as exc:
+             self._out.emit_error(exc.code, str(exc), event_id=realtime_event_id)
+             return
+diff --git a/vllm_omni/engine/duplex/session/input_clock.py b/vllm_omni/engine/duplex/session/input_clock.py
+index 447583c83..8cc77a2b2 100644
+--- a/vllm_omni/engine/duplex/session/input_clock.py
++++ b/vllm_omni/engine/duplex/session/input_clock.py
+@@ -80,9 +80,9 @@ import math
+ import time
+ from collections import deque
+ from collections.abc import Callable, Collection, Mapping
+-from dataclasses import dataclass
++from dataclasses import dataclass, field
+ from fractions import Fraction
+-from typing import TypeGuard
++from typing import TYPE_CHECKING, TypeGuard
+ 
+ from vllm.logger import init_logger
+ 
+@@ -96,6 +96,9 @@ from vllm_omni.engine.duplex.plugin import (
+ )
+ from vllm_omni.protocol.duplex.events import DuplexEvent, InputProcessed
+ 
++if TYPE_CHECKING:
++    from vllm_omni.engine.duplex.session.token_trace import TokenTracer
++
+ logger = init_logger(__name__)
+ 
+ UNIT_TIMEOUT_KEY = "input_clock_unit_timeout_s"
+@@ -199,7 +202,8 @@ class StageProgress:
+     segment_finished: bool
+     #: The plugin's classification of a decision taken on this output, if any.
+     decision: DuplexUnitDecision | None = None
+-    #: The final-stage output and its context (``None`` for other stages).
++    #: The output and its context: always for the final stage, and on a segment end of
++    #: any stage when the session is token-traced (``None`` otherwise).
+     output: object | None = None
+     context: DuplexOutputContext | None = None
+ 
+@@ -229,6 +233,9 @@ class InputClockUnit:
+     # Pipeline view, kept after the unit was settled so its late output stays its own.
+     upstream_segment_finished: bool = False
+     final_segment_finished: bool = False
++    #: Token trace (``extra_body.trace_tokens``): per-stage ids, and the initial prompt on the first unit.
++    traces: list[dict[str, object]] = field(default_factory=list)
++    prompt_trace: dict[str, object] | None = None
+ 
+     @property
+     def index(self) -> int:
+@@ -329,6 +336,8 @@ class InputClock:
+         #: Epochs whose hold overflowed: their later-stage progress is no longer held (``_hold``).
+         self._hold_overflowed: set[int] = set()
+         self._closed = False
++        #: Per-unit token trace (``extra_body.trace_tokens``); ``None`` unless the session asked for it.
++        self.tracer: TokenTracer | None = None
+         #: Last time the pipeline produced something (or became busy): the liveness valve's reference.
+         self.last_progress = clock()
+         self._failed_hooks: set[str] = set()
+@@ -730,7 +739,7 @@ class InputClock:
+             if not owner.upstream_segment_finished:
+                 return
+             owner.final_segment_finished = True
+-            self._uncredited_final_ends.popleft()
++            self._trace(owner, self._uncredited_final_ends.popleft())
+ 
+     def _hold(self, progress: StageProgress) -> None:
+         """Keep a later stage's progress that no speaking unit can take yet, for the next unit that speaks.
+@@ -803,7 +812,9 @@ class InputClock:
+             unit = self._claim_unaccepted(epoch, ordinal)
+         if unit is None:
+             self._warn("input clock: Stage-0 segment end %s of epoch %s matches no submission", ordinal, epoch)
++            self._trace(None, progress)
+             return
++        self._trace(unit, progress)
+         decision = progress.decision
+         ends_unit = (decision is not None and decision.ends_unit) or progress.final_stage_id == 0
+         if not unit.complete:
+@@ -845,9 +856,11 @@ class InputClock:
+         )
+         if target is None:
+             if progress.segment_finished or (progress.decision is not None and progress.decision.ends_unit):
+-                # Ahead of the Stage-0 segment end that makes its unit speaking.
++                # Ahead of the Stage-0 segment end that makes its unit speaking (traced when replayed).
+                 self._hold(progress)
+             return
++        if progress.segment_finished:
++            self._trace(target, progress)
+         decision = progress.decision
+         if decision is not None and decision.ends_unit:
+             self._speaking.remove(target)
+@@ -946,6 +959,22 @@ class InputClock:
+             self._suppressed_warnings = 0
+         logger.warning(message, *args)
+ 
++    def _trace(self, unit: InputClockUnit | None, progress: StageProgress) -> None:
++        """Collect a stage's segment ids for ``unit``; with no unit to credit, the segment is still consumed.
++
++        The plugin's per-stage cursor (and, e.g., a queue of hand-offs) then
++        stays aligned with the stage's segments. The trace is a debug aid: a
++        failure is logged and never reaches the session.
++        """
++        if self.tracer is None:
++            return
++        try:
++            self.tracer.on_stage_segment(
++                unit, stage_id=progress.stage_id, output=progress.output, context=progress.context
++            )
++        except Exception:
++            logger.exception("token trace: collecting stage %s failed", progress.stage_id)
++
+     def _complete(self, unit: InputClockUnit) -> None:
+         """Mark ``unit`` complete and advance the acknowledged prefix, recording each unit it passes for ``units[]``."""
+         unit.complete = True
+@@ -958,6 +987,14 @@ class InputClock:
+             if head.reason is not None:
+                 entry["reason"] = head.reason
+             self._completed_since_ack.append((head.seq, entry, self._unit_end))
++            if self.tracer is not None and not self._closed:
++                # Before the acknowledgement that covers this unit (and, at
++                # teardown, before the session's terminal event). A debug aid:
++                # a failure must not hold back the acknowledgements or the teardown.
++                try:
++                    self.tracer.emit_unit(head, end_ms=self.unit_end_us // 1000)
++                except Exception:
++                    logger.exception("token trace: rendering unit %s failed", head.index)
+ 
+     # ------------------------------------------------------------------ #
+     # Acknowledgements                                                   #
+diff --git a/vllm_omni/engine/duplex/session/manager.py b/vllm_omni/engine/duplex/session/manager.py
+index 60c3a5a58..a85c8577a 100644
+--- a/vllm_omni/engine/duplex/session/manager.py
++++ b/vllm_omni/engine/duplex/session/manager.py
+@@ -68,6 +68,11 @@ from vllm_omni.engine.duplex.session.engine_session import DuplexEngineSession,
+ from vllm_omni.engine.duplex.session.input_clock import check_input_clock_supported
+ from vllm_omni.engine.duplex.session.lease import DuplexLeaseActivity, DuplexLeaseConfig, DuplexLeaseState
+ from vllm_omni.engine.duplex.session.perf_ledger import SessionPerfLedger
++from vllm_omni.engine.duplex.session.token_trace import (
++    check_token_trace_allowed,
++    load_trace_tokenizer,
++    token_trace_enabled,
++)
+ from vllm_omni.engine.duplex.turn_detection import SileroVADBackendProvider, SmartTurnBackendProvider
+ from vllm_omni.engine.duplex.vad_batcher import TurnDetectionBatcher
+ from vllm_omni.inputs.data import disable_watermarking
+@@ -558,6 +563,16 @@ class DuplexSessionManager:
+             role += f"-turn{fence.turn_id}"
+         return duplex_resource_request_id(fence, role)
+ 
++    def final_stage_id_for(self, session: DuplexEngineSession) -> int:
++        """Last stage of this session's pipeline: the plugin's text stage for text-only sessions."""
++        last = self.stage_port.stage_count - 1
++        text_stage = getattr(self.plugin, "text_output_stage_id", None)
++        if isinstance(text_stage, int) and 0 <= text_stage < last:
++            modalities = getattr(session.config, "modalities", None) or ()
++            if not any(str(modality).lower() == "audio" for modality in modalities):
++                return text_stage
++        return last
++
+     def ensure_stage_request(
+         self,
+         session: DuplexEngineSession,
+@@ -578,7 +593,7 @@ class DuplexSessionManager:
+             session_id=session.session_id,
+             fence=effective_fence,
+             stage_id=stage_id,
+-            final_stage_id=self.stage_port.stage_count - 1 if final_stage_id is None else final_stage_id,
++            final_stage_id=self.final_stage_id_for(session) if final_stage_id is None else final_stage_id,
+             config_generation=session.config_generation,
+             sampling_params=self.sampling_params_for(session),
+             session_config=session.config.as_dict(),
+@@ -644,6 +659,16 @@ class DuplexSessionManager:
+             config = message.session_config
+             self.plugin.validate_client_extra_body(config.extra_body)
+             check_input_clock_supported(self.plugin, config.extra_body)
++            check_token_trace_allowed(
++                config.extra_body, debug_events_enabled=bool(self.runtime_config.enable_debug_events)
++            )
++            trace_tokenizer = None
++            if token_trace_enabled(config.extra_body) and self.model_config is not None:
++                # Off the event loop and before the session exists: loaded on the
++                # first traced unit instead, a cold load would block every session on this loop.
++                trace_tokenizer = await asyncio.get_running_loop().run_in_executor(
++                    self.executor, load_trace_tokenizer, self.model_config
++                )
+             try:
+                 runtime_config = await self.plugin.prepare_runtime_config(config, model_config=self.model_config)
+             except DuplexRuntimeConfigError:
+@@ -678,6 +703,7 @@ class DuplexSessionManager:
+                 manager=self,
+                 model_config=self.model_config,
+             )
++            runner.trace_tokenizer = trace_tokenizer
+             self.runners[session_id] = runner
+             self._outputs[session_id] = message.output_buffer
+             # Reserve the Stage0 request resource atomically with admission.
+@@ -744,6 +770,9 @@ class DuplexSessionManager:
+         if owned_runner:
+             self.runners.pop(session_id, None)
+             self._outputs.pop(session_id, None)
++        if runner is not None and runner.token_traced:
++            # The runner started the plugin's trace when it was built; nothing else will stop it.
++            self.plugin.token_trace_stopped(session_id=session_id)
+         pending: _PendingRequestCleanup | None = None
+         key: tuple[str, int] | None = None
+         if session is not None:
+diff --git a/vllm_omni/engine/duplex/session/model_channel.py b/vllm_omni/engine/duplex/session/model_channel.py
+index aa6c4345b..b2bb1bbaf 100644
+--- a/vllm_omni/engine/duplex/session/model_channel.py
++++ b/vllm_omni/engine/duplex/session/model_channel.py
+@@ -764,6 +764,12 @@ class ModelChannel:
+             # from_stage_output copies source.finished last. Lock the projector
+             # flag to that value so a segment boundary cannot reopen turn EOS.
+             engine_output.finished = source_finished
++            if item.context.segment_finished and item.stage_id == item.context.final_stage_id == getattr(
++                self._ctx.plugin, "text_output_stage_id", None
++            ):
++                # A text-only session ends at the text stage: its segment end is the unit's end for the
++                # projector, as a decision's is above (the resumable request itself never finishes).
++                engine_output.finished = True
+         engine_output.stage_id = item.stage_id
+         if self._ctx.plugin.projects_intermediate_outputs and item.stage_id < item.context.final_stage_id:
+             engine_output.finished = False
+diff --git a/vllm_omni/engine/duplex/session/runner.py b/vllm_omni/engine/duplex/session/runner.py
+index 07a569e17..30586ebdb 100644
+--- a/vllm_omni/engine/duplex/session/runner.py
++++ b/vllm_omni/engine/duplex/session/runner.py
+@@ -34,6 +34,7 @@ from typing import TYPE_CHECKING, TypeVar, cast
+ 
+ import pybase64 as base64
+ from vllm.logger import init_logger
++from vllm.tokenizers import TokenizerLike
+ 
+ from vllm_omni.engine.duplex.commands import (
+     AckPlayback,
+@@ -130,6 +131,7 @@ from vllm_omni.engine.duplex.session.input_clock import (
+ from vllm_omni.engine.duplex.session.lease import DuplexLeaseActivity
+ from vllm_omni.engine.duplex.session.memory_runtime import SessionMemoryRuntime
+ from vllm_omni.engine.duplex.session.model_channel import ModelChannel
++from vllm_omni.engine.duplex.session.token_trace import TokenTracer, token_trace_enabled
+ from vllm_omni.engine.duplex.session.tool_calls import (
+     LoopTimerScheduler,
+     ToolCallAbandonment,
+@@ -374,6 +376,17 @@ class DuplexSessionRunner:
+                 unit_max_age_s=unit_max_age_s(session.config.extra_body),
+                 clock=session._clock,
+             )
++            # The per-unit token trace rides on the clock's units (fixed at creation, like the clock).
++            if token_trace_enabled(session.config.extra_body) and manager.runtime_config.enable_debug_events:
++                self._input_clock.tracer = TokenTracer(
++                    plugin=plugin,
++                    tokenizer_loader=self._trace_tokenizer,
++                    emit=self._emit_events,
++                    runtime_config=self._input_clock_runtime_config,
++                )
++                plugin.token_trace_started(session_id=session.session_id)
++        #: Tokenizer that names the ids of a token-traced session (set by the manager at open).
++        self.trace_tokenizer: TokenizerLike | None = None
+         #: Acknowledgement owed for the client input being handled right now.
+         self._current_input_ack: PendingAck | None = None
+         #: Acknowledgements of the clocked inputs on the mailbox, in admission order.
+@@ -477,10 +490,11 @@ class DuplexSessionRunner:
+             return True
+         decision: DuplexOutputDecision | None = None
+         project = False
+-        if stage_id < context.final_stage_id:
++        text_final = stage_id == context.final_stage_id == getattr(self.plugin, "text_output_stage_id", None)
++        if stage_id < context.final_stage_id or text_final:
+             decision = self.model.decide_output(stage_id, output, context)
+             # Optional mid-pipeline projection: client sees this stage; TTS still runs.
+-            if decision is None:
++            if decision is None and not text_final:
+                 project = self.model.project_intermediate_output(stage_id, output, context)
+         if self.session.capabilities.supports_concurrent_turn_requests and self.model.release_concurrent_turn_requests(
+             stage_id, output, context
+@@ -675,6 +689,15 @@ class DuplexSessionRunner:
+             if response_cancelled or turn is None or turn != live_turn:
+                 clock.release_placeholder(turn, reason)
+ 
++    @property
++    def token_traced(self) -> bool:
++        """Whether the session sends per-unit token traces (``extra_body.trace_tokens``)."""
++        return self._input_clock is not None and self._input_clock.tracer is not None
++
++    def _trace_tokenizer(self) -> TokenizerLike | None:
++        # Loaded by the manager off the event loop when the session opened.
++        return self.trace_tokenizer
++
+     def _close_input_clock(self, reason: str) -> None:
+         """Teardown: acknowledge every owed input (``aborted`` units) before the terminal event."""
+         clock = self._input_clock
+@@ -749,7 +772,11 @@ class DuplexSessionRunner:
+         if not (context.segment_finished or final or decision is not None):
+             return None
+         # A decision, or a segment end of a stage before the final one: the plugin may classify it.
+-        classified = decision is not None or (context.segment_finished and not final)
++        # A text-only session ending at Stage 0 classifies its Stage-0 segment ends too.
++        classified = decision is not None or (context.segment_finished and (not final or stage_id == 0))
++        # The final stage's output feeds ``unit_output_complete``; the token
++        # trace also reads every stage's segment ends.
++        carries_output = final or (clock.tracer is not None and context.segment_finished)
+         return StageProgress(
+             stage_id=stage_id,
+             final_stage_id=final_stage_id,
+@@ -760,8 +787,8 @@ class DuplexSessionRunner:
+                 if classified
+                 else None
+             ),
+-            output=output if final else None,
+-            context=context if final else None,
++            output=(TokenTracer.on_arrival(output) if clock.tracer is not None else output) if carries_output else None,
++            context=context if carries_output else None,
+         )
+ 
+     def _stash_stage_metrics(self, stage_id: int, metrics: StageRequestStats | None, output: object) -> None:
+@@ -1642,6 +1669,8 @@ class DuplexSessionRunner:
+         session = self.session
+         self.plugin.data_plane.close_session(session.session_id, active_request_id=session.active_request_id)
+         self.model.cancel_data_plane_stream()
++        if self.token_traced:
++            self.plugin.token_trace_stopped(session_id=session.session_id)
+ 
+     # ------------------------------------------------------------------ #
+     # Append path (was the audio-append branch + start_native_append)    #
+diff --git a/vllm_omni/engine/duplex/session/token_trace.py b/vllm_omni/engine/duplex/session/token_trace.py
+new file mode 100644
+index 000000000..5c97263be
+--- /dev/null
++++ b/vllm_omni/engine/duplex/session/token_trace.py
+@@ -0,0 +1,261 @@
++# SPDX-License-Identifier: Apache-2.0
++# SPDX-FileCopyrightText: Copyright contributors to the vLLM-Omni project
++
++"""Opt-in per-unit token trace (``session.extra_body.trace_tokens == true``).
++
++For every model unit the session emits one ``debug.unit_tokens`` event with
++the token ids each stage consumed and produced for that unit, plus (once) the
++initial prompt as unit ``-1``: what the model actually saw, special tokens
++included, which is what one needs to check a duplex model's chunk layout
++(unit delimiters, audio placeholders, listen/speak control tokens, TTS
++boundaries).
++
++Units are the input clock's (one Stage-0 submission each, see
++``input_clock``), so the trace is available on input-clocked sessions only:
++the clock's preconditions (one Stage-0 segment end per accepted submission,
++a new epoch for every cancel that calls off appends, no silence
++continuation, the plugin's unit boundaries) are what make the mapping of ids
++to units exact. An event goes out when its unit completes, before the
++``input_audio_buffer.processed`` that covers the unit. Like the clock, the
++option is fixed when the session is created.
++
++The engine owns the unit mapping and the rendering (token pieces from the
++model's tokenizer, special-id detection). Which ids a stage consumed and
++produced for one segment is asked of the plugin
++(``DuplexModelPlugin.unit_token_trace``).
++"""
++
++from __future__ import annotations
++
++import copy
++from collections.abc import Callable, Mapping
++from typing import TYPE_CHECKING
++
++from vllm.logger import init_logger
++from vllm.tokenizers import TokenizerLike, cached_tokenizer_from_config
++
++from vllm_omni.engine.duplex.config import input_clocked
++from vllm_omni.engine.duplex.contracts import DuplexOutputContext
++from vllm_omni.engine.duplex.plugin import DuplexRuntimeConfigError, default_unit_token_trace
++from vllm_omni.protocol.duplex.events import DuplexEvent, UnitTokens
++
++if TYPE_CHECKING:
++    from vllm_omni.engine.duplex.session.input_clock import InputClockUnit
++
++logger = init_logger(__name__)
++
++TRACE_KEY = "trace_tokens"
++
++
++def token_trace_enabled(extra_body: object) -> bool:
++    return isinstance(extra_body, Mapping) and extra_body.get(TRACE_KEY) is True
++
++
++def check_token_trace_allowed(extra_body: object, *, debug_events_enabled: bool) -> None:
++    """Refuse ``trace_tokens`` unless the deployment enabled debug events and the session is input-clocked."""
++    if not token_trace_enabled(extra_body):
++        return
++    if not debug_events_enabled:
++        raise DuplexRuntimeConfigError(
++            "extra_body.trace_tokens needs a server with duplex_session.enable_debug_events: true",
++            code="token_trace_disabled",
++        )
++    if not input_clocked(extra_body):
++        raise DuplexRuntimeConfigError(
++            'extra_body.trace_tokens needs an input-clocked session (extra_body.clock: "input")',
++            code="token_trace_requires_input_clock",
++        )
++
++
++def check_token_trace_unchanged(current: Mapping[str, object], candidate: Mapping[str, object]) -> None:
++    """Refuse a ``session.update`` that turns the trace on or off: like the clock, it is fixed at creation."""
++    if token_trace_enabled(current) != token_trace_enabled(candidate):
++        raise DuplexRuntimeConfigError(
++            f"session.update cannot change extra_body.{TRACE_KEY}: it is fixed at session creation",
++            code="input_clock_update_unsupported",
++        )
++
++
++def load_trace_tokenizer(model_config: object) -> TokenizerLike | None:
++    """The model's tokenizer for naming traced ids (blocking: run it in an executor); ``None`` if it cannot load."""
++    try:
++        return cached_tokenizer_from_config(model_config)
++    except Exception:
++        logger.warning("token trace: no tokenizer; ids are sent without their pieces", exc_info=True)
++        return None
++
++
++class TokenTracer:
++    """Collects per-stage token ids onto units and emits ``debug.unit_tokens``."""
++
++    def __init__(
++        self,
++        *,
++        plugin: object,
++        tokenizer_loader: Callable[[], TokenizerLike | None],
++        emit: Callable[[list[DuplexEvent]], None],
++        runtime_config: Callable[[], Mapping[str, object]] | None = None,
++    ) -> None:
++        self._plugin = plugin
++        self._tokenizer_loader = tokenizer_loader
++        self._tokenizer: TokenizerLike | None = None
++        self._tokenizer_loaded = False
++        self._special_ids: set[int] = set()
++        self._emit = emit
++        self._runtime_config = runtime_config
++        self._cursors: dict[int, dict[str, object]] = {}
++        self._prompt_emitted = False
++
++    @staticmethod
++    def on_arrival(output: object) -> object:
++        """The output as the trace reads it later, in mailbox order: its token id lists copied now.
++
++        A stage output's ``prompt_token_ids`` and its completions' ``token_ids``
++        / ``cumulative_token_ids`` can alias the stage's live lists, which may
++        hold the next unit's ids by the time the clock takes the output.
++        """
++        try:
++            view = copy.copy(output)
++            prompt = getattr(output, "prompt_token_ids", None)
++            if isinstance(prompt, list):
++                setattr(view, "prompt_token_ids", list(prompt))
++            completions = getattr(output, "outputs", None)
++            if isinstance(completions, list):
++                copies = [copy.copy(completion) for completion in completions]
++                for completion in copies:
++                    for name in ("token_ids", "cumulative_token_ids"):
++                        if isinstance(getattr(completion, name, None), list):
++                            setattr(completion, name, list(getattr(completion, name)))
++                setattr(view, "outputs", copies)
++            return view
++        except Exception:
++            logger.debug("token trace: stage output %s not copied", type(output).__name__, exc_info=True)
++            return output
++
++    # ------------------------------------------------------------------ #
++    # Collection                                                         #
++    # ------------------------------------------------------------------ #
++
++    def on_stage_segment(
++        self, unit: InputClockUnit | None, *, stage_id: int, output: object, context: DuplexOutputContext | None
++    ) -> None:
++        """A stage ended its segment for ``unit``: collect the ids it consumed and produced.
++
++        With ``unit`` None (a segment no unit is credited with) the hook still
++        runs, so its per-stage cursor advances, and the ids are dropped.
++        """
++        if output is None:
++            return
++        cursor = self._cursors.setdefault(stage_id, {})
++        runtime_config = self._runtime_config() if self._runtime_config is not None else {}
++        hook = getattr(self._plugin, "unit_token_trace", None)
++        try:
++            trace = (
++                hook(stage_id=stage_id, output=output, context=context, cursor=cursor, runtime_config=runtime_config)
++                if callable(hook)
++                else default_unit_token_trace(stage_id=stage_id, output=output, cursor=cursor)
++            )
++        except Exception:
++            # A debug aid must never take the session down with it.
++            logger.exception("token trace: unit_token_trace failed for stage %s", stage_id)
++            return
++        if not trace or unit is None:
++            return
++        trace = dict(trace)
++        prompt_input = trace.pop("prompt_input", None)
++        if isinstance(prompt_input, list) and prompt_input:
++            unit.prompt_trace = {"stage": trace.get("stage", f"stage{stage_id}"), "input": prompt_input}
++        if trace.get("input") or trace.get("output"):
++            unit.traces.append(trace)
++
++    # ------------------------------------------------------------------ #
++    # Rendering                                                          #
++    # ------------------------------------------------------------------ #
++
++    def _ensure_tokenizer(self) -> None:
++        if self._tokenizer_loaded:
++            return
++        self._tokenizer_loaded = True
++        try:
++            tokenizer = self._tokenizer_loader()
++            special: set[int] = set()
++            if tokenizer is not None:
++                special = {int(i) for i in getattr(tokenizer, "all_special_ids", None) or ()}
++                get_added_vocab = getattr(tokenizer, "get_added_vocab", None)
++                if callable(get_added_vocab):
++                    special.update(int(i) for i in get_added_vocab().values())
++        except Exception:
++            logger.warning("token trace: no tokenizer; ids are sent without their pieces", exc_info=True)
++            tokenizer, special = None, set()
++        self._tokenizer = tokenizer
++        self._special_ids = special
++
++    def _render(self, items: list[object], special: set[int]) -> list[list[object]]:
++        """``[[id, text], ...]``: plugin-labelled pairs pass through, bare ids get the tokenizer piece."""
++        bare = sorted({item for item in items if isinstance(item, int)})
++        pieces: dict[int, str] = {}
++        if bare and self._tokenizer is not None:
++            try:
++                names = self._tokenizer.convert_ids_to_tokens(bare)
++                pieces = {token_id: str(name) for token_id, name in zip(bare, names, strict=False)}
++            except Exception:
++                # Ids the tokenizer cannot name (e.g. outside its vocabulary): sent with their number.
++                logger.warning("token trace: the tokenizer could not name ids %s", bare[:8], exc_info=True)
++        rendered: list[list[object]] = []
++        for item in items:
++            if isinstance(item, int):
++                rendered.append([item, pieces.get(item, str(item))])
++                if item in self._special_ids:
++                    special.add(item)
++            elif isinstance(item, list | tuple) and len(item) == 2:
++                try:
++                    rendered.append([int(item[0]), str(item[1])])
++                except (TypeError, ValueError):
++                    continue
++        return rendered
++
++    def _stage_payload(self, trace: Mapping[str, object], special: set[int]) -> dict[str, object]:
++        payload: dict[str, object] = {"stage": str(trace.get("stage"))}
++        for key in ("input", "output"):
++            items = trace.get(key)
++            if isinstance(items, list) and items:
++                payload[key] = self._render(items, special)
++        return payload
++
++    def emit_unit(self, unit: InputClockUnit, *, end_ms: int) -> None:
++        self._ensure_tokenizer()
++        events: list[DuplexEvent] = []
++        if not self._prompt_emitted and unit.prompt_trace is not None:
++            self._prompt_emitted = True
++            prompt_special: set[int] = set()
++            events.append(
++                UnitTokens(
++                    unit_index=-1,
++                    end_ms=0,
++                    decision="prompt",
++                    stages=(self._stage_payload(unit.prompt_trace, prompt_special),),
++                    special_ids=tuple(sorted(prompt_special)),
++                )
++            )
++        special: set[int] = set()
++        stages = tuple(self._stage_payload(trace, special) for trace in unit.traces)
++        events.append(
++            UnitTokens(
++                unit_index=unit.index,
++                end_ms=end_ms,
++                decision=unit.decision or "unknown",
++                stages=stages,
++                special_ids=tuple(sorted(special)),
++            )
++        )
++        self._emit(events)
++
++
++__all__ = [
++    "TRACE_KEY",
++    "TokenTracer",
++    "check_token_trace_allowed",
++    "check_token_trace_unchanged",
++    "load_trace_tokenizer",
++    "token_trace_enabled",
++]
+diff --git a/vllm_omni/model_executor/models/minicpmo_4_5/duplex/data_plane.py b/vllm_omni/model_executor/models/minicpmo_4_5/duplex/data_plane.py
+index 7786602e2..cf55207b6 100644
+--- a/vllm_omni/model_executor/models/minicpmo_4_5/duplex/data_plane.py
++++ b/vllm_omni/model_executor/models/minicpmo_4_5/duplex/data_plane.py
+@@ -59,6 +59,9 @@ class MiniCPMO45DataPlaneSession(DuplexDataPlane):
+     def __init__(self, encode_audio: EncodeAudio) -> None:
+         self._encode_audio = encode_audio
+         self._requests: dict[str, _RequestState] = {}
++        #: Text-only sessions (final stage 0): per-request Thinker cursor (sent ids, model turn id).
++        self._thinker_cursors: dict[str, dict[str, object]] = {}
++        self.tokenizer: object | None = None
+ 
+     def begin_request(self, request_id: str) -> None:
+         state = self._requests.setdefault(request_id, _RequestState())
+@@ -88,6 +91,80 @@ class MiniCPMO45DataPlaneSession(DuplexDataPlane):
+ 
+     def close_request(self, request_id: str) -> None:
+         self._requests.pop(request_id, None)
++        self._thinker_cursors.pop(request_id, None)
++
++    def thinker_unit_text(
++        self,
++        request_id: str | None,
++        output: object,
++        completion: object | None,
++        mm_output: dict[str, object],
++        *,
++        session_turn_id: int,
++    ) -> tuple[str, bool, int]:
++        """One finished Stage-0 segment -> (unit transcript, turn ended, model turn id), as llm2tts slices it."""
++        from vllm_omni.model_executor.stage_input_processors.minicpmo_4_5_omni import (
++            _coerce_token_id_list,
++            _native_tts_boundary_token_ids,
++            _special_token_ids_from_mm_output,
++        )
++
++        ids = _coerce_token_id_list(getattr(completion, "token_ids", None)) or []
++        cumulative = _coerce_token_id_list(getattr(completion, "cumulative_token_ids", None)) or []
++        if len(cumulative) > len(ids):
++            ids = cumulative
++        cursor = self._thinker_cursors.setdefault(request_id or "", {"sent": 0, "ids": [], "turn": None})
++        sent = int(cursor["sent"])
++        if sent > len(ids) or ids[:sent] != list(cursor["ids"])[:sent]:
++            sent = 0  # epoch reset / restarted output ids
++        segment = ids[sent:]
++        cursor["sent"], cursor["ids"] = len(ids), list(ids)
++        turn = cursor["turn"]
++        if not isinstance(turn, int) or turn < session_turn_id:
++            turn = session_turn_id  # the bridge catches up with the session's turn at every append
++        special = _special_token_ids_from_mm_output(mm_output)
++        prompt = (
++            _coerce_token_id_list(mm_output.get("duplex_prompt_token_ids"))
++            or _coerce_token_id_list(mm_output.get("ids.prompt"))
++            or _coerce_token_id_list(getattr(output, "prompt_token_ids", None))
++            or []
++        )
++        end_ids = _native_tts_boundary_token_ids(special)
++        listen_id = special.get("listen_token_id")
++        turn_eos_id = special.get("turn_eos_token_id")
++        tts_bos_id = special.get("tts_bos_token_id")
++        full = prompt[-1:] + segment  # a boundary folded as the final prompt token may start the slice
++        tts_bos_at = None
++        for idx, token_id in enumerate(full):
++            if token_id == tts_bos_id:
++                tts_bos_at = idx  # index into segment = idx - 1 + 1
++        start = 0
++        while start < len(segment) and segment[start] == listen_id:
++            start += 1
++        if tts_bos_at is not None:
++            out_start = max(start, tts_bos_at - (len(full) - len(segment)) + 1)
++        elif start < len(segment) and segment[start] not in end_ids:
++            out_start = start + 1
++        else:
++            out_start = None
++        handoff: list[int] = []
++        if out_start is not None:
++            out_end = len(segment)
++            for idx in range(out_start, len(segment)):
++                if turn_eos_id is not None and segment[idx] == turn_eos_id:
++                    out_end = idx + 1
++                    break
++                if segment[idx] in end_ids:
++                    out_end = idx
++                    break
++            handoff = segment[out_start:out_end]
++        text = ""
++        decode = getattr(self.tokenizer, "decode", None)
++        if handoff and callable(decode):
++            text = str(decode(handoff, skip_special_tokens=True))
++        turn_end = turn_eos_id is not None and turn_eos_id in handoff
++        cursor["turn"] = turn + 1 if turn_end else turn
++        return text, turn_end, turn
+ 
+     def close_session(self, session_id: str, *, active_request_id: str | None = None) -> None:
+         if active_request_id is not None:
+@@ -187,6 +264,29 @@ class MiniCPMO45DataPlaneSession(DuplexDataPlane):
+         finished = bool(getattr(output, "finished", False))
+         tts_is_last_chunk = is_last_tts_chunk(mm_output)
+         token_ids = _completion_token_ids(completion)
++        if "audio" not in context.modalities and getattr(output, "stage_id", None) == 0 and direct_decision is None:
++            # Text-only session ending at Stage 0: one transcript result per finished unit, shaped like the last
++            # audio chunk of a Talker segment (text, end of turn, segment end) minus the audio. Listen units arrive
++            # with the plugin's decision; an undecided unit is a speaking one even when it closes with <|listen|>.
++            if not finished:
++                return
++            unit_text, turn_end, model_turn_id = self.thinker_unit_text(
++                request_id, output, completion, mm_output, session_turn_id=context.turn_id
++            )
++            text_result = runtime_result(
++                stage_role="tts",
++                is_listen=False,
++                data_plane_request_id=request_id,
++                text=unit_text,
++                audio_data="",
++                audio_format=context.response_format,
++                audio_text_mark=False,
++                end_of_turn=turn_end,
++                abort_data_plane_request=True,
++            )
++            text_result["model_turn_id"] = model_turn_id
++            yield text_result
++            return
+         native_decision = _native_decision(completion, mm_output, token_ids=token_ids, finished=finished)
+         if native_decision == "listen":
+             listen_result = runtime_result(
+diff --git a/vllm_omni/model_executor/models/minicpmo_4_5/duplex/plugin.py b/vllm_omni/model_executor/models/minicpmo_4_5/duplex/plugin.py
+index 5abf5ba70..fa090d83d 100644
+--- a/vllm_omni/model_executor/models/minicpmo_4_5/duplex/plugin.py
++++ b/vllm_omni/model_executor/models/minicpmo_4_5/duplex/plugin.py
+@@ -51,6 +51,7 @@ from vllm_omni.model_executor.common.request_outputs import coerce_int as _coerc
+ from vllm_omni.model_executor.common.request_outputs import coerce_int_list as _coerce_int_list
+ from vllm_omni.model_executor.common.request_outputs import first_completion as _first_completion
+ from vllm_omni.model_executor.common.request_outputs import multimodal_output as _multimodal_output
++from vllm_omni.model_executor.models.minicpmo_4_5.duplex import token_trace as _token_trace
+ from vllm_omni.model_executor.models.minicpmo_4_5.duplex.capabilities import (
+     minicpmo45_native_capabilities,
+ )
+@@ -633,6 +634,7 @@ class MiniCPMO45DuplexPlugin(DuplexModelPlugin):
+     """MiniCPM-owned sampling policy, append planning, session state and output projection."""
+ 
+     plugin_id = "minicpmo45"
++    text_output_stage_id = 0
+     private_runtime_config_keys = PRIVATE_RUNTIME_CONFIG_KEYS
+     #: Input-clocked sessions: a unit is one 1 s chunk Stage 0 decides;
+     #: ``unit_output_complete`` below finds where Code2Wav's audio for a
+@@ -776,7 +778,7 @@ class MiniCPMO45DuplexPlugin(DuplexModelPlugin):
+         segment_output_metadata: dict[str, object],
+         output: object,
+     ) -> DuplexOutputDecision | None:
+-        if stage_id >= final_stage_id or not segment_finished:
++        if (stage_id >= final_stage_id and stage_id != self.text_output_stage_id) or not segment_finished:
+             return None
+ 
+         completion = _first_completion(output)
+@@ -791,6 +793,15 @@ class MiniCPMO45DuplexPlugin(DuplexModelPlugin):
+         token_ids = _completion_token_ids(completion) or list(segment_token_ids)
+         if _coerce_int(stop_reason) != listen_id and (not token_ids or token_ids[-1] != listen_id):
+             return None
++        if stage_id == final_stage_id == self.text_output_stage_id and token_ids and token_ids[-1] == listen_id:
++            # The stage bridge's boundary set (a late import: the stage processor imports this module's package).
++            from vllm_omni.model_executor.stage_input_processors.minicpmo_4_5_omni import _native_tts_boundary_token_ids
++
++            boundaries = _native_tts_boundary_token_ids(special_token_ids)
++            for token_id in reversed(token_ids[:-1]):  # completion ids are cumulative: back to the previous unit's end
++                if token_id in boundaries:
++                    break
++                return None  # this unit has tokens before its <|listen|>: the data plane takes its text / turn end
+         unit_ids = max(
+             (token_ids, _coerce_int_list(getattr(completion, "cumulative_token_ids", None)), list(segment_token_ids)),
+             key=len,
+@@ -852,6 +863,8 @@ class MiniCPMO45DuplexPlugin(DuplexModelPlugin):
+         if isinstance(initial_user_text, str) and initial_user_text:
+             runtime_config["initial_user_text"] = initial_user_text
+         tokenizer = await self._tokenizer_for(model_config)
++        if tokenizer is not None:
++            self.data_plane.tokenizer = tokenizer  # text-only sessions decode Stage-0 unit text themselves
+         _apply_default_scheduler_policy(runtime_config, config=config, tokenizer=tokenizer, model_config=model_config)
+ 
+         ref_audio = config.ref_audio
+@@ -967,6 +980,29 @@ class MiniCPMO45DuplexPlugin(DuplexModelPlugin):
+         except ValueError as exc:
+             raise MiniCPMO45ClientRuntimeConfigError(str(exc), code="invalid_sliding_window_config") from exc
+ 
++    # ---- per-unit token trace (extra_body.trace_tokens) ----
++
++    def token_trace_started(self, *, session_id: str) -> None:
++        _token_trace.start(session_id)
++
++    def token_trace_stopped(self, *, session_id: str) -> None:
++        _token_trace.stop(session_id)
++
++    def unit_token_trace(
++        self,
++        *,
++        stage_id: int,
++        output: object,
++        context: object,
++        cursor: dict[str, object],
++        runtime_config: Mapping[str, object],
++    ) -> dict[str, object] | None:
++        """Thinker and Talker ids per unit: their scheduler prompts are placeholders (see ``token_trace``)."""
++        del context
++        return _token_trace.unit_token_trace(
++            stage_id=stage_id, output=output, cursor=cursor, runtime_config=runtime_config
++        )
++
+ 
+ __all__ = [
+     "PRIVATE_RUNTIME_CONFIG_KEYS",
+diff --git a/vllm_omni/model_executor/models/minicpmo_4_5/duplex/token_trace.py b/vllm_omni/model_executor/models/minicpmo_4_5/duplex/token_trace.py
+new file mode 100644
+index 000000000..a0353c130
+--- /dev/null
++++ b/vllm_omni/model_executor/models/minicpmo_4_5/duplex/token_trace.py
+@@ -0,0 +1,135 @@
++# SPDX-License-Identifier: Apache-2.0
++# SPDX-FileCopyrightText: Copyright contributors to the vLLM-Omni project
++
++"""MiniCPM-o 4.5 ids for the opt-in per-unit token trace (``extra_body.trace_tokens``).
++
++``unit_token_trace`` reports what the Thinker (Stage 0) and the Talker (Stage 1)
++consumed and produced for one unit; the plugin's hook of the same name calls it.
++
++The Talker's per-unit input is built by the Thinker->Talker stage bridge
++(``llm2tts``, which runs in the orchestrator process): the unit's Thinker text
++ids, embedded and summed with their projected hidden states, then
++``<audio_bos>``. The scheduler only sees placeholder ids for that prompt, so
++the bridge records the real ids here for traced sessions, and the plugin's
++``unit_token_trace`` takes one entry per Talker segment end.
++
++Entries are keyed by the stage request id, which carries the session and the
++epoch: a cancelled epoch's leftover hand-offs are dropped when the next epoch's
++request records its first one, and everything of a session goes when its trace
++stops. With no traced session the bridge does nothing beyond one set check.
++"""
++
++from __future__ import annotations
++
++from collections import deque
++from collections.abc import Mapping
++
++from vllm_omni.engine.duplex.contracts import duplex_session_id_from_request_id
++from vllm_omni.engine.duplex.plugin import token_id_list
++from vllm_omni.model_executor.common.request_outputs import first_completion, multimodal_output
++
++#: ``tts_config.audio_bos_token_id`` of the released checkpoint; the Talker
++#: appends it after the hand-off condition (``_build_condition_embeddings``).
++TTS_AUDIO_BOS_ID = 151687
++
++_TRACED_SESSIONS: set[str] = set()
++#: request id -> (session id, hand-offs not yet taken by a Talker segment end)
++_HANDOFFS: dict[str, tuple[str, deque[list[int]]]] = {}
++
++
++def start(session_id: str) -> None:
++    _TRACED_SESSIONS.add(session_id)
++
++
++def stop(session_id: str) -> None:
++    _TRACED_SESSIONS.discard(session_id)
++    for request_id in [rid for rid, (sid, _) in _HANDOFFS.items() if sid == session_id]:
++        del _HANDOFFS[request_id]
++
++
++def record_handoff(request_id: str, token_ids: list[int]) -> None:
++    """Called by the stage bridge for every Talker hand-off; a no-op unless the session is traced."""
++    if not _TRACED_SESSIONS:
++        return
++    session_id = duplex_session_id_from_request_id(request_id)
++    if session_id is None or session_id not in _TRACED_SESSIONS:
++        return
++    entry = _HANDOFFS.get(request_id)
++    if entry is None:
++        # A new request of this session (a new epoch): an older one's hand-offs never reach a Talker.
++        for stale in [rid for rid, (sid, _) in _HANDOFFS.items() if sid == session_id]:
++            del _HANDOFFS[stale]
++        entry = _HANDOFFS[request_id] = (session_id, deque())
++    entry[1].append([int(token_id) for token_id in token_ids])
++
++
++def pop_handoff(request_id: str) -> list[int] | None:
++    entry = _HANDOFFS.get(request_id)
++    return entry[1].popleft() if entry is not None and entry[1] else None
++
++
++def _cursor_int(cursor: Mapping[str, object], key: str, limit: int) -> int:
++    value = cursor.get(key, 0)
++    return value if isinstance(value, int) and 0 <= value <= limit else 0
++
++
++def unit_token_trace(
++    *, stage_id: int, output: object, cursor: dict[str, object], runtime_config: Mapping[str, object]
++) -> dict[str, object] | None:
++    """Per-unit token ids of the Thinker (Stage 0) and the Talker (Stage 1).
++
++    Thinker: the scheduler's prompt ids are placeholders. The worker ships
++    the ids it actually appended (``<unit>``, the audio placeholders, the
++    re-fed previous terminator and ``</unit>``; on the first unit the
++    session context, reported as the prompt) in the output's multimodal
++    metadata as ``duplex_prompt_token_ids``: one prompt-length row per
++    segment, accumulated across segments, so this unit's ids are its tail.
++    Output: the delta of the cumulative generated ids.
++
++    Talker: input is the bridge's hand-off (``record_handoff``) followed by
++    the ``<audio_bos>`` the Talker appends; output the codec ids generated
++    in the segment, labelled ``s3:<id>``.
++    """
++    completion = first_completion(output)
++    generated = token_id_list(getattr(completion, "token_ids", None)) if completion is not None else []
++    prompt = token_id_list(getattr(output, "prompt_token_ids", None))
++    request_id = getattr(output, "request_id", None)
++    first_segment = "seen" not in cursor
++    if cursor.get("request_id") != request_id:
++        # A new stage request (a new epoch) restarts the cumulative ids.
++        cursor["request_id"], cursor["output_len"], cursor["prompt_len"] = request_id, 0, 0
++    cursor["seen"] = True
++    output_start = _cursor_int(cursor, "output_len", len(generated))
++    prompt_start = _cursor_int(cursor, "prompt_len", len(prompt))
++    cursor["output_len"], cursor["prompt_len"] = len(generated), len(prompt)
++    new_output = generated[output_start:]
++    new_prompt_len = len(prompt) - prompt_start
++    if stage_id == 0:
++        real = token_id_list(multimodal_output(output, completion).get("duplex_prompt_token_ids"))
++        unit_input = real[-new_prompt_len:] if 0 < new_prompt_len <= len(real) else prompt[prompt_start:]
++        trace: dict[str, object] = {"stage": "thinker", "input": unit_input, "output": new_output}
++        context_len = runtime_config.get("duplex_first_append_context_tokens")
++        # Only the session's first segment carries the context; a later
++        # Stage-0 window rebuild (sliding window) is reported whole.
++        if first_segment and isinstance(context_len, int) and 0 < context_len <= len(unit_input):
++            trace["prompt_input"] = unit_input[:context_len]
++            trace["input"] = unit_input[context_len:]
++        return trace
++    if stage_id == 1:
++        handoff = pop_handoff(request_id) if isinstance(request_id, str) else None
++        talker_input: list[object]
++        if handoff is not None:
++            # The Talker's own boundary token; the Thinker tokenizer names
++            # the same id differently, so it is labelled explicitly.
++            talker_input = [*handoff, [TTS_AUDIO_BOS_ID, "<audio_bos>"]]
++        else:
++            talker_input = [[token_id, f"placeholder:{token_id}"] for token_id in prompt[prompt_start:]]
++        return {
++            "stage": "talker",
++            "input": talker_input,
++            "output": [[token_id, f"s3:{token_id}"] for token_id in new_output],
++        }
++    return None
++
++
++__all__ = ["TTS_AUDIO_BOS_ID", "pop_handoff", "record_handoff", "start", "stop", "unit_token_trace"]
+diff --git a/vllm_omni/model_executor/models/minicpmo_4_5/pipeline.py b/vllm_omni/model_executor/models/minicpmo_4_5/pipeline.py
+index 7a27d6df4..2a54bf1ef 100644
+--- a/vllm_omni/model_executor/models/minicpmo_4_5/pipeline.py
++++ b/vllm_omni/model_executor/models/minicpmo_4_5/pipeline.py
+@@ -10,6 +10,8 @@ The thinker -> talker bridge uses ``llm2tts``. The talker -> Code2Wav bridge
+ streams request-routed codec chunks.
+ """
+ 
++import dataclasses
++
+ from vllm_omni.config.stage_config import (
+     PipelineConfig,
+     StageExecutionType,
+@@ -115,3 +117,11 @@ MINICPMO_4_5_PIPELINE = PipelineConfig(
+         ),
+     ),
+ )
++
++
++# Thinker-only deployment (text-only duplex sessions; Stage 0 is the final stage).
++MINICPMO_4_5_THINKER_PIPELINE = dataclasses.replace(
++    MINICPMO_4_5_PIPELINE,
++    model_type="minicpmo_4_5_thinker",
++    stages=MINICPMO_4_5_PIPELINE.stages[:1],
++)
+diff --git a/vllm_omni/model_executor/models/qwen3_omni/duplex/plugin.py b/vllm_omni/model_executor/models/qwen3_omni/duplex/plugin.py
+index 35273a57e..9c2154e7e 100644
+--- a/vllm_omni/model_executor/models/qwen3_omni/duplex/plugin.py
++++ b/vllm_omni/model_executor/models/qwen3_omni/duplex/plugin.py
+@@ -392,6 +392,8 @@ class Qwen3OmniDuplexPlugin(DuplexModelPlugin):
+     )
+     plugin_id = "qwen3-omni"
+     projects_intermediate_outputs = True
++    #: Units are committed turns; the default hooks apply (the final stage finishes the turn).
++    supports_input_clock = True
+ 
+     def __init__(self, encode_audio):
+         self.data_plane = QwenDataPlane(encode_audio)
+diff --git a/vllm_omni/model_executor/stage_input_processors/minicpmo_4_5_omni.py b/vllm_omni/model_executor/stage_input_processors/minicpmo_4_5_omni.py
+index 0b18b2c36..cd58d989e 100644
+--- a/vllm_omni/model_executor/stage_input_processors/minicpmo_4_5_omni.py
++++ b/vllm_omni/model_executor/stage_input_processors/minicpmo_4_5_omni.py
+@@ -20,6 +20,7 @@ from vllm_omni.model_executor.models.minicpmo_4_5 import (
+     MINICPMO45_DUPLEX_CODEC_TOKENS_PER_CHUNK,
+     MINICPMO45_DUPLEX_TURN_END_CODEC_TOKENS,
+ )
++from vllm_omni.model_executor.models.minicpmo_4_5.duplex import token_trace as _token_trace
+ from vllm_omni.model_executor.models.minicpmo_4_5.duplex.policy import MiniCPMO45DuplexPolicy
+ from vllm_omni.model_executor.models.minicpmo_4_5.handoff import pack_handoff_tensor, unpack_handoff_tensor
+ from vllm_omni.model_executor.models.minicpmo_4_5.pipeline import MINICPMO45_REFERENCE_AUDIO_KEY
+@@ -1252,6 +1253,10 @@ def llm2tts(
+             handoff_ids,
+             pack_handoff_tensor(handoff_hidden) if isinstance(handoff_hidden, torch.Tensor) else handoff_hidden,
+         )
++        if is_native_duplex_handoff:
++            # Opt-in token trace: the Talker scheduler only sees placeholder ids. An empty
++            # hand-off is a Talker segment too, so it is recorded (one entry per segment end).
++            _token_trace.record_handoff(str(llm_output.request_id), handoff_ids)
+         if is_native_duplex_handoff:
+             # Always write the flag: the connector merges per-request meta across
+             # units, so a turn_end=True left by the previous turn's last unit would
+diff --git a/vllm_omni/protocol/duplex/errors.py b/vllm_omni/protocol/duplex/errors.py
+index e3ffeacc1..e4e9e2c06 100644
+--- a/vllm_omni/protocol/duplex/errors.py
++++ b/vllm_omni/protocol/duplex/errors.py
+@@ -41,6 +41,8 @@ REALTIME_ERROR_TYPES_BY_CODE: dict[str, str] = {
+     "instructions_update_unsupported": "invalid_request_error",
+     "input_clock_unsupported": "invalid_request_error",
+     "input_clock_update_unsupported": "invalid_request_error",
++    "token_trace_disabled": "invalid_request_error",
++    "token_trace_requires_input_clock": "invalid_request_error",
+     "persona_update_unsupported": "invalid_request_error",
+     "voice_update_unsupported": "invalid_request_error",
+     "unsupported_nemotron_duplex_mode": "invalid_request_error",
+diff --git a/vllm_omni/protocol/duplex/events.py b/vllm_omni/protocol/duplex/events.py
+index ec8956e82..91dc59934 100644
+--- a/vllm_omni/protocol/duplex/events.py
++++ b/vllm_omni/protocol/duplex/events.py
+@@ -389,6 +389,34 @@ class InputProcessed(RealtimeEvent):
+     reason: str | None = None
+ 
+ 
++@dataclass(frozen=True, slots=True, kw_only=True)
++class UnitTokens(RealtimeEvent):
++    """Opt-in debug trace (``extra_body.trace_tokens``): token ids one model unit consumed and produced.
++
++    ``stages`` items are ``{"stage": name, "input": [[id, piece], ...], "output": [[id, piece], ...]}``
++    with absent lists omitted; ``special_ids`` are the tokenizer's special / added ids among them.
++    ``unit_index`` -1 with ``decision`` ``"prompt"`` is the initial context, sent once.
++    """
++
++    wire_type = "debug.unit_tokens"
++
++    unit_index: int = 0
++    end_ms: int = 0
++    decision: str = ""
++    stages: tuple[Mapping[str, object], ...] = ()
++    special_ids: tuple[int, ...] = ()
++
++    def _wire_fields(self) -> dict[str, object]:
++        return {
++            "session_id": self.session_id,
++            "unit_index": self.unit_index,
++            "end_ms": self.end_ms,
++            "decision": self.decision,
++            "stages": [wire_value(stage) for stage in self.stages],
++            "special_ids": list(self.special_ids),
++        }
++
++
+ @dataclass(frozen=True, slots=True, kw_only=True)
+ class DuplexRawEvent(RealtimeEvent):
+     """A session-internal event with no dedicated Realtime type (``duplex.<internal type>``)."""
+@@ -476,6 +504,7 @@ __all__ = [
+     "SessionStats",
+     "Speak",
+     "TurnEvent",
++    "UnitTokens",
+     # Bases and helpers shared with the Tier 1 surface.
+     "DuplexEvent",
+     "REALTIME_ERROR_TYPES_BY_CODE",

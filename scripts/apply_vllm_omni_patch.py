@@ -2,8 +2,10 @@
 """Apply (or revert) InteractionGym's vLLM-Omni patch to an installed vLLM-Omni or a source checkout.
 
 The patch (patches/vllm-omni/, see its README.md) adds what InteractionGym's ``VllmOmniDuplexAgent`` needs from
-the server and is not upstream yet: input-clocked (lockstep) duplex sessions, ``silence_continuation``, the
-per-unit token trace, MiniCPM-o 4.5's per-session audio feature extractor and its Thinker-only text sessions.
+the server and is not upstream yet. On the current base (vLLM-Omni main with #8485 and #10788) that is the
+per-unit token trace, Qwen3-Omni's input-clock opt-in and MiniCPM-o 4.5's Thinker-only text sessions; the older
+bases (0.31.0rc1, main at 61cae20d) also get the input clock, ``silence_continuation`` and the per-session audio
+feature extractor, which are upstream since.
 
     # the vLLM-Omni of the Python running this script (a pip install: patches site-packages)
     <omni-env>/bin/python scripts/apply_vllm_omni_patch.py --dry-run
@@ -38,11 +40,14 @@ BACKUP_DIR = ".interaction_gym_vllm_omni_patch"
 
 #: Supported bases: a pip version or a git commit of vllm-project/vllm-omni -> (patch file, vllm version it needs).
 RC1 = ("vllm_omni-0.31.0rc1-interactiongym.patch", "0.31.0")
-MAIN = ("vllm_omni-main-61cae20d-interactiongym.patch", "0.31.0")
+MAIN_OCT = ("vllm_omni-main-61cae20d-interactiongym.patch", "0.31.0")
+#: The current base: main with #8485 and #10788 (input clock + MiniCPM-o opt-in) upstream; three parts left.
+MAIN = ("vllm_omni-main-02895a0b2-interactiongym.patch", "0.34.0")
 BY_VERSION = {"0.31.0rc1": RC1}
 BY_COMMIT = {
     "6dd0d1f9310f7598b773c796b434c8000c2816ec": RC1,  # tag v0.31.0rc1
-    "61cae20d0f5c2b438564a892e250e08e72e5afa2": MAIN,  # main, 2026-10-09
+    "61cae20d0f5c2b438564a892e250e08e72e5afa2": MAIN_OCT,  # main, 2026-10-09 (six parts)
+    "02895a0b2cbc43da3a52a3c4709b59a263aa37e9": MAIN,  # main, 2026-11-24 (parts 02, 04, 06)
 }
 
 PROBE = r"""

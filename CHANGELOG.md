@@ -260,6 +260,17 @@
 
 
 ### Changed
+- **vLLM-Omni patch rebuilt on a base that has the lockstep protocol.** [vllm-omni#10788](https://github.com/vllm-project/vllm-omni/pull/10788)
+  (MiniCPM-o 4.5 opts into input-clocked sessions, patch part 03) was merged into vLLM-Omni `main` on 2026-11-23
+  (`7d0f18e7f`), after #8485 (part 01) on 2026-11-19; no release carries either (0.34.0 was cut before). The new
+  `patches/vllm-omni/vllm_omni-main-02895a0b2-interactiongym.patch`, for a source checkout of `main` at `02895a0b2`
+  (`vllm==0.34.0`), carries only the three parts that base lacks: 02 token trace, 04 Qwen3-Omni opt-in, 06 Thinker-only
+  sessions. Part 04 is now the Qwen3-Omni opt-in alone: the Nemotron VoiceChat, PersonaPlex and AURA hooks, which never
+  opted in, are dropped (AURA's does not fit the merged clock, which credits one final segment end per unit). The
+  token trace also records empty Talker hand-offs, which the merged code sends for a `<|speak|>` + `<|chunk_eos|>`
+  unit and for a unit that opens with the chunk terminator (#10066, #10788), so the trace stays one entry per Talker
+  segment. The 0.31.0rc1 patch (six parts) and the `61cae20d` patch are unchanged for the older bases;
+  `scripts/apply_vllm_omni_patch.py` knows the new base.
 - **vLLM-Omni upstream status.** [vllm-omni#8485](https://github.com/vllm-project/vllm-omni/pull/8485) (input-clocked lockstep sessions, patch part 01) was merged
   into vLLM-Omni `main` on 2026-11-19 (`5363d0b5a`); [#8638](https://github.com/vllm-project/vllm-omni/pull/8638) (part 05) on 2026-10-13, released in 0.32.0. The README
   has a News section; the patch README records both, the differences between the merged #8485 and the `eacc510a`

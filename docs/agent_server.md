@@ -91,17 +91,20 @@ The `input` clock is an extension added at vLLM-Omni's model-agnostic duplex eng
 
 The server features `VllmOmniDuplexAgent` uses beyond stock vLLM-Omni come in one patch, `patches/vllm-omni/`
 ([README](../patches/vllm-omni/README.md)): install `vllm-omni==0.31.0rc1` (with `vllm==0.31.0`) and apply
-`vllm_omni-0.31.0rc1-interactiongym.patch` with `scripts/apply_vllm_omni_patch.py` (a variant for a source checkout
-of upstream main at `61cae20d` is next to it). It contains:
+`vllm_omni-0.31.0rc1-interactiongym.patch` with `scripts/apply_vllm_omni_patch.py`, or check out upstream `main` at
+`02895a0b2` (with `vllm==0.34.0`) and apply `vllm_omni-main-02895a0b2-interactiongym.patch`, which carries only the
+parts that base lacks (token trace, Qwen3-Omni opt-in, Thinker-only). The six parts:
 
 - input-clocked lockstep, `session.extra_body.clock = "input"`, and `extra_body.silence_continuation = false`:
   upstream PR [vllm-project/vllm-omni#8485](https://github.com/vllm-project/vllm-omni/pull/8485), merged into vLLM-Omni `main` on 2026-11-19
   ([`5363d0b5a`](https://github.com/vllm-project/vllm-omni/commit/5363d0b5a3378dffb7f095c6c9e2970bfeef2919); not in a release yet). The patch carries the PR's `eacc510a` revision; the merged one differs
   in details listed in the patch README ("Merged #8485 vs. part 01"), and the adapter's input-clocked mode, including the
   resend of refused inputs, works with both;
+- MiniCPM-o 4.5's opt-in to the input clock: upstream PR
+  [vllm-project/vllm-omni#10788](https://github.com/vllm-project/vllm-omni/pull/10788), merged 2026-11-23 (not in a release yet);
 - the per-unit token trace, `session.extra_body.trace_tokens = true` (lockstep sessions only), which also needs
-  `duplex_session.enable_debug_events: true` in the deploy YAML; MiniCPM-o 4.5's and Qwen3-Omni's opt-in to the
-  input clock (follow-ups of #8485, not opened yet);
+  `duplex_session.enable_debug_events: true` in the deploy YAML, and Qwen3-Omni's opt-in to the input clock
+  (follow-ups of #8485, not opened yet);
 - MiniCPM-o 4.5's per-session audio feature extractor, upstream PR
   [vllm-project/vllm-omni#8638](https://github.com/vllm-project/vllm-omni/pull/8638) (merged 2026-10-13, in vllm-omni 0.32.0 and later);
 - MiniCPM-o 4.5's Thinker-only text sessions and the `minicpmo_4_5_thinker` pipeline for the one-GPU deployment
