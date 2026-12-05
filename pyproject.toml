@@ -30,7 +30,7 @@ automationbench = ["pydantic>=2"]
 fdbench = ["interaction-gym-fdbench"]
 
 [dependency-groups]
-dev = ["pytest>=8", "jsonschema>=4", "interaction-gym-fdbench"]  # the tests cover the FD-Bench loaders too
+dev = ["pytest>=8", "jsonschema>=4", "interaction-gym-fdbench", "websockets>=13.0"]  # the tests cover the FD-Bench loaders and the websocket clients (agent proxy, vLLM-Omni) too
 
 [project.scripts]
 ig = "interaction_gym.plugins.cli:main"

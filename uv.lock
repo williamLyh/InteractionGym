@@ -475,6 +475,7 @@ dev = [
     { name = "interaction-gym-fdbench" },
     { name = "jsonschema" },
     { name = "pytest" },
+    { name = "websockets" },
 ]
 
 [package.metadata]
@@ -493,6 +494,7 @@ dev = [
     { name = "interaction-gym-fdbench", editable = "extras/fdbench" },
     { name = "jsonschema", specifier = ">=4" },
     { name = "pytest", specifier = ">=8" },
+    { name = "websockets", specifier = ">=13.0" },
 ]
 
 [[package]]
