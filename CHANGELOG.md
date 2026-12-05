@@ -9,7 +9,9 @@
   where noises come from); `device: held` is a phone in the user's hand. In an episode:
   `--set 'env.acoustics={"room": "kitchen", "user": "sink", "echo_ser_db": 0}'` (or `task.scenario["acoustics"]`,
   `false` to turn it off): the user's voice from its spot, surrounding noise events from the noise spot, the agent's
-  own playback echoed from the device's loudspeaker (`echo_ser_db`; none = a headset), rendered window by window with
+  own playback echoed from the device's loudspeaker (`echo_ser_db`; none = a headset), the talker's and microphone's
+  directivity (`directivity_db`, RealEcho's default 6 dB cuts the reflected energy of the voice by that much; 0 = the
+  omnidirectional simulation, which a 1.5 m kitchen call makes about 6 dB too reverberant), rendered window by window with
   the tails carried in the episode state (forks with it; identical to rendering the whole track at once). A moving
   user: `user: [{t: 0, at: kitchen}, {t: 4000, at: sofa}]` (responses every 0.3 m, cross-faded sample by sample).
   Onsets and the voice's level are kept, so labels and SNRs are unchanged; the trajectory records the scene
