@@ -508,7 +508,7 @@ requires-dist = [
     { name = "interaction-gym-fdbench", marker = "extra == 'fdbench'", editable = "extras/fdbench" },
     { name = "pydantic", marker = "extra == 'automationbench'", specifier = ">=2" },
     { name = "pyyaml", specifier = ">=6" },
-    { name = "realecho", marker = "extra == 'acoustics'", git = "https://github.com/williamLyh/RealEcho?rev=cc08358" },
+    { name = "realecho", marker = "extra == 'acoustics'", git = "https://github.com/williamLyh/RealEcho?rev=50275c4" },
     { name = "tau2", marker = "extra == 'tau'", git = "https://github.com/sierra-research/tau2-bench?rev=5bfa7e37b36656b37dc6d022156be6563c1007f3" },
     { name = "websockets", marker = "extra == 'tau'", specifier = ">=13.0" },
     { name = "websockets", marker = "extra == 'vllm-omni'", specifier = ">=13.0" },
@@ -966,7 +966,7 @@ wheels = [
 [[package]]
 name = "realecho"
 version = "0.1.0"
-source = { git = "https://github.com/williamLyh/RealEcho?rev=cc08358#cc08358af3911c9b42656d0b22c5ede062928933" }
+source = { git = "https://github.com/williamLyh/RealEcho?rev=50275c4#50275c40a7d4417532da780dbcfbde2d7c5f0178" }
 dependencies = [
     { name = "numpy" },
     { name = "pyroomacoustics" },
