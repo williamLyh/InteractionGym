@@ -165,3 +165,14 @@ def test_plan_drawing_in_trajectory_viewer_and_sink(tmp_path):
     sink.write(ep, env, None)
     assert (tmp_path / "rooms" / "x__e.svg").read_text() == svg
 
+
+def test_episode_in_a_room_from_the_bank():
+    env, wet = _episode(acoustics={"room": "procthor:living", "echo_ser_db": 5})
+    from interaction_gym.traj import _env_context
+
+    ac = _env_context(env, env.log)["acoustics"]
+    assert ac["room"].startswith("val") and ac["room"].endswith("-living") and ac["plan"]["furniture"]
+    assert ac["device"] in ("tvstand", "sidetable", "coffeetable", "shelf", "diningtable", "desk", "dresser", "shelvingunit", "countertop", "nightstand")
+    assert len(wet) and max(abs(x) for x in wet.samples) > 1000
+    other, _ = _episode(acoustics={"room": "procthor:living"})  # the same seed draws the same room
+    assert other.room.room.name == env.room.room.name

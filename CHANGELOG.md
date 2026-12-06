@@ -13,8 +13,9 @@
   directivity (`directivity_db`, RealEcho's default 6 dB cuts the reflected energy of the voice by that much; 0 = the
   omnidirectional simulation, which a 1.5 m kitchen call makes about 6 dB too reverberant), furniture as boxes in the
   room (`room.furniture`: they block the early reflections that cross them and add their absorption and scattering;
-  RealEcho's `realecho-floorplans` turns ProcTHOR-10K houses into furnished rooms with spots at the sofa, bed, counter
-  or TV stand, usable as `env.acoustics.room`), rendered window by window with
+  RealEcho ships 3,534 furnished ProcTHOR-10K rooms with spots at the sofa, bed, counter or TV stand:
+  `env.acoustics.room: "procthor:kitchen"` draws one per episode by the seed, `"procthor"` any room, `"procthor:living#3"`
+  a fixed one), rendered window by window with
   the tails carried in the episode state (forks with it; identical to rendering the whole track at once). A moving
   user: `user: [{t: 0, at: kitchen}, {t: 4000, at: sofa}]` (responses every 0.3 m, cross-faded sample by sample).
   Onsets and the voice's level are kept, so labels and SNRs are unchanged; the trajectory records the scene

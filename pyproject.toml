@@ -55,4 +55,4 @@ pythonpath = ["src", "."]
 [tool.uv.sources]
 tau2 = { git = "https://github.com/sierra-research/tau2-bench", rev = "5bfa7e37b36656b37dc6d022156be6563c1007f3" }
 interaction-gym-fdbench = { path = "extras/fdbench", editable = true }
-realecho = { git = "https://github.com/williamLyh/RealEcho", rev = "50275c4" }
+realecho = { git = "https://github.com/williamLyh/RealEcho", rev = "8e5a9b6" }
