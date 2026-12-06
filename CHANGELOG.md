@@ -15,7 +15,11 @@
   room (`room.furniture`: they block the early reflections that cross them and add their absorption and scattering;
   RealEcho ships 3,534 furnished ProcTHOR-10K rooms with spots at the sofa, bed, counter or TV stand:
   `env.acoustics.room: "procthor:kitchen"` draws one per episode by the seed, `"procthor"` any room, `"procthor:living#3"`
-  a fixed one), rendered window by window with
+  a fixed one), the device's own chain (`hardware: smart_speaker | phone | laptop`: capsule and enclosure band, a
+  gain rider, the noise floor, clipping), steady sources at their places (`ambience: {}`: a fridge's hum where the
+  room has a fridge, a vent in the ceiling, `outside_db` the street through the window) and every surrounding noise
+  event from its own place (dishes at the sink, a phone on the table, a slam at the door, sirens through the window,
+  low-passed), the background recording added before the device chain, rendered window by window with
   the tails carried in the episode state (forks with it; identical to rendering the whole track at once). A moving
   user: `user: [{t: 0, at: kitchen}, {t: 4000, at: sofa}]` (responses every 0.3 m, cross-faded sample by sample).
   Onsets and the voice's level are kept, so labels and SNRs are unchanged; the trajectory records the scene

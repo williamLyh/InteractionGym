@@ -368,13 +368,13 @@ def _mix(env: "Env", segs, a: int, b: int):
 
     sr = env.agent.sr
     n = round((b - a) * sr / 1000)
-    if env.room is not None:
+    if env.room is not None:  # the background goes in before the device's chain, inside the room render
         acc = _room_mix(env, segs, a, b, sr, n)
     else:
         acc = _dry(segs, a, b, sr, n)
-    for bg in env.background:
-        for i, v in enumerate(bg.slice(a, b)):
-            acc[i] += v
+        for bg in env.background:
+            for i, v in enumerate(bg.slice(a, b)):
+                acc[i] += v
     return Audio(array("h", (max(-32768, min(32767, int(v))) for v in acc)), sr)
 
 
@@ -395,8 +395,17 @@ def _room_mix(env: "Env", segs, a: int, b: int, sr: int, n: int) -> list[float]:
         played = np.array(_dry(echo.values(), a, b, sr, n))
         for k in [k for k, s in echo.items() if s.end <= a]:
             del echo[k]
+    noises = {}  # each surrounding sound from its own place (the sink, the table, a door, the window)
+    for s_ in around:
+        noises.setdefault(s_.label or "noise", []).append(s_)
+    noises = {label: np.array(_dry(group, a, b, sr, n)) for label, group in noises.items()}
+    background = None
+    if env.background:
+        background = np.zeros(n)
+        for bg in env.background:
+            background[: n] += np.array(bg.slice(a, b), dtype=np.float64)[:n]
     y = env.room.render(st.setdefault("room", env.room.init_state()), a, n, np.array(_dry(voice, a, b, sr, n)),
-                        np.array(_dry(around, a, b, sr, n)) if around else None, played)
+                        None, played, noises or None, background)
     return y.tolist()
 
 

@@ -176,3 +176,13 @@ def test_episode_in_a_room_from_the_bank():
     assert len(wet) and max(abs(x) for x in wet.samples) > 1000
     other, _ = _episode(acoustics={"room": "procthor:living"})  # the same seed draws the same room
     assert other.room.room.name == env.room.room.name
+
+
+def test_episode_with_a_device_chain_and_ambience():
+    env, wet = _episode(acoustics={"room": "procthor:kitchen", "hardware": "smart_speaker", "ambience": {}})
+    from interaction_gym.traj import _env_context
+
+    ac = _env_context(env, env.log)["acoustics"]
+    assert ac["hardware"] == "smart_speaker" and any(a["name"] == "vent" for a in ac["ambience"])
+    quiet = wet.samples[: round(0.08 * SR)]  # before the user speaks: the floor and the vent, not digital silence
+    assert 0 < max(abs(x) for x in quiet) < 400
