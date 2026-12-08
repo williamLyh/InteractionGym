@@ -567,12 +567,17 @@ class Env:
         if cfg is None or not self.agent.audio:
             self.room = None
             return
+        import hashlib
+
         from .acoustics import room_for, scene
 
+        # the scene's draws (a bank room, a device, a walk) come from the episode seed and the task: two tasks run with
+        # the same seed get different rooms and devices, the same task with the same seed the same ones
+        sseed = int(hashlib.sha1(f"{seed}:{task.id}".encode()).hexdigest()[:8], 16) if "seed" not in cfg else int(cfg["seed"])
         if cfg.get("room") == "auto":
             where = next((node.surroundings(task) for node in self.nodes.values() if callable(getattr(node, "surroundings", None))), None)
-            cfg = {**cfg, "room": room_for(where)}
-        self.room = scene(cfg, seed, self.agent.sr)
+            cfg = {**cfg, "room": room_for(where, sseed)}
+        self.room = scene(cfg, sseed, self.agent.sr)
 
     async def reset(self, task: Task, seed: int = 0) -> list[Frame]:
         self.seed = seed

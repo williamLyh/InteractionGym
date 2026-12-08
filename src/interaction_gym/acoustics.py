@@ -38,15 +38,20 @@ __all__ = ["LIVING_ROOM", "PLACEMENT", "ROOMS", "ROOM_FOR_SURROUNDINGS", "SR", "
            "rir", "rir_stats", "room", "room_for", "scene"]
 
 # the room for where the user is calling from (the persona's ``surroundings``), for ``acoustics.room: "auto"``: a home
-# is one of the bank's furnished rooms (a quiet caller is in one of its bedrooms), the rest RealEcho's sample
-# rooms of that kind; a street has no room: the roofless courtyard stands for outdoors between facades
-ROOM_FOR_SURROUNDINGS = {"quiet": "procthor:bedroom", "home": "procthor", "office": "open_office", "car": "car", "cafe": "cafe",
-                         "street": "courtyard"}
+# is one of the bank's furnished living rooms, kitchens or bedrooms (the kind drawn by the seed; nobody calls from the
+# bathroom by default), a quiet caller is in one of its bedrooms, the rest RealEcho's sample rooms of that kind; a
+# street has no room: the roofless courtyard stands for outdoors between facades
+ROOM_FOR_SURROUNDINGS = {"quiet": "procthor:bedroom", "home": ("procthor:living", "procthor:kitchen", "procthor:bedroom"),
+                         "office": "open_office", "car": "car", "cafe": "cafe", "street": "courtyard"}
 
 
-def room_for(surroundings: str | None) -> str:
-    """The room spec for a persona's ``surroundings`` (``ROOM_FOR_SURROUNDINGS``; unknown or None: any bank room)."""
-    return ROOM_FOR_SURROUNDINGS.get(surroundings or "", "procthor")
+def room_for(surroundings: str | None, seed: int = 0) -> str:
+    """The room spec for a persona's ``surroundings`` (``ROOM_FOR_SURROUNDINGS``; where several kinds fit, one drawn by
+    ``seed``; unknown or None: any bank room)."""
+    import random
+
+    spec = ROOM_FOR_SURROUNDINGS.get(surroundings or "", "procthor")
+    return spec if isinstance(spec, str) else random.Random(f"room:{seed}").choice(spec)
 
 
 def _to_np(audio: Audio):

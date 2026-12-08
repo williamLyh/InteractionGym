@@ -19,7 +19,8 @@ def env(ctx, cfg: EnvConfig) -> EnvConfig:
     ``interaction_gym.acoustics.scene``; ``room`` may be a sample room (``car``, ``cafe``, ``concourse`` among them), a
     room as data, a RealEcho bank spec such as ``"procthor:kitchen"``: one of 727 furnished ProcTHOR-10K kitchens, drawn
     by the episode's seed, or ``"auto"``: the room for where the simulated user is calling from (its persona's
-    surroundings: a home → a bank room, a car → the cabin, a cafe → the cafe ...); ``hardware: "random"`` draws a device
-    per episode, ``directivity_db: "voice"`` the per-band cut (darker reflections); None: the dry mix;
-    ``task.scenario["acoustics"]`` overrides it per task)."""
+    surroundings: a home → a bank living room, kitchen or bedroom, a car → the cabin, a cafe → the cafe ...);
+    ``hardware: "random"`` draws a device per episode, ``directivity_db: "voice"`` the per-band cut (darker
+    reflections); the scene's draws come from the episode seed and the task id (two tasks with one seed get different
+    rooms; ``seed`` in the config fixes them); None: the dry mix; ``task.scenario["acoustics"]`` overrides it per task)."""
     return EnvConfig(cfg.max_ms, cfg.end_idle_ms, tuple(cfg.log), cfg.peek, cfg.acoustics)

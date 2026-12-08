@@ -16,8 +16,10 @@
   and `tv` (`Behaviors.playback_per_min`: a set playing speech or music from where it stands, through a small
   loudspeaker), both from the bank's `events/speech/` (or `events/tv/`, `events/music/`), long recordings cut to a
   seeded window; `acoustics.room: "auto"` picks the room for the persona's surroundings (`acoustics.room_for`: a home
-  → a furnished bank room, car → RealEcho's new `car` cabin, cafe → `cafe`, office → `open_office`, street →
-  `courtyard`; RealEcho also adds a station `concourse`); `hardware: "random"` draws a device per episode;
+  → a furnished bank living room, kitchen or bedroom, car → RealEcho's new `car` cabin, cafe → `cafe`, office →
+  `open_office`, street → `courtyard`; RealEcho also adds a station `concourse`); `hardware: "random"` draws a device
+  per episode; the scene's draws (room, device) come from the episode seed *and the task id*, so tasks run with one
+  seed no longer share a room (`env.acoustics.seed` fixes them);
   `directivity_db: "voice"` cuts the reflected voice per octave band (2 dB at 125 Hz to 10 dB at 8 kHz) instead of
   6 dB flat. `scripts/fetch_noise_banks.py` now also builds `events/speech/` from MUSAN's public-domain speech
   (LibriVox, US government hearings; `--speech-hours`, default 2).

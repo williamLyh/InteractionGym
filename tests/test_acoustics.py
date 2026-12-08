@@ -235,4 +235,24 @@ def test_synthetic_bed_through_the_room_and_the_room_for_the_surroundings():
     asyncio.run(env.reset(car, seed=1))
     assert env.room.room.name == "car"
     asyncio.run(env.reset(Task(id="h", scenario={"profile": {"surroundings": "home"}}), seed=1))
-    assert env.room.room.name.startswith("val")  # a bank room
+    assert env.room.room.name.startswith("val") and not env.room.room.name.endswith("bathroom")  # a bank room, not the bathroom
+    # the draws come from the seed and the task: another task with the same seed gets another room (and may get another
+    # device); the same task again gets the same; env.acoustics.seed pins them
+    first = env.room.room.name
+    asyncio.run(env.reset(Task(id="h", scenario={"profile": {"surroundings": "home"}}), seed=1))
+    assert env.room.room.name == first
+    names = set()
+    for tid in ("h2", "h3", "h4"):
+        asyncio.run(env.reset(Task(id=tid, scenario={"profile": {"surroundings": "home"}}), seed=1))
+        names.add(env.room.room.name)
+    assert first not in names or len(names) > 1
+    kinds = {A.room_for("home", s).split(":")[1] for s in range(40)}
+    assert kinds == {"living", "kitchen", "bedroom"} and A.room_for("home", 3) == A.room_for("home", 3)
+    hw = {A.scene({"room": "car", "hardware": "random"}, int(__import__("hashlib").sha1(f"1:{t}".encode()).hexdigest()[:8], 16)).hardware.name for t in ("a", "b", "c", "d", "e", "f")}
+    assert len(hw) > 1
+    env2 = Env({"user": user}, sp, max_ms=1000, acoustics={"room": "auto", "seed": 5})
+    asyncio.run(env2.reset(Task(id="x", scenario={"profile": {"surroundings": "home"}}), seed=1))
+    asyncio.run(env.reset(Task(id="y", scenario={"profile": {"surroundings": "home"}}), seed=1))
+    pinned = env2.room.room.name
+    asyncio.run(env2.reset(Task(id="z", scenario={"profile": {"surroundings": "home"}}), seed=2))
+    assert env2.room.room.name == pinned
