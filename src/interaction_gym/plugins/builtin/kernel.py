@@ -14,8 +14,12 @@ def env(ctx, cfg: EnvConfig) -> EnvConfig:
     "ambience"}``: ``hardware`` the device's own chain after the microphone (``smart_speaker`` / ``phone`` / ``laptop``:
     band, gain rider, noise floor, clipping), ``ambience`` the room's steady sources at their places (``{}`` for the
     defaults: a fridge's hum if the room has one, a vent; ``{"outside_db": -45}`` adds the street through the window);
-    surrounding noise events come from their own places (the sink, a table, a door, the window), see
-    ``interaction_gym.acoustics.scene``; ``room`` may be a sample room, a room as data, or a RealEcho bank spec such as
-    ``"procthor:kitchen"``: one of 727 furnished ProcTHOR-10K kitchens, drawn by the episode's seed; None: the dry mix;
+    surrounding noise events come from their own places (the sink, a table, a door, the window; a TV through its own
+    speaker, a passer-by walking through), a synthetic noise bed through the room's diffuse response, see
+    ``interaction_gym.acoustics.scene``; ``room`` may be a sample room (``car``, ``cafe``, ``concourse`` among them), a
+    room as data, a RealEcho bank spec such as ``"procthor:kitchen"``: one of 727 furnished ProcTHOR-10K kitchens, drawn
+    by the episode's seed, or ``"auto"``: the room for where the simulated user is calling from (its persona's
+    surroundings: a home → a bank room, a car → the cabin, a cafe → the cafe ...); ``hardware: "random"`` draws a device
+    per episode, ``directivity_db: "voice"`` the per-band cut (darker reflections); None: the dry mix;
     ``task.scenario["acoustics"]`` overrides it per task)."""
     return EnvConfig(cfg.max_ms, cfg.end_idle_ms, tuple(cfg.log), cfg.peek, cfg.acoustics)

@@ -52,34 +52,38 @@ class Behaviour:
 
 
 class NoiseEvents(Behaviour):
-    """Noise events on the call clock — a cough, a door, a phone, third-party speech — a compound Poisson process
-    (``soundscape.EventProcess``) at the persona's surroundings' rates (``Behaviors.noise_per_min`` /
-    ``noise_rates``, ``third_party_per_min``); each is a turn with ``kind="noise"``, ``expects="ignore"`` and the
-    event's ``label``. They overlap anyone's speech, the user's own included."""
+    """Noise events on the call clock — a cough, a door, a phone, third-party speech, a passer-by, a TV — a compound
+    Poisson process (``soundscape.EventProcess``) at the persona's surroundings' rates (``Behaviors.noise_per_min`` /
+    ``noise_rates``, ``third_party_per_min``, ``passerby_per_min``, ``playback_per_min``), levelled by the episode's
+    loudness regime when there is one (``st["regime"]``: ``soundscape.regime_offsets``); each is a turn with
+    ``kind="noise"``, ``expects="ignore"`` and the event's ``label``. They overlap anyone's speech, the user's own
+    included."""
 
     name = "noise"
 
     def init(self, user, st: dict) -> None:
-        from .soundscape import EventProcess
+        from .soundscape import RECORDED_ONLY, EventProcess, has_recordings, regime_offsets
 
         b = st["behaviors"]
-        st["noise"] = EventProcess(self.rates(b, st["levels"]), st["erng_base"])
+        rates = self.rates(b, st["levels"])
+        st["noise"] = EventProcess(rates, st["erng_base"], offsets=regime_offsets(st.get("regime"), st["levels"]["surroundings"]))
         st["noise_log"] = []
         st["events"] |= {"noise": 0, "noise_occurrences": 0, "noise_over_user": 0}
-        if b.third_party_per_min:
-            from .soundscape import _bank
-
-            bank = _bank(user.soundscape.bank, fetch=False)
-            if bank is None or not bank.files("events", "speech"):
-                raise ValueError("Behaviors.third_party_per_min needs a sound bank with events/speech/*.wav recordings")
+        need = [lab for lab in rates if lab in RECORDED_ONLY]
+        if need:
+            missing = [lab for lab in need if not has_recordings(user.soundscape.bank, lab)]
+            if missing:
+                raise ValueError(f"noise events {missing} need recordings: a sound bank with events/speech/*.wav (serves speech, "
+                                 "passerby and tv; events/tv/ or events/music/ for a set of its own)")
 
     @staticmethod
     def rates(b, levels: dict) -> dict[str, float]:
         from .soundscape import event_rates
 
         rates = event_rates(levels["surroundings"], b.noise_per_min, b.noise_rates)
-        if b.third_party_per_min:
-            rates["speech"] = rates.get("speech", 0.0) + b.third_party_per_min
+        for label, extra in (("speech", b.third_party_per_min), ("passerby", b.passerby_per_min), ("tv", b.playback_per_min)):
+            if extra:
+                rates[label] = rates.get(label, 0.0) + extra
         return rates
 
     def due(self, st: dict, t: int) -> int | None:
@@ -114,7 +118,10 @@ class NoiseEvents(Behaviour):
         return out
 
     def report(self, st: dict) -> dict:
-        return {"noise_events": [dict(e) for e in st["noise_log"]]} if st.get("noise_log") else {}
+        out = {"noise_events": [dict(e) for e in st["noise_log"]]} if st.get("noise_log") else {}
+        if st.get("noise") is not None and st["noise"].offsets:  # the regime's shifts of the surroundings' events, per class
+            out["noise_offsets_db"] = dict(st["noise"].offsets)
+        return out
 
 
 class Asides(Behaviour):

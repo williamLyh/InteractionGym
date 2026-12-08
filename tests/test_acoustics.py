@@ -186,3 +186,53 @@ def test_episode_with_a_device_chain_and_ambience():
     assert ac["hardware"] == "smart_speaker" and any(a["name"] == "vent" for a in ac["ambience"])
     quiet = wet.samples[: round(0.08 * SR)]  # before the user speaks: the floor and the vent, not digital silence
     assert 0 < max(abs(x) for x in quiet) < 400
+
+
+def test_synthetic_bed_through_the_room_and_the_room_for_the_surroundings():
+    """A synthetic bed (coloured noise) is dry and goes through the room's diffuse response; a recording goes in as it
+    is. ``room: "auto"`` takes the room from where the user is calling from."""
+    from interaction_gym.core import Background
+    from interaction_gym.soundscape import colored_noise
+
+    bed = colored_noise("pink", SR, -30.0, seconds=2)
+    dry = Background(bed, loop=True, spec={"type": "pink", "level_dbfs": -30.0, "source": "synthetic:pink"})
+    rec = Background(bed, loop=True, spec={"type": "ambience:home", "level_dbfs": -30.0, "source": "file:x.wav"})
+    import asyncio
+
+    from interaction_gym import AgentSpec, Env, Task
+
+    async def mic(bg, acoustics):
+        sp = AgentSpec(chunk_ms=100, audio="user.audio", sr=SR)
+        env = Env({"user": _Talker(Audio.silence(10, SR))}, sp, max_ms=1000, acoustics=acoustics, background=[bg])
+        obs = await env.reset(Task(id="t", scenario={}), seed=0)
+        out = []
+        while not env.done:
+            obs, _, _ = await env.step([])
+            out += [x for f in obs if f.stream == "user.audio" for x in f.data.samples]
+        return env, out
+
+    env_d, y_dry = asyncio.run(mic(dry, {"room": "bathroom"}))
+    env_r, y_rec = asyncio.run(mic(rec, {"room": "bathroom"}))
+    _, y_none = asyncio.run(mic(rec, None))
+    tail = slice(round(0.5 * SR), SR)
+    assert y_rec[tail] == y_none[tail]  # the recording: as it is (no device chain here)
+    assert y_dry[tail] != y_rec[tail]  # the bed: through the room
+    spec = lambda y: [abs(v) for v in __import__("numpy").fft.rfft(__import__("numpy").array(y[tail], dtype=float))]
+    sd, sr_ = spec(y_dry), spec(y_rec)
+    hi = slice(len(sd) * 3 // 4, len(sd))  # the tiled room's late response darkens the bed's treble a little, keeps its level
+    assert sum(sd[hi]) < sum(sr_[hi]) and abs(active_level(Audio(array("h", y_dry[tail]), SR)) - active_level(Audio(array("h", y_rec[tail]), SR))) < 3
+    # the room for the surroundings
+    from interaction_gym.user import Behaviors, LLMSource, UserSim, Voice
+    from interaction_gym.soundscape import Soundscape
+
+    from interaction_gym.clients import FakeChat
+
+    user = UserSim(LLMSource(FakeChat(["Hello ###STOP###"])), Voice(), listener=None, interrupt=None, behaviors=Behaviors(), soundscape=Soundscape(bank=None))
+    car = Task(id="c", scenario={"profile": {"surroundings": "car"}})
+    assert user.surroundings(car) == "car" and A.room_for("car") == "car" and A.room_for(None) == "procthor"
+    sp = AgentSpec(chunk_ms=100, audio="user.audio", sr=SR)
+    env = Env({"user": user}, sp, max_ms=1000, acoustics={"room": "auto"})
+    asyncio.run(env.reset(car, seed=1))
+    assert env.room.room.name == "car"
+    asyncio.run(env.reset(Task(id="h", scenario={"profile": {"surroundings": "home"}}), seed=1))
+    assert env.room.room.name.startswith("val")  # a bank room

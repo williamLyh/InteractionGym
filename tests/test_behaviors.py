@@ -3,6 +3,7 @@ boundaries, LLM-placed mid-thought pauses, random (non-subjective) events, the b
 labelled user turn."""
 
 import asyncio
+import collections
 import dataclasses
 import math
 import random
@@ -741,3 +742,102 @@ def test_asking_and_question_quiet_calibration():
     assert not UserSim._quiet(None, st(False), tail, 1000)
     plain = Segment("a2", 0, 2000, "I will check that now, one moment please.")
     assert not UserSim._quiet(None, st(True), plain, 1000) and UserSim._quiet(None, st(True, planned_q=True), plain, 1000)
+
+
+def test_loudness_regime_levels_the_bed_and_the_surroundings_events():
+    from interaction_gym.soundscape import (CLASS_SHARES, DEFAULTS, EVENT_MAX_DB, EVENT_TYPES, SNR_BUCKETS, EventProcess,
+                                            background_spec, regime_offsets, snr_regime)
+
+    assert snr_regime(None, "k") is None and snr_regime(False, "k") is None
+    r = snr_regime("buckets", "0:t", ("noise",))
+    assert r == snr_regime(True, "0:t", ("noise",)) != snr_regime("buckets", "1:t", ("noise",))  # seeded by the key
+    assert r["bucket"][0] <= r["snr_db"] <= r["bucket"][1] and r["classes"] == {"noise": pytest.approx(SPEECH_DBFS - r["snr_db"], abs=0.06)}
+    # the buckets' probabilities hold over many episodes
+    seen = collections.Counter(tuple(snr_regime("buckets", f"{k}:t")["bucket"]) for k in range(4000))
+    for (lo, hi), p in SNR_BUCKETS:
+        assert abs(seen[(lo, hi)] / 4000 - p) < 0.03
+    # with other voices and a set: the power is shared, so the classes add up to the total
+    r3 = snr_regime(8.0, "k", ("noise", "speech", "playback"))
+    total = 10 * math.log10(sum(10 ** (v / 10) for v in r3["classes"].values()))
+    assert r3["snr_db"] == 8.0 and abs(total - (SPEECH_DBFS - 8.0)) < 0.1
+    assert r3["classes"]["speech"] - r3["classes"]["noise"] == pytest.approx(10 * math.log10(CLASS_SHARES["speech"] / CLASS_SHARES["noise"]), abs=0.15)
+    assert snr_regime((12, 14), "k")["how"] == "range" and 12 <= snr_regime((12, 14), "k")["snr_db"] <= 14
+    custom = snr_regime({"buckets": [[20, 20, 1]], "shares": {"speech": 0.9, "noise": 0.1}}, "k", ("noise", "speech"))
+    assert custom["snr_db"] == 20.0 and custom["classes"]["speech"] - custom["classes"]["noise"] == pytest.approx(10 * math.log10(9), abs=0.15)
+    # the bed takes the noise class's level, unless the scenario levelled it itself or the room is quiet
+    spec = background_spec(None, "home", None, r3)
+    assert spec["level_dbfs"] == r3["classes"]["noise"] and spec["regime"] == r3 and spec["type"] == "ambience:home"
+    assert background_spec("ambience:cafe", "home", None, r3)["level_dbfs"] == r3["classes"]["noise"]
+    assert background_spec({"type": "pink", "snr_db": 25}, "home", None, r3)["level_dbfs"] == SPEECH_DBFS - 25
+    assert background_spec(6.0, "cafe", None, r3)["level_dbfs"] == background_spec(6.0, "cafe")["level_dbfs"]  # the legacy gain
+    assert background_spec(None, "quiet", None, r3)["level_dbfs"] == DEFAULTS["quiet"][1]  # a quiet room keeps its floor
+    assert "regime" not in background_spec(None, "home")
+    # the surroundings' events move with it: the noise class by the bed's shift, a voice onto its class's level
+    off = regime_offsets(r3, "home")
+    assert off["noise"] == pytest.approx(r3["classes"]["noise"] - DEFAULTS["home"][1], abs=0.06)
+    assert off["speech"] == pytest.approx(r3["classes"]["speech"] - SPEECH_DBFS - EVENT_TYPES["speech"][1], abs=0.06)
+    assert off["playback"] == pytest.approx(r3["classes"]["playback"] - SPEECH_DBFS - EVENT_TYPES["tv"][1], abs=0.06)
+    assert regime_offsets(r3, "quiet")["noise"] == regime_offsets(r3, "home")["noise"] and regime_offsets(None, "home") == {}
+    rates = {"dishes": 5.0, "speech": 5.0, "tv": 5.0, "cough": 5.0}
+    plain, moved = EventProcess(rates, 3, jitter_db=0.0), EventProcess(rates, 3, jitter_db=0.0, offsets=off)
+    evs = {lab: [] for lab in rates}
+    for _ in range(400):
+        a, b = plain.pop(), moved.pop()
+        assert (a.t, a.label, a.n) == (b.t, b.label, b.n)  # the same events, only louder or quieter
+        evs[a.label].append((a.level_db, b.level_db))
+    assert all(a == b for a, b in evs["cough"])  # the user's own sounds do not move
+    assert all(b == pytest.approx(min(a + off["noise"], EVENT_MAX_DB), abs=0.06) for a, b in evs["dishes"])
+    assert all(b == pytest.approx(min(a + off["speech"], EVENT_MAX_DB), abs=0.06) for a, b in evs["speech"]) and evs["speech"][0][1] <= EVENT_MAX_DB
+    assert all(b == pytest.approx(a + off["playback"], abs=0.06) for a, b in evs["tv"])
+    assert moved.params()["offsets_db"] == off and "offsets_db" not in plain.params()
+
+
+def test_other_voices_from_the_speech_pool_and_the_regime_in_an_episode(tmp_path):
+    from interaction_gym.soundscape import MAX_CLIP_S, NoiseEvent, Soundscape, event_audio, event_clip, has_recordings
+
+    (tmp_path / "events" / "speech").mkdir(parents=True)
+    colored_noise("pink", 16000, -20.0, seconds=40).write_wav(tmp_path / "events" / "speech" / "long.wav")
+    bank = SoundBank(tmp_path)
+    assert has_recordings(bank, "speech") and has_recordings(bank, "passerby") and has_recordings(bank, "tv") and not has_recordings(bank, "music")
+    for label in ("speech", "passerby", "tv"):  # a passer-by and a TV draw on the speech recordings, cut to a window
+        clip, source = event_clip(label, 16000, random.Random(1), bank)
+        assert source.endswith("long.wav") and clip.dur_ms == MAX_CLIP_S[label] * 1000
+    a, _ = event_clip("tv", 16000, random.Random(1), bank)
+    b, _ = event_clip("tv", 16000, random.Random(2), bank)
+    assert a.samples != b.samples  # a different window
+    (tmp_path / "events" / "tv").mkdir()
+    colored_noise("brown", 16000, -20.0, seconds=3).write_wav(tmp_path / "events" / "tv" / "set.wav")
+    assert event_clip("tv", 16000, random.Random(1), bank)[1].endswith("set.wav")  # its own folder first
+    with pytest.raises(ValueError, match="events/speech/"):
+        event_clip("passerby", 16000, random.Random(1), None)
+    audio, _, n = event_audio(NoiseEvent(0, "passerby", 1, (), -14.0), 16000, random.Random(0), bank)
+    assert n == 1 and abs(20 * math.log10(active_rms(audio.samples, 16000) / 32768) - (SPEECH_DBFS - 14.0)) < 1.0
+    # an episode: a passer-by and a TV at their rates, a regime drawn once and shared by the bed and the events
+    b_ = Behaviors(passerby_per_min=30.0, playback_per_min=30.0, noise_rates={"dishes": 30.0})
+    env, ep = run(["Hi, I need to move my booking from Friday to Saturday, if that is possible at all.", "Bye ###STOP###"],
+                  listener=None, interrupt=None, behaviors=b_, speech=FakeSpeech(), seed=2,
+                  soundscape=Soundscape(bank=bank, snr="buckets"), scenario={"profile": {"surroundings": "home"}})
+    labels = {t["label"] for t in user_turns(ep, "noise")}
+    assert {"passerby", "tv"} <= labels
+    bg = ep["meta"]["env"]["background"][0]
+    regime = bg["regime"]
+    assert set(regime["classes"]) == {"noise", "speech", "playback"} and bg["level_dbfs"] == regime["classes"]["noise"]
+    prof = ep["meta"]["user"]["behaviors"]
+    assert prof["snr"] == "buckets" and set(ep["meta"]["user"]["noise_offsets_db"]) == {"noise", "speech", "playback"}
+    log = ep["meta"]["user"]["noise_events"]
+    tv = [e for e in log if e["label"] == "tv"]
+    assert tv and all(abs(e["level_db"] - (regime["classes"]["playback"] - SPEECH_DBFS)) <= 6.1 for e in tv)  # the class level, jittered
+    # the same seed draws the same regime; a scenario value fixes it
+    env2, ep2 = run(["Hi there, same booking question as before, Friday to Saturday please.", "Bye ###STOP###"],
+                    listener=None, interrupt=None, behaviors=Behaviors(), speech=FakeSpeech(), seed=2,
+                    soundscape=Soundscape(bank=bank, snr="buckets"), scenario={"profile": {"surroundings": "home"}})
+    assert ep2["meta"]["env"]["background"][0]["regime"]["snr_db"] == regime["snr_db"]
+    env3, ep3 = run(["Hi there, same booking question as before, Friday to Saturday please.", "Bye ###STOP###"],
+                    listener=None, interrupt=None, behaviors=Behaviors(), speech=FakeSpeech(), seed=2,
+                    soundscape=Soundscape(bank=bank), scenario={"snr": 4, "profile": {"surroundings": "home"}})
+    assert ep3["meta"]["env"]["background"][0]["regime"]["snr_db"] == 4.0 and ep3["meta"]["env"]["background"][0]["level_dbfs"] == -24.0
+    assert "regime" not in run(["Hello.", "Bye ###STOP###"], listener=None, interrupt=None, behaviors=Behaviors(), speech=FakeSpeech(),
+                               soundscape=Soundscape(bank=bank))[1]["meta"]["env"]["background"][0]
+    with pytest.raises(ValueError, match="need recordings"):
+        run(["Hello.", "Bye ###STOP###"], listener=None, interrupt=None, behaviors=Behaviors(playback_per_min=5.0), speech=FakeSpeech(),
+            soundscape=Soundscape(bank=None))

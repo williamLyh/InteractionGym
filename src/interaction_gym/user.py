@@ -918,9 +918,14 @@ class Behaviors:
     pause_one_take: bool = False
     noise_ms: tuple[int, int] = (300, 700)  # unused (noise lengths come from the clips)
     noise_rates: dict | None = None  # {label: onsets per minute}: replaces the surroundings' table (soundscape.EVENT_RATES)
-    # third-party speech (noise label "speech": someone else talking nearby, a TV), onsets per minute on top of the
-    # noise rates; recordings only (the sound bank's events/speech/), expected to be ignored like any noise
+    # third-party speech (noise label "speech": someone else talking nearby), onsets per minute on top of the noise
+    # rates; recordings only (the sound bank's events/speech/), expected to be ignored like any noise
     third_party_per_min: float = 0.0
+    # someone walking through while talking ("passerby": farther off, moving when there is a room) and a set playing
+    # ("tv": a programme, speech or music, from where it stands), onsets per minute; recordings only (events/speech/,
+    # or events/tv/ and events/music/ for the set)
+    passerby_per_min: float = 0.0
+    playback_per_min: float = 0.0
     backchannels: tuple[str, ...] = ()
     asides: tuple[str, ...] = ()
     backchannel_p: float = 0.0  # deprecated: per-check probabilities
@@ -1282,6 +1287,7 @@ class UserSim(Node):
             if (interrupt is not None or listener is not None) and not any(isinstance(b, Listening) for b in self.behaviours):
                 self.behaviours.append(Listening(interrupt, listener))
         self.soundscape = Soundscape() if soundscape is None else soundscape
+        self._regimes: dict[str, dict | None] = {}  # task id -> the episode's loudness regime, drawn by ``background``
         llm = getattr(source, "llm", None)
         self.aside_writer = (AsideWriter(llm) if llm is not None else None) if aside_writer == "auto" else aside_writer
         self.stream = stream
@@ -1295,9 +1301,11 @@ class UserSim(Node):
         b, levels = self._resolve(task)
         # the episode seed and the task: two tasks run with the same seed get different events
         base = f"{rng.getrandbits(64)}:{task.id}"
+        # the loudness regime: the one ``background`` drew for this episode (``Env.reset`` calls it first), else drawn here
+        regime = self._regimes.pop(task.id, None) if task.id in self._regimes else self._regime(task, base, b)
         st = {"task": task, "timing": self._timing(task), "behaviors": b, "levels": levels, "rng": rng, "agent": {}, "mine": {},
               "n": 0, "uid": 0, "done": False, "planned": None, "pending": [], "sounds": 0, "last_sound": None, "per_turn": {}, "dp": {},
-              "erng": seeded_streams(base), "erng_base": base, "next_event": {},
+              "erng": seeded_streams(base), "erng_base": base, "next_event": {}, "regime": regime,
               "log": {"points": 0, "boundary": 0, "fallback": 0, "too_few_words": 0, "capped": 0, "llm_calls": 0,
                       LISTEN: 0, BACKCHANNEL: 0, INTERRUPT: 0, "rule_interrupts": 0,
                       "forced_interrupts": 0, "forced_turn_interrupts": 0, "hold_takeovers": 0, "question_takeovers": 0},
@@ -1360,16 +1368,34 @@ class UserSim(Node):
             over["response_delay"] = replace(self.timing.response_delay or ResponseDelay(), **over["response_delay"])
         return replace(self.timing, **over)
 
+    def surroundings(self, task: Task) -> str:
+        """Where this user is calling from in ``task`` (the persona's ``surroundings`` level: quiet, home, office, car,
+        cafe or street), for whoever sets the scene around it (``Env`` with ``acoustics.room: "auto"``)."""
+        sc = task.scenario
+        return persona_levels(sc.get("profile") or {}, _has_background(sc))[0]["surroundings"]
+
+    def _regime(self, task: Task, seed_key: str, b=None) -> dict | None:
+        """The episode's loudness regime (``soundscape.snr_regime``) from ``task.scenario["snr"]`` or the soundscape's
+        ``snr``, with the interference classes this user's habits bring."""
+        from .soundscape import snr_regime
+
+        snr = task.scenario.get("snr", self.soundscape.snr)
+        if snr is None or snr is False:
+            return None
+        b = self._resolve(task)[0] if b is None else b
+        classes = ("noise",) + (("speech",) if b.third_party_per_min or b.passerby_per_min else ()) + (("playback",) if b.playback_per_min else ())
+        return snr_regime(snr, seed_key, classes)
+
     def background(self, task: Task, seed: int, sr: int) -> tuple[list[dict], list]:
         """The episode's background from the persona's surroundings or ``task.scenario["background"]`` (called by
-        ``Env.reset``): (specs, tracks)."""
+        ``Env.reset``): (specs, tracks). Draws the episode's loudness regime (kept for ``init_state``)."""
         from .soundscape import background_spec, render_background
 
+        regime = self._regimes[task.id] = self._regime(task, f"{seed}:{task.id}")
         if not self.soundscape.background:
             return [], []
         sc = task.scenario
-        surroundings = persona_levels(sc.get("profile") or {}, _has_background(sc))[0]["surroundings"]
-        spec = background_spec(sc.get("background"), surroundings, self.soundscape.bank)
+        spec = background_spec(sc.get("background"), self.surroundings(task), self.soundscape.bank, regime)
         track = render_background(spec, sr, seed, self.soundscape.bank)
         return [spec], [track] if track is not None else []
 
@@ -1387,11 +1413,14 @@ class UserSim(Node):
         if b.aside_per_min:
             habits["away_p"] = b.away_p
             habits["aside_lines"] = self._lines_profile(task)
-        if b.noise_per_min or b.noise_rates:
+        if b.noise_per_min or b.noise_rates or b.third_party_per_min or b.passerby_per_min or b.playback_per_min:
             from .behaviours import NoiseEvents
             from .soundscape import EventProcess
 
             habits["noise_process"] = EventProcess(NoiseEvents.rates(b, levels), 0).params()
+        snr = task.scenario.get("snr", self.soundscape.snr)
+        if snr is not None and snr is not False:
+            habits["snr"] = snr if isinstance(snr, (str, int, float, dict)) else list(snr)
         habits |= {"min_gap_ms": b.min_gap_ms, "max_backchannels_per_turn": b.max_backchannels_per_turn,
                    "max_asides_per_turn": b.max_asides_per_turn, "max_pauses_per_turn": b.max_pauses_per_turn, "persona": levels}
         listening = {"decision_points": "phrase boundaries", "max_decision_gap_ms": self._timing(task).max_decision_gap_ms}

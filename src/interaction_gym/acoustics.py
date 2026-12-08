@@ -33,9 +33,20 @@ except ImportError as e:  # pragma: no cover - depends on the extra
 
 assert _re.REF_DBFS == SPEECH_DBFS, "RealEcho's nominal speech level must be the soundscape's"
 
-__all__ = ["LIVING_ROOM", "PLACEMENT", "ROOMS", "SR", "STEP_M", "Placement", "Room", "RoomMic", "direct_index",
-           "echo", "edc_db", "loudspeaker", "mic_track", "mix", "plan_svg", "render_tracks", "reverberate", "rir",
-           "rir_stats", "room", "scene"]
+__all__ = ["LIVING_ROOM", "PLACEMENT", "ROOMS", "ROOM_FOR_SURROUNDINGS", "SR", "STEP_M", "Placement", "Room", "RoomMic",
+           "direct_index", "echo", "edc_db", "loudspeaker", "mic_track", "mix", "plan_svg", "render_tracks", "reverberate",
+           "rir", "rir_stats", "room", "room_for", "scene"]
+
+# the room for where the user is calling from (the persona's ``surroundings``), for ``acoustics.room: "auto"``: a home
+# is one of the bank's furnished rooms (a quiet caller is in one of its bedrooms), the rest RealEcho's sample
+# rooms of that kind; a street has no room: the roofless courtyard stands for outdoors between facades
+ROOM_FOR_SURROUNDINGS = {"quiet": "procthor:bedroom", "home": "procthor", "office": "open_office", "car": "car", "cafe": "cafe",
+                         "street": "courtyard"}
+
+
+def room_for(surroundings: str | None) -> str:
+    """The room spec for a persona's ``surroundings`` (``ROOM_FOR_SURROUNDINGS``; unknown or None: any bank room)."""
+    return ROOM_FOR_SURROUNDINGS.get(surroundings or "", "procthor")
 
 
 def _to_np(audio: Audio):

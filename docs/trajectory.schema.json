@@ -345,8 +345,12 @@
                 "pause_one_take": {"type": "boolean", "description": "a turn said in pieces is one TTS take cut at the pauses"},
                 "noise_process": {
                   "type": "object",
-                  "description": "the noise event process: model, onsets_per_min, jitter_db, labels: {label: {rate_per_min, source, level_db, burst_p, burst_max, gap_ms, mean_burst}}",
+                  "description": "the noise event process: model, onsets_per_min, jitter_db, labels: {label: {rate_per_min, source, level_db, burst_p, burst_max, gap_ms, mean_burst}}; under a loudness regime offsets_db: {class: dB} added to the surroundings' events (noise, speech, playback) and max_db their cap",
                   "required": ["onsets_per_min", "labels"]
+                },
+                "snr": {
+                  "type": ["string", "number", "array", "object"],
+                  "description": "the loudness regime asked for (Soundscape.snr or scenario.snr): 'buckets', a fixed SNR in dB, [lo, hi], or {buckets, shares}; the draw is in meta.env.background[].regime"
                 },
                 "aside_lines": {
                   "type": "object",
@@ -464,6 +468,12 @@
                 "minimum": 0
               },
               "description": "random (non-subjective) event counts: noise (events), noise_occurrences (sounds in their bursts), noise_over_user (noise events starting during the user's own speech), aside, called_away, capped (asides dropped by the per-turn cap), lines_llm / lines_fixed (aside / called-away lines written by the model / taken from the fixed lists)"
+            },
+            "noise_offsets_db": {
+              "type": "object",
+              "description": "under a loudness regime (meta.env.background[].regime): dB added to the surroundings' event levels per class (noise, speech, playback)",
+              "properties": {"noise": {"type": "number"}, "speech": {"type": "number"}, "playback": {"type": "number"}},
+              "additionalProperties": false
             },
             "noise_events": {
               "type": "array",
@@ -1029,6 +1039,21 @@
             "cafe",
             "street"
           ]
+        },
+        "regime": {
+          "type": "object",
+          "description": "the episode's loudness regime (soundscape.snr_regime): the total SNR of everything that is not the user, drawn per episode, and each interference class's level in dBFS",
+          "required": ["snr_db", "classes"],
+          "properties": {
+            "snr_db": {"type": "number"},
+            "bucket": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2},
+            "how": {"enum": ["buckets", "fixed", "range"]},
+            "classes": {
+              "type": "object",
+              "properties": {"noise": {"type": "number"}, "speech": {"type": "number"}, "playback": {"type": "number"}},
+              "additionalProperties": false
+            }
+          }
         }
       }
     }

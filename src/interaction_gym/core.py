@@ -395,17 +395,22 @@ def _room_mix(env: "Env", segs, a: int, b: int, sr: int, n: int) -> list[float]:
         played = np.array(_dry(echo.values(), a, b, sr, n))
         for k in [k for k, s in echo.items() if s.end <= a]:
             del echo[k]
-    noises = {}  # each surrounding sound from its own place (the sink, the table, a door, the window)
+    noises = {}  # each surrounding sound from its own place (the sink, the table, a door, the window; a TV through its speaker)
     for s_ in around:
         noises.setdefault(s_.label or "noise", []).append(s_)
     noises = {label: np.array(_dry(group, a, b, sr, n)) for label, group in noises.items()}
-    background = None
-    if env.background:
-        background = np.zeros(n)
-        for bg in env.background:
-            background[: n] += np.array(bg.slice(a, b), dtype=np.float64)[:n]
+    # the background: a recording was made in a room already and goes in as it is (before the device's chain); a
+    # synthetic bed (coloured noise) is dry and goes through the room's diffuse response
+    background = bed = None
+    for bg in env.background:
+        dry = bool(bg.spec) and str(bg.spec.get("source", "")).startswith("synthetic:")
+        part = np.array(bg.slice(a, b), dtype=np.float64)[:n]
+        if dry:
+            bed = part if bed is None else bed + part
+        else:
+            background = part if background is None else background + part
     y = env.room.render(st.setdefault("room", env.room.init_state()), a, n, np.array(_dry(voice, a, b, sr, n)),
-                        None, played, noises or None, background)
+                        None, played, noises or None, background, bed)
     return y.tolist()
 
 
@@ -554,14 +559,19 @@ class Env:
                 self.background += [self._at_rate(bg) for bg in tracks]
 
     def _episode_room(self, task: Task, seed: int) -> None:
-        """The episode's acoustic scene: the env's ``acoustics`` merged with ``task.scenario["acoustics"]``."""
+        """The episode's acoustic scene: the env's ``acoustics`` merged with ``task.scenario["acoustics"]``;
+        ``room: "auto"`` picks the room for where the user is calling from (a node's ``surroundings(task)``, the
+        simulated user's persona: ``acoustics.room_for``)."""
         over = task.scenario.get("acoustics")
         cfg = None if over is False else {**(self.acoustics or {}), **(over or {})} if (self.acoustics or over) else None
         if cfg is None or not self.agent.audio:
             self.room = None
             return
-        from .acoustics import scene
+        from .acoustics import room_for, scene
 
+        if cfg.get("room") == "auto":
+            where = next((node.surroundings(task) for node in self.nodes.values() if callable(getattr(node, "surroundings", None))), None)
+            cfg = {**cfg, "room": room_for(where)}
         self.room = scene(cfg, seed, self.agent.sr)
 
     async def reset(self, task: Task, seed: int = 0) -> list[Frame]:

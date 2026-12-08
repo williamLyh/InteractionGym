@@ -10,7 +10,11 @@
 - ``SoundBank``: a directory of recordings, laid out as ``ambience/<kind>/*.wav`` and ``events/<label>/*.wav`` (mono
   16-bit WAV). ``Soundscape()`` uses the default bank (``noisebank.default_bank``): DEMAND ambience, fetched once on
   first use into a user cache (``$IG_SOUNDBANK``; ``synthetic`` to turn it off); ``scripts/fetch_noise_banks.py``
-  builds a full one from DEMAND (ambience) and MUSAN (events), see docs/FORMAT.md §4.2.
+  builds a full one from DEMAND (ambience), MUSAN (events, other voices, music) and LibriSpeech, see docs/FORMAT.md §4.2.
+- ``snr_regime`` / ``regime_offsets``: the episode's loudness regime (``Soundscape(snr=...)``): how loud everything
+  that is not the user is against the user's speech, drawn per episode from a distribution of SNRs (``SNR_BUCKETS``) and
+  shared between other voices, a set playing and the rest (``CLASS_SHARES``); the bed and the surroundings' events
+  are levelled from it instead of the fixed tables.
 
 Everything is seeded: the same seed gives the same track, offset and clips.
 """
@@ -62,12 +66,24 @@ EVENT_TYPES = {
     # third-party speech: someone else talking nearby (to the caller or to another person), a TV or a radio. Recordings
     # only (``RECORDED_ONLY``): a synthetic stand-in would not be speech. Rates: ``Behaviors.third_party_per_min``
     "speech": ("surroundings", -10.0, 0.0, 1, (0, 0)),
+    # someone walking through while talking (on the phone, to someone else): farther off, and moving (a room renders it
+    # along a path); rates: ``Behaviors.passerby_per_min``
+    "passerby": ("surroundings", -14.0, 0.0, 1, (0, 0)),
+    # a set playing in the room (a TV, a radio): a programme, speech or music, from where the set stands, through its
+    # small loudspeaker when there is a room; rates: ``Behaviors.playback_per_min``
+    "tv": ("surroundings", -16.0, 0.0, 1, (0, 0)),
 }
-RECORDED_ONLY = frozenset({"speech"})  # labels with no synthetic stand-in: a bank must have ``events/<label>/``
+RECORDED_ONLY = frozenset({"speech", "passerby", "tv"})  # labels with no synthetic stand-in: a bank must have recordings
+# where a label's recordings come from, in order: its own folder, else these (a passer-by is just speech farther off;
+# a TV plays speech or music)
+POOLS = {"passerby": ("passerby", "speech"), "tv": ("tv", "speech", "music")}
+# recordings of these can run for minutes (a reading, a broadcast): one seeded window of at most this length is played
+MAX_CLIP_S = {"speech": 12.0, "passerby": 8.0, "tv": 30.0}
 JITTER_DB = 6.0
+EVENT_MAX_DB = 3.0  # no surrounding event comes out louder than this above the user's nominal level, whatever the regime
 # the longest a burst gets (seconds): later occurrences that would pass it are dropped
 MAX_BURST_S = {"cough": 4.0, "sneeze": 3.0, "door_slam": 3.0, "dog_bark": 8.0, "phone_ring": 20.0, "dishes": 6.0, "cup": 5.0,
-               "keyboard": 8.0, "horn": 5.0, "siren": 10.0, "speech": 10.0}
+               "keyboard": 8.0, "horn": 5.0, "siren": 10.0, "speech": 10.0, "passerby": 8.0, "tv": 30.0}
 # surroundings -> {label: event onsets per minute of the call}. Totals (0.1 quiet ... 0.8 street) are the earlier
 # single noise rates; bursts add occurrences, not onsets.
 EVENT_RATES = {
@@ -79,6 +95,79 @@ EVENT_RATES = {
     "street": {"cough": 0.05, "horn": 0.35, "siren": 0.12, "dog_bark": 0.18, "door_slam": 0.1},
 }
 EVENTS = {k: tuple(v) for k, v in EVENT_RATES.items()}  # the labels that can happen in each place
+
+# ---- the loudness regime: how loud everything that is not the user is, against the user, drawn per episode
+# The total SNR of the interference against the user's speech (dB), as buckets ``((lo, hi), probability)``: the
+# distribution a production duplex-training mix uses, where most calls have the rest 5-10 dB under the voice and one in
+# eight only 3-5 dB. ``Soundscape(snr="buckets")`` draws from it per episode; without a regime the tables above apply
+# (SNR 16-40 dB by surroundings, events 10-20 dB under the voice).
+SNR_BUCKETS = (((3.0, 5.0), 0.12), ((5.0, 10.0), 0.63), ((10.0, 14.0), 0.17), ((14.0, 30.0), 0.08))
+# the interference's power shared between its classes when all are present (renormalised over those present): other
+# voices nearby (``SPEECH_LABELS``), a set playing (``PLAYBACK_LABELS``), everything else (the bed and the
+# surroundings' other events)
+CLASS_SHARES = {"speech": 0.5, "playback": 0.2, "noise": 0.3}
+SPEECH_LABELS = frozenset({"speech", "passerby"})
+PLAYBACK_LABELS = frozenset({"tv", "radio", "music"})
+# the label whose table level stands for its class: the class's events are shifted together so that this one lands on
+# the class's level (the others keep their distance to it: a passer-by stays 4 dB under a voice on the sofa)
+CLASS_ANCHOR = {"speech": "speech", "playback": "tv"}
+
+
+def class_of(label: str | None) -> str:
+    """The interference class of a surroundings label: ``speech``, ``playback`` or ``noise``."""
+    return "speech" if label in SPEECH_LABELS else "playback" if label in PLAYBACK_LABELS else "noise"
+
+
+def snr_regime(snr, seed_key: str, classes=("noise",)) -> dict | None:
+    """The episode's loudness regime, as data, or None (no regime: the fixed tables). ``snr``: None / False (none),
+    ``"buckets"`` / True (``SNR_BUCKETS``), a number (that SNR), ``(lo, hi)`` (uniform), or ``{"buckets": [[lo, hi, p],
+    ...], "shares": {class: share}}``. ``classes``: the interference classes present (``noise`` is the bed and the
+    surroundings' events; ``speech`` other voices; ``playback`` a set). Drawn from ``seed_key``: one total SNR, then
+    each class's level in dBFS from its share of the interference power. Returns ``{"snr_db", "bucket", "how",
+    "classes": {class: level_dbfs}}``."""
+    if snr is None or snr is False:
+        return None
+    shares = dict(CLASS_SHARES)
+    if snr is True or snr == "buckets":
+        buckets, how = SNR_BUCKETS, "buckets"
+    elif isinstance(snr, (int, float)):
+        buckets, how = (((float(snr), float(snr)), 1.0),), "fixed"
+    elif isinstance(snr, dict):
+        buckets = tuple(((float(b[0]), float(b[1])), float(b[2])) for b in snr.get("buckets", [[lo, hi, p] for (lo, hi), p in SNR_BUCKETS]))
+        shares.update({k: float(v) for k, v in snr.get("shares", {}).items()})
+        how = "buckets"
+    else:
+        lo, hi = snr
+        buckets, how = (((float(lo), float(hi)), 1.0),), "range"
+    rng = random.Random(f"snr:{seed_key}")
+    x = rng.random() * sum(p for _, p in buckets)
+    (lo, hi), _ = buckets[-1]
+    for (lo, hi), p in buckets:
+        x -= p
+        if x < 0:
+            break
+    s = rng.uniform(lo, hi)
+    present = [c for c in ("speech", "playback", "noise") if c in classes]
+    w = sum(shares[c] for c in present) or 1.0
+    power = 10 ** ((SPEECH_DBFS - s) / 10)
+    return {"snr_db": round(s, 1), "bucket": [lo, hi], "how": how,
+            "classes": {c: round(10 * math.log10(power * shares[c] / w), 1) for c in present}}
+
+
+def regime_offsets(regime: dict | None, surroundings: str) -> dict[str, float]:
+    """What a regime adds (dB) to the surroundings' event levels, per class: the ``noise`` class moves with the bed
+    (from its default level for the surroundings; a quiet room's events move as a home's, its floor stays), each other
+    class so that its anchor label (``CLASS_ANCHOR``) lands on the class's level. User-source events (coughs) do not move:
+    they are the user's own, relative to its own speech."""
+    if not regime:
+        return {}
+    out, cls = {}, regime["classes"]
+    if "noise" in cls:
+        out["noise"] = round(cls["noise"] - DEFAULTS["home" if surroundings == "quiet" else surroundings][1], 1)
+    for c, anchor in CLASS_ANCHOR.items():
+        if c in cls:
+            out[c] = round((cls[c] - SPEECH_DBFS) - EVENT_TYPES[anchor][1], 1)
+    return out
 
 
 def dbfs(level: float) -> float:
@@ -126,15 +215,18 @@ def _bank(bank, fetch: bool = True) -> SoundBank | None:
 # ---------------------------------------------------------------- background track
 
 
-def background_spec(scenario_bg, surroundings: str, bank=None) -> dict:
+def background_spec(scenario_bg, surroundings: str, bank=None, regime: dict | None = None) -> dict:
     """The episode's background, resolved: ``{"type", "level_dbfs", "snr_db", "source", "from"}``.
 
     ``scenario_bg`` (``task.scenario["background"]``) may be: absent (None) → the persona's ``surroundings`` default
     (``DEFAULTS``); a number → the old form, the gain in dB of the examples' gaussian noise bed (kept at the same
     loudness, with the surroundings' type); a type string (``"pink"``, ``"ambience:cafe"``, ``"silence"``); or a dict
     ``{"type", "level_dbfs" | "snr_db", "file"}`` (``file``: a recording to use instead of the bank / generator).
-    ``source`` says what is actually played: ``synthetic:<color>``, ``file:<path>``, or ``none``."""
+    ``source`` says what is actually played: ``synthetic:<color>``, ``file:<path>``, or ``none``. A ``regime``
+    (``snr_regime``) sets the level of a bed that has none of its own (the surroundings' default, a bare type) to its
+    ``noise`` class's, except a quiet room's floor; it is recorded as ``regime``."""
     origin = "scenario"
+    explicit = isinstance(scenario_bg, (int, float)) and not isinstance(scenario_bg, bool)
     if scenario_bg is None or scenario_bg is True:
         typ, level = DEFAULTS[surroundings]
         spec, origin = {"type": typ, "level_dbfs": level}, "surroundings"
@@ -153,12 +245,16 @@ def background_spec(scenario_bg, surroundings: str, bank=None) -> dict:
     out = {"type": typ}
     if typ != "silence":
         if spec.get("snr_db") is not None:
-            level = SPEECH_DBFS - spec["snr_db"]
+            level, explicit = SPEECH_DBFS - spec["snr_db"], True
         elif spec.get("level_dbfs") is not None:
-            level = spec["level_dbfs"]
+            level, explicit = spec["level_dbfs"], explicit or origin == "scenario"
         else:  # a type without a level: the surroundings' level, else a moderate one
             level = DEFAULTS.get(typ.split(":", 1)[-1], (None, None))[1] or DEFAULTS[surroundings][1] or -45.0
+        if regime and "noise" in regime["classes"] and not explicit and surroundings != "quiet":
+            level = regime["classes"]["noise"]
         out.update(level_dbfs=round(level, 1), snr_db=round(SPEECH_DBFS - level, 1))
+    if regime:
+        out["regime"] = dict(regime)
     if typ == "silence":
         out["source"] = "none"
     elif spec.get("file"):
@@ -262,10 +358,13 @@ class EventProcess:
     after a gap from ``gap_ms`` (``EVENT_TYPES``). The event's level is its label's ``level_db`` plus a uniform jitter of
     +-``jitter_db``. Seeded: the same seed gives the same events, whatever the agent or the user does."""
 
-    def __init__(self, rates: dict[str, float], seed, jitter_db: float = JITTER_DB, types: dict | None = None):
+    def __init__(self, rates: dict[str, float], seed, jitter_db: float = JITTER_DB, types: dict | None = None,
+                 offsets: dict[str, float] | None = None, max_db: float = EVENT_MAX_DB):
         self.rates = {k: float(v) for k, v in rates.items() if v and v > 0}
         self.types = {**EVENT_TYPES, **(types or {})}
         self.jitter_db = jitter_db
+        self.offsets = {k: float(v) for k, v in (offsets or {}).items() if v}  # per class (``class_of``), surroundings only
+        self.max_db = max_db
         self.total = sum(self.rates.values())
         self.rng = random.Random(f"events:{seed}")
         self.labels = sorted(self.rates)
@@ -292,7 +391,10 @@ class EventProcess:
                 n += 1
             gaps = tuple(r.randint(*gap) for _ in range(n - 1))
             jit = r.uniform(-self.jitter_db, self.jitter_db) if self.jitter_db else 0.0
-            self._next = NoiseEvent(self._t, label, n, gaps, round(level + jit, 1), source)
+            lvl = level + jit
+            if source == "surroundings" and self.offsets:  # the regime: louder or quieter surroundings, capped
+                lvl = min(lvl + self.offsets.get(class_of(label), 0.0), self.max_db)
+            self._next = NoiseEvent(self._t, label, n, gaps, round(lvl, 1), source)
         return self._next
 
     def pop(self) -> NoiseEvent | None:
@@ -307,8 +409,12 @@ class EventProcess:
             source, level, p, nmax, gap = self._type(lab)
             labels[lab] = {"rate_per_min": round(self.rates[lab], 4), "source": source, "level_db": level, "burst_p": p,
                            "burst_max": nmax, "gap_ms": list(gap), "mean_burst": round(mean_burst(p, nmax), 3)}
-        return {"model": "compound Poisson (Poisson onsets per label, geometric bursts)", "onsets_per_min": round(self.total, 4),
-                "jitter_db": self.jitter_db, "labels": labels}
+        out = {"model": "compound Poisson (Poisson onsets per label, geometric bursts)", "onsets_per_min": round(self.total, 4),
+               "jitter_db": self.jitter_db, "labels": labels}
+        if self.offsets:
+            out["offsets_db"] = dict(self.offsets)
+            out["max_db"] = self.max_db
+        return out
 
 
 def mean_burst(p: float, nmax: int) -> float:
@@ -328,20 +434,37 @@ def event_rates(surroundings: str, total: float | None = None, rates: dict | Non
     return {k: v * total / s for k, v in table.items()} if s > 0 and total > 0 else {}
 
 
+def has_recordings(bank, label: str) -> bool:
+    """Whether ``bank`` has recordings for ``label`` (its own folder or one of its pools, ``POOLS``)."""
+    b = _bank(bank, fetch=False)
+    return b is not None and any(b.files("events", pool) for pool in POOLS.get(label, (label,)))
+
+
 def event_clip(label: str, sr: int, rng: random.Random, bank=None, variant: str | None = None) -> tuple[Audio, str]:
     """(audio, source) of one noise occurrence: a recording from the bank's ``events/<label>_<variant>/`` (e.g.
-    ``speech_zh``: third-party speech in the caller's language) or else ``events/<label>/`` if there is one
-    (``file:<path>``), else a synthetic stand-in (``synthetic``)."""
+    ``speech_zh``: third-party speech in the caller's language) or else ``events/<label>/`` if there is one, else the
+    label's pools in turn (``POOLS``: a passer-by from ``speech``, a TV from ``speech`` or ``music``) (``file:<path>``;
+    a long recording is cut to one seeded window of ``MAX_CLIP_S``), else a synthetic stand-in (``synthetic``)."""
     b = _bank(bank, fetch=False)  # events never trigger the DEMAND download (it has none): a bank already there only
     path = None
-    if b is not None and variant and b.files("events", f"{label}_{variant}"):
-        path = b.pick("events", f"{label}_{variant}", rng)
-    if path is None and b is not None:
-        path = b.pick("events", label, rng)
+    if b is not None:
+        for pool in POOLS.get(label, (label,)):
+            if variant and b.files("events", f"{pool}_{variant}"):
+                path = b.pick("events", f"{pool}_{variant}", rng)
+                break
+            if b.files("events", pool):
+                path = b.pick("events", pool, rng)
+                break
     if path is not None:
-        return _clip(str(path)), f"file:{path}"
+        clip = _clip(str(path))
+        if label in MAX_CLIP_S and clip.dur_ms > MAX_CLIP_S[label] * 1000:
+            n = round(MAX_CLIP_S[label] * clip.sr)
+            a = rng.randrange(len(clip.samples) - n + 1)
+            clip = clip[a: a + n]
+        return clip, f"file:{path}"
     if label in RECORDED_ONLY:
-        raise ValueError(f"noise event {label!r} needs recordings (a sound bank with events/{label}/*.wav)")
+        pools = " or ".join(f"events/{p}/" for p in POOLS.get(label, (label,)))
+        raise ValueError(f"noise event {label!r} needs recordings (a sound bank with {pools}*.wav)")
     return synth_event(label, sr, rng), "synthetic"
 
 
@@ -463,7 +586,12 @@ class Soundscape:
 
     ``bank``: ``"default"`` (the default: ``$IG_SOUNDBANK`` or the user cache, with the DEMAND ambience fetched there
     on first use, falling back to synthetic if that fails; ``noisebank``), a ``SoundBank`` or its directory (used as
-    it is, never fetched), or None / ``"synthetic"`` (synthetic stand-ins only)."""
+    it is, never fetched), or None / ``"synthetic"`` (synthetic stand-ins only).
+
+    ``snr``: the loudness regime (``snr_regime``): None (the default: the fixed tables, SNR 16-40 dB by surroundings),
+    ``"buckets"`` (one total SNR per episode from ``SNR_BUCKETS``: mostly 5-10 dB), a number, ``(lo, hi)``, or a dict
+    with its own ``buckets`` / ``shares``; ``task.scenario["snr"]`` overrides it per task."""
 
     bank: object = DEFAULT_BANK
     background: bool = True
+    snr: object = None

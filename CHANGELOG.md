@@ -3,6 +3,24 @@
 ## [Unreleased]
 
 ### Added
+- **Loudness regime** (`Soundscape(snr="buckets")`, `--set 'user.soundscape={"snr": "buckets"}'`, `task.scenario["snr"]`;
+  off by default): one total SNR of everything that is not the user, drawn per episode from the distribution a
+  production duplex-training mix uses (`soundscape.SNR_BUCKETS`: mostly 5-10 dB under the voice, one call in eight 3-5 dB;
+  the fixed tables put the surroundings 16-40 dB under it), shared between other voices, a set playing and the rest
+  (`CLASS_SHARES`); the bed and the surroundings' events are levelled from it (`snr_regime`, `regime_offsets`; the
+  user's own coughs do not move; events capped at +3 dB), recorded in `meta.env.background[].regime` and
+  `meta.user.noise_offsets_db`. docs/FORMAT.md §4.2.
+- **More of the surroundings in the room** (RealEcho 970b055): a synthetic noise bed goes through the room's diffuse
+  response (a recording, made in a room already, still goes in as it is); new noise labels `passerby`
+  (`Behaviors.passerby_per_min`: someone walking through while talking, in a room along a path from the door and back)
+  and `tv` (`Behaviors.playback_per_min`: a set playing speech or music from where it stands, through a small
+  loudspeaker), both from the bank's `events/speech/` (or `events/tv/`, `events/music/`), long recordings cut to a
+  seeded window; `acoustics.room: "auto"` picks the room for the persona's surroundings (`acoustics.room_for`: a home
+  → a furnished bank room, car → RealEcho's new `car` cabin, cafe → `cafe`, office → `open_office`, street →
+  `courtyard`; RealEcho also adds a station `concourse`); `hardware: "random"` draws a device per episode;
+  `directivity_db: "voice"` cuts the reflected voice per octave band (2 dB at 125 Hz to 10 dB at 8 kHz) instead of
+  6 dB flat. `scripts/fetch_noise_banks.py` now also builds `events/speech/` from MUSAN's public-domain speech
+  (LibriVox, US government hearings; `--speech-hours`, default 2).
 - **Room acoustics** (`interaction_gym.acoustics`, extra `acoustics`: [RealEcho](https://github.com/williamLyh/RealEcho),
   where the acoustics live; this module puts it on the gym's `Audio` and levels): the agent's microphone in a room. Six sample plans (`ROOMS`: bedroom ~0.35 s RT60, living room ~0.55 s, kitchen ~0.7 s, open-plan office,
   tiled bathroom ~1.6 s, a roofless courtyard), each with named spots (where the device sits, where people are,
