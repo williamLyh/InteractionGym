@@ -17,6 +17,11 @@
   whether it is noise-gated (phone recordings under −60 dBFS: every clone model copies the gate and clips word ends;
   `realuser.prepare_reference` can fill it before cloning). Chosen by listening and seam metrics on SLURP (en,
   far-field) and MAGICDATA (zh, phone) recordings against four clone models: docs/notes/REAL_USER_AUDIO.md.
+  Also: a recording talked over is cut at the next pause instead of mid-word (`realuser.next_pause`, used by the
+  user's yield); `realuser.RealTurns` places further recordings of the speaker as new-topic turns at chosen indexes
+  around an `LLMSource` / `ScriptSource` (never as a barge-in); `examples/servers/cosyvoice3_speech.py` serves
+  Fun-CosyVoice3 in the gym's cloning dialect; `examples/real_user_pilot.py` runs one real-first-turn episode.
+  Metric definitions and thresholds: docs/notes/REALISM_METRICS.md.
 - **Loudness regime** (`Soundscape(snr="buckets")`, `--set 'user.soundscape={"snr": "buckets"}'`, `task.scenario["snr"]`;
   off by default): one total SNR of everything that is not the user, drawn per episode from the distribution a
   production duplex-training mix uses (`soundscape.SNR_BUCKETS`: mostly 5-10 dB under the voice, one call in eight 3-5 dB;

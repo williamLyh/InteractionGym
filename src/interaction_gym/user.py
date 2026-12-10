@@ -1688,9 +1688,14 @@ class UserSim(Node):
         if mine is not None and mine.active(t):
             if agent_speaking and agent.t0 > mine.t0:  # the agent is talking over me
                 if tt.yield_after_ms is not None and t - agent.t0 >= tt.yield_after_ms:
-                    cut = mine.cut(t)
+                    t_cut = t
+                    if getattr(mine, "source", None) == "real" and isinstance(mine.data, Audio):  # a recording stops at a word boundary
+                        from .realuser import next_pause
+
+                        t_cut = min(mine.end, mine.t0 + next_pause(mine.data, t - mine.t0))
+                    cut = mine.cut(t_cut)
                     st["mine"][cut.id] = cut
-                    return [Frame(self.stream, t, cut)], t + tt.check_ms
+                    return [Frame(self.stream, t, cut)], max(t_cut, t + tt.check_ms)
                 return [], mine.end if tt.yield_after_ms is None else min(agent.t0 + tt.yield_after_ms, mine.end)
             return [], mine.end
         if st["pending"]:  # the rest of a turn after a mid-thought pause, or the next step of being called away

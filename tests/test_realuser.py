@@ -191,3 +191,61 @@ def test_real_turn_bypasses_the_room():
     x, y = realuser._to_f(mic)[a:b], realuser._to_f(rec)[200 * SR // 1000:-200 * SR // 1000][: b - a]
     corr = float(np.dot(x, y) / (np.linalg.norm(x) * np.linalg.norm(y) + 1e-12))
     assert corr > 0.9  # as recorded, not reverberated through the bathroom
+
+
+# ---------------------------------------------------------------- recordings in the turn-taking
+
+
+def test_next_pause_finds_the_word_boundary():
+    rec = recording()  # words at 0.4-1.2 s and 1.6-2.4 s: the pause between them starts at 1.2 s
+    assert 1180 <= realuser.next_pause(rec, 800) <= 1260
+    assert realuser.next_pause(rec, 700, max_ahead_ms=200) == 700  # nothing within reach: cut where asked
+    assert 1180 <= realuser.next_pause(rec, 1200) <= 1260  # already in a pause
+
+
+def test_real_turns_source_places_recordings_and_keeps_the_script_in_order():
+    import asyncio
+
+    from interaction_gym import Task
+    from interaction_gym.user import ScriptSource
+
+    rec = recording()
+    src = realuser.RealTurns(ScriptSource(["second", "fourth", "fifth"]), [{"audio": rec, "text": "first"}, {"audio": rec, "text": "third"}])
+    assert src.at == (0, 2) and src.first.text == "first" and src.first.audio is rec
+    out = [asyncio.run(src.next(i, Task(), [])) for i in range(5)]
+    assert [t.text for t in out] == ["first", "second", "third", "fourth", "fifth"]
+    assert [t.audio is not None for t in out] == [True, False, True, False, False]
+    # a barge-in is a reaction, never a new-topic recording
+    assert asyncio.run(src.next(2, Task(), [], barge_in=True)).text == "fourth"
+    assert src.profile()["real_turns"] == {"n": 2, "at": [0, 2]}
+    assert realuser.recorded_first_turn(Task(), src)[1] == "first"
+
+
+def test_talked_over_recording_stops_at_a_word_boundary():
+    import asyncio
+
+    from interaction_gym import AgentSpec, Env, Task
+    from interaction_gym.clients import FakeSpeech
+    from interaction_gym.core import Chunk, Frame
+    from interaction_gym.traj import episode
+    from interaction_gym.user import ScriptSource, TurnTaking, UserSim, Voice
+
+    rec = recording()  # 3 s; the pause between the words is 1.2-1.6 s
+    sp = AgentSpec(chunk_ms=100, audio="user.audio", sr=SR)
+    user = UserSim(ScriptSource([{"audio": rec, "text": "first words then more"}]), voice=Voice(FakeSpeech(sr=SR)), listener=None,
+                   interrupt=None, behaviours=[], timing=TurnTaking(yield_after_ms=300))
+    env = Env({"user": user}, sp, max_ms=5000, end_idle_ms=1500)
+
+    async def main():
+        obs = await env.reset(Task(id="cut"), seed=0)
+        while not env.done and not env.truncated:
+            act = []
+            if env.t == 500:  # the agent starts talking over the recording at 0.5 s; the user yields 300 ms later (0.8 s)
+                act = [Frame(sp.out, env.t, Chunk("a0", env.t, 2000, Audio.silence(2000, SR), "wait wait", first=True, last=True))]
+            obs, _, _ = await env.step(act)
+        return episode(env, "e")
+
+    ep = asyncio.run(main())
+    u0 = [t for t in ep["turns"] if t["role"] == "user"][0]
+    assert u0["source"] == "real" and 1180 <= u0["end_time"] <= 1300  # cut in the pause, not mid-word at 800 ms
+    assert u0.get("unsaid")  # the rest of its words are known to be unsaid

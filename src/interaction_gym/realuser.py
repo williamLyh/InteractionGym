@@ -261,6 +261,8 @@ def recorded_first_turn(task, source=None) -> tuple[Audio, str] | None:
         first = sc.get("first_turn")
     if first is None and sc.get("turns"):
         first = sc["turns"][0]
+    if first is not None and not isinstance(first, (dict, str)) and hasattr(first, "audio"):  # a UserTurn
+        return (first.audio, first.text or "") if first.audio is not None else None
     if not isinstance(first, dict):
         return None
     if first.get("pieces"):
@@ -270,3 +272,78 @@ def recorded_first_turn(task, source=None) -> tuple[Audio, str] | None:
         return None
     audio = Audio.read_wav(a) if isinstance(a, (str, Path)) else a
     return audio, first.get("text", "")
+
+
+# ---------------------------------------------------------------- a recording in the turn-taking
+
+
+def next_pause(audio: Audio, from_ms: int, max_ahead_ms: int = 600, min_pause_ms: int = 60, below_db: float = 20.0) -> int:
+    """Where to cut a recording that is talked over: the start of the first pause (``min_pause_ms`` of frames more than
+    ``below_db`` under the active-speech level, and at least 6 dB above the recording's floor so a loud floor does not
+    hide the pauses) at or after ``from_ms``, within ``max_ahead_ms`` (about a word); else ``from_ms`` itself. A person
+    stops at a word boundary, not mid-vowel."""
+    lv = frame_levels(audio)
+    speech = active_level(audio)
+    if not lv or speech is None:
+        return from_ms
+    floor = sorted(lv)[int(0.05 * (len(lv) - 1))]
+    thr = max(speech - below_db, floor + 6.0)
+    i0, i1 = from_ms // FRAME_MS, min(len(lv), (from_ms + max_ahead_ms) // FRAME_MS + 1)
+    need = max(1, round(min_pause_ms / FRAME_MS))
+    run = 0
+    for i in range(i0, i1):
+        run = run + 1 if lv[i] < thr else 0
+        if run >= need:
+            return (i - need + 1) * FRAME_MS
+    return from_ms
+
+
+class RealTurns:
+    """A content source that places recordings of the user at chosen turn indexes and leaves the rest to ``inner``
+    (an ``LLMSource`` or ``ScriptSource``). Each recording is a turn of its own that opens a new topic: it does not
+    depend on what was said before, so any index will do; it is never used as a barge-in (a barge-in is a reaction).
+    ``clips``: ``[{"audio": wav path | Audio, "text"}]`` in order; ``at``: the user-turn indexes they take (default
+    0, 2, 4, ...). Turn ``i`` of ``inner`` is asked for the i-th non-recorded turn, so a script keeps its order.
+
+    The recording's words reach the LLM like any other user turn (``conversation`` reads the segment's text), and
+    ``topic_note`` is appended to the LLM's system prompt once so it knows the user may jump topics."""
+
+    def __init__(self, inner, clips: list, at: tuple | None = None):
+        self.inner = inner
+        self.clips = [c if isinstance(c, dict) else {"audio": c[0], "text": c[1]} for c in clips]
+        self.at = tuple(at) if at is not None else tuple(range(0, 2 * len(self.clips), 2))
+        self._loaded: dict[int, Audio] = {}
+
+    @property
+    def first(self):
+        """The recorded first turn, when a recording takes index 0 (``recorded_first_turn`` looks here)."""
+        return self._turn(0) if 0 in self.at and self.clips else None
+
+    def _audio(self, k: int) -> Audio:
+        if k not in self._loaded:
+            a = self.clips[k]["audio"]
+            self._loaded[k] = Audio.read_wav(a) if isinstance(a, (str, Path)) else a
+        return self._loaded[k]
+
+    def _turn(self, i: int):
+        k = self.at.index(i)
+        if k >= len(self.clips):
+            return None
+        from .user import UserTurn
+
+        return UserTurn(self.clips[k].get("text", ""), audio=self._audio(k), final=bool(self.clips[k].get("final")))
+
+    async def next(self, i: int, task, convo, barge_in: bool = False):
+        if i in self.at and not barge_in:
+            turn = self._turn(i)
+            if turn is not None:
+                return turn
+        j = i - sum(1 for a in self.at if a < i and self.at.index(a) < len(self.clips))
+        from .user import _takes
+
+        kw = {"barge_in": barge_in} if _takes(self.inner.next, "barge_in") else {}
+        return await self.inner.next(j, task, convo, **kw)
+
+    def profile(self) -> dict:
+        inner = self.inner.profile() if hasattr(self.inner, "profile") else {}
+        return {**inner, "real_turns": {"n": len(self.clips), "at": list(self.at[: len(self.clips)])}}

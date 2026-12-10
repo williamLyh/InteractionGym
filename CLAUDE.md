@@ -1,0 +1,17 @@
+# InteractionGym — notes for Claude
+
+## Real user audio (branch `real-user-audio`, 2026-12-11)
+
+- A recorded user turn in a simulated episode goes through `interaction_gym.realuser`: the recording is the clone
+  reference (never denoise it), cloned turns are matched to its colour and level (`Voice(match_real=True)`), its own
+  noise floor is continued under the episode (`UserSim(real_bed=True)`), a recording talked over is cut at the next
+  pause (`realuser.next_pause`), later new-topic recordings are placed by `realuser.RealTurns`. Findings and open
+  points: `docs/notes/REAL_USER_AUDIO.md`.
+- **Evaluate with the metrics in `docs/notes/REALISM_METRICS.md`** (voice, noise seams, envelope screens,
+  detectability), and treat every one of them as a screen, not a ranking: human ratings decide, only gaps of ≥ 2
+  points (1–5) count, and a classifier probe decides what a trained agent could exploit. Never loop unfiltered gap
+  audio; never read a noise floor from a fixed window; re-encode served media when the source changes (a stale mp3
+  cost a day of listening in December 2026).
+- Clone TTS for the pilot: `examples/servers/cosyvoice3_speech.py` (Fun-CosyVoice3, OpenAI-style `/v1/audio/speech`
+  with `ref_audio` / `ref_text`), run on a GPU node and pointed at via `IG_CLONE_URL`. Qwen3-TTS Base (the vLLM-Omni
+  default) rated lowest of the open models by ear; Fun-CosyVoice3 and VoxCPM2 rated at the real-same-speaker level.

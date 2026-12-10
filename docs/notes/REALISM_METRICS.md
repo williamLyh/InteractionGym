@@ -1,0 +1,64 @@
+# Realism metrics for user audio
+
+The automatic checks used to judge synthesized user turns against real recordings (voice, noise floor, naturalness),
+what each one can and cannot see, and the thresholds that came out of the 2026-12 listening rounds
+(REAL_USER_AUDIO.md). Rule of thumb from those rounds: a metric is a **screen**, not a ranking. Human ratings settle
+what is audible, with only gaps of two or more points (on 1–5) trusted; a metric that disagrees with a large gap is
+wrong, a metric that disagrees with a one-point gap is not informative either way.
+
+## Voice (timbre)
+
+| Metric | How | Reads | Blind to |
+|---|---|---|---|
+| ECAPA cosine vs **another real clip** of the speaker | speechbrain `spkrec-ecapa-voxceleb`, 16 kHz, cosine of embeddings; the comparison clip must not be the clone reference | wrong speaker, wrong gender, a clone that drifted (below the other-speaker floor ≈ 0.1); real-vs-real sits at 0.36 (en far-field) / 0.54 (zh phone) | everything above that: four models at 0.33–0.39 were rated 1 to 5 by ear with zero rank correlation |
+| ECAPA cosine vs the **first turn** | same | nothing extra: the first turn is the reference, so clones score 0.5–0.8 (channel copied) | — |
+| WavLM-base-plus-sv cosine | transformers x-vector | — | saturates on far-field audio (other-speaker floor 0.58, same-speaker 0.84, clones 0.91): do not use for channel-mismatched pairs |
+
+Use: reject a clone below the other-speaker floor; otherwise rank by listening.
+
+## Noise floor and seams
+
+Reference bed = the real turn's speech-free material (strict energy VAD, 100 ms trimmed before and 250 ms after
+every word; `realuser.analyze`). Continuation bed = the audio in the gaps between turns after the real turn.
+
+| Metric | Definition | Natural variation (same speaker, another take) | Target |
+|---|---|---|---|
+| level difference | RMS(continuation) − RMS(reference bed), dB | en 0.3–11, zh 1–17 | within ±2 dB |
+| colour difference | RMS over 100–7000 Hz of the two long-term spectra in dB after removing the mean level, `tools.ltas_distance_db` | en 2–6, zh 3–10 | < 2 dB (own pauses looped), < 5 dB acceptable |
+| flutter difference | std of 50 ms frame levels, continuation − reference, dB | ≤ 2 (en), up to 7 on gated phone audio | within ±2 dB |
+| boundary step | RMS of the first 0.5 s after the real turn − RMS of its non-speech tail (or its bed), dB | 0–2 | within ±2 dB |
+| per-edge step | bed 100 ms after a turn − bed 100 ms before it, for every inserted turn (user and assistant) | — | within ±2.5 dB (values of +2…+4 right after a turn are the word's own decay) |
+| speech leakage | fraction of continuation-gap frames Silero VAD calls speech | 0 | 0 — anything else is the user's words looping ("echo of the query") |
+| burst fraction | fraction of 20 ms gap frames more than 10 dB above the gap median; max rise above the median | 0–2 %, ≤ 8 dB | ≤ 2 %, ≤ 12 dB — a breath or click in the loop is heard as reverb |
+| global-bed SNR sanity | a bank bed laid under everything at the measured floor | — | level ±2 dB, colour 3–8 dB: fallback only |
+
+What the floor estimate must never be: the quietest 300 ms of a fixed first window (speech on short turns, +10–17 dB
+errors) or the RMS of a bursty sample (burst-inflated). Use the median 50 ms frame level of the speech-free material.
+
+## Naturalness / articulation (envelope screens)
+
+| Metric | Definition | Reads |
+|---|---|---|
+| intra-utterance silent fraction | share of 10 ms frames inside the utterance below the 80th-percentile level − 30 dB | a cloned noise gate (phone recordings under −60 dBFS): real zh clips 11–26 %, en 0; clones 14–51 %, the one rated "every word cut off" was at 42 % |
+| fast-offset rate | per second of speech: level falls ≥ 18 dB within 40 ms to below speech − 25 dB, followed by a 20–200 ms dip | staccato / gated output; Qwen-Audio-TTS API 0.4–2.2/s on en where real = 0 |
+| runaway duration | turn longer than `Voice.max_ms(text)` | TTS that did not stop (already handled in `Voice.render`) |
+
+Pitch (median F0), bandwidth (HF/LF energy ratio) and both speaker-embedding metrics did **not** catch the
+cut-word-endings failure; the two envelope screens did.
+
+## Detectability
+
+Leave-one-speaker-out logistic regression, real vs synthetic turns of the *same speaker saying the same sentence*:
+a weak probe (log-mel mean / std) at chance (0.36–0.56) means the bed and the rendering leave no simple fingerprint;
+a WavLM mid-layer embedding probe at 0.78–0.81 is the model's own fingerprint and a common channel (7 kHz low-pass,
+Opus 16 kbps, shared bed) does not remove it. Do not aim for 0.5 against the strong probe; aim for the label being
+unexploitable (real and synthetic turns in randomised roles and positions) and check after training that the agent's
+behaviour does not differ between real and synthetic turns. Unmatched text inflates the weak probe (0.75): always
+match content before reading it.
+
+## Where the code is
+
+The gym ships the parts that run online (`interaction_gym.realuser`: analyze / continue_bed / match / next_pause). The
+offline metric scripts (ECAPA, Silero VAD, LTAS fits, choppiness, detectability probes) live in the experiment
+scratchpad of the 2026-12-10 session (`realuser/{tools,fit,smooth,gate,detect}.py`) and are to be moved under
+`scripts/realism_metrics/` when the pilot stabilises.
