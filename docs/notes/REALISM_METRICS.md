@@ -23,12 +23,12 @@ every word; `realuser.analyze`). Continuation bed = the audio in the gaps betwee
 
 | Metric | Definition | Natural variation (same speaker, another take) | Target |
 |---|---|---|---|
-| level difference | RMS(continuation) − RMS(reference bed), dB | en 0.3–11, zh 1–17 | within ±2 dB |
+| level difference | median 50 ms frame level of the continuation − that of the reference bed, dB (never RMS: a gated or bursty bed's RMS is 15–20 dB above its typical level) | en 0.3–11, zh 1–17 | within ±2 dB |
 | colour difference | RMS over 100–7000 Hz of the two long-term spectra in dB after removing the mean level, `tools.ltas_distance_db` | en 2–6, zh 3–10 | < 2 dB (own pauses looped), < 5 dB acceptable |
 | flutter difference | std of 50 ms frame levels, continuation − reference, dB | ≤ 2 (en), up to 7 on gated phone audio | within ±2 dB |
 | boundary step | RMS of the first 0.5 s after the real turn − RMS of its non-speech tail (or its bed), dB | 0–2 | within ±2 dB |
 | per-edge step | bed 100 ms after a turn − bed 100 ms before it, for every inserted turn (user and assistant) | — | within ±2.5 dB (values of +2…+4 right after a turn are the word's own decay) |
-| speech leakage | fraction of continuation-gap frames Silero VAD calls speech | 0 | 0 — anything else is the user's words looping ("echo of the query") |
+| speech leakage | fraction of continuation-gap frames Silero VAD calls speech, computed per gap and taking the worst gap (on a concatenation of gaps Silero fires at the splices of gated near-silence) | 0 | 0 — anything else is the user's words looping ("echo of the query") |
 | burst fraction | fraction of 20 ms gap frames more than 10 dB above the gap median; max rise above the median | 0–2 %, ≤ 8 dB | ≤ 2 %, ≤ 12 dB — a breath or click in the loop is heard as reverb |
 | global-bed SNR sanity | a bank bed laid under everything at the measured floor | — | level ±2 dB, colour 3–8 dB: fallback only |
 
