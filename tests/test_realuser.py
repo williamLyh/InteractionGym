@@ -1,0 +1,193 @@
+"""realuser: a real recording's profile, its continued noise floor, and synthesized turns matched into it."""
+
+import math
+import random
+from array import array
+
+import pytest
+
+from interaction_gym.audio import Audio, active_level, frame_levels
+
+np = pytest.importorskip("numpy")
+
+from interaction_gym import realuser  # noqa: E402
+
+SR = 16000
+
+
+def _tone(t, freqs, amp):
+    return sum(amp * np.sin(2 * math.pi * f * t) for f in freqs) / len(freqs)
+
+
+def recording(floor_dbfs: float = -40.0, speech_dbfs: float = -20.0, breath: bool = True, seed: int = 1) -> Audio:
+    """3 s: a steady low-passed noise floor, two 'words' (tone bursts), and a breath between them that is louder than
+    the floor but not speech."""
+    rng = np.random.default_rng(seed)
+    n = 3 * SR
+    t = np.arange(n) / SR
+    noise = rng.standard_normal(n)
+    noise = np.convolve(noise, np.ones(8) / 8, mode="same")  # dull it: a room, not white noise
+    noise *= 10 ** (floor_dbfs / 20) / (np.sqrt(np.mean(noise ** 2)) + 1e-12)
+    x = noise.copy()
+    for a, b in ((0.4, 1.2), (1.6, 2.4)):
+        i, j = int(a * SR), int(b * SR)
+        env = np.hanning(j - i) ** 0.3
+        seg = np.convolve(rng.standard_normal(j - i), np.ones(6) / 6, mode="same") * env  # a dull broadband 'voice'
+        x[i:j] += seg * 10 ** (speech_dbfs / 20) / (np.sqrt(np.mean(seg ** 2)) + 1e-12)
+    if breath:
+        i, j = int(2.55 * SR), int(2.75 * SR)
+        br = rng.standard_normal(j - i) * np.hanning(j - i)
+        x[i:j] += br * 10 ** ((floor_dbfs + 14) / 20) / (np.sqrt(np.mean(br ** 2)) + 1e-12)
+    return realuser._from_f(x, SR)
+
+
+def dbfs(audio: Audio) -> float:
+    return realuser._dbfs(realuser._to_f(audio))
+
+
+def test_analyze_reads_floor_speech_and_pauses():
+    rv = realuser.analyze(recording())
+    assert abs(rv.floor_dbfs - -40) < 2.5
+    assert abs(rv.speech_dbfs - -20) < 3.5  # active-speech RMS over the envelope edges too
+    assert rv.bed_kind == "gaps" and rv.bed.dur_ms >= 300
+    assert not rv.gated
+    # the bed is pause material: no frame of it is far above the floor (the words and the breath are not in it)
+    assert max(frame_levels(rv.bed)) < rv.floor_dbfs + 8
+    assert rv.describe()["snr_db"] == pytest.approx(rv.speech_dbfs - rv.floor_dbfs, abs=0.1)
+
+
+def test_continue_bed_sits_at_the_floor_without_bursts():
+    rv = realuser.analyze(recording())
+    bed = realuser.continue_bed(rv, 10_000, seed=3)
+    assert bed.dur_ms == 10_000 and bed.sr == SR
+    assert abs(dbfs(bed) - rv.floor_dbfs) < 1.5
+    lv = np.array([realuser._dbfs(realuser._to_f(bed)[i:i + SR // 20]) for i in range(0, len(bed) - SR // 20, SR // 20)])
+    assert lv.max() - np.median(lv) < 8  # the breath never comes back as an echo
+    assert realuser.continue_bed(rv, 10_000, seed=3) == bed  # seeded
+
+
+def test_continue_bed_without_pauses_is_a_stationary_texture():
+    rv = realuser.analyze(recording()[int(0.4 * SR):int(1.2 * SR)])  # one word, no pause at all
+    assert rv.bed_kind == "quietest"
+    bed = realuser.continue_bed(rv, 4_000)
+    assert bed.dur_ms == 4_000 and abs(dbfs(bed) - rv.floor_dbfs) < 1.5
+
+
+def test_match_takes_the_real_level_colour_and_edges():
+    rv = realuser.analyze(recording())
+    rng = np.random.default_rng(7)
+    synth = rng.standard_normal(2 * SR)  # a bright, flat 'voice' at -30 dBFS
+    synth *= 10 ** (-30 / 20) / np.sqrt(np.mean(synth ** 2))
+    synth = realuser._from_f(synth, SR)
+    out = realuser.match(synth, rv)
+    assert out.sr == SR and len(out) == len(synth)
+    assert abs(active_level(out) - rv.speech_dbfs) < 1.0
+    before = np.abs(np.array(realuser._ltas(realuser._to_f(synth), SR)) - np.array(rv.ltas))
+    after = np.abs(np.array(realuser._ltas(realuser._to_f(out), SR)) - np.array(rv.ltas))
+    f = np.fft.rfftfreq(realuser.N_FFT, 1 / SR)
+    band = (f >= realuser.LO_HZ) & (f <= realuser.HI_HZ)
+    assert after[band].mean() < before[band].mean() * 0.6  # the colour moved toward the recording's
+    assert max(abs(v) for v in out.samples[:8]) < 200 and max(abs(v) for v in out.samples[-8:]) < 200  # faded edges
+
+
+def test_match_resamples_to_the_recording_rate():
+    rv = realuser.analyze(recording())
+    out = realuser.match(Audio.silence(500, 24000), rv)
+    assert out.sr == SR and out.dur_ms == 500
+
+
+def test_gated_recording_is_flagged_and_can_be_filled():
+    rec = recording(floor_dbfs=-85.0)
+    rv = realuser.analyze(rec)
+    assert rv.gated and rv.floor_dbfs < realuser.GATED_DBFS
+    filled = realuser.prepare_reference(rec, rv, fill_dbfs=-50.0)
+    assert abs(realuser.analyze(filled).floor_dbfs - -50) < 3
+    assert realuser.prepare_reference(recording(), realuser.analyze(recording())) == recording()  # unchanged when not gated
+
+
+def test_recorded_first_turn_from_scenario(tmp_path):
+    from interaction_gym import Task
+
+    rec = recording()
+    p = tmp_path / "u0.wav"
+    rec.write_wav(p)
+    assert realuser.recorded_first_turn(Task(scenario={})) is None
+    assert realuser.recorded_first_turn(Task(scenario={"first_turn": "hello there"})) is None
+    a, text = realuser.recorded_first_turn(Task(scenario={"first_turn": {"audio": str(p), "text": "hi"}}))
+    assert a == rec and text == "hi"
+    a, _ = realuser.recorded_first_turn(Task(scenario={"turns": [{"audio": rec, "text": "hi"}, "then this"]}))
+    assert a == rec
+
+
+# ---------------------------------------------------------------- in an episode
+
+
+def _run_episode(rec: Audio, real_bed: bool, acoustics=None):
+    import asyncio
+
+    from interaction_gym import AgentSpec, Env, Task
+    from interaction_gym.agents import CannedAgent
+    from interaction_gym.clients import FakeSpeech
+    from interaction_gym.traj import episode
+    from interaction_gym.user import ResponseDelay, ScriptSource, TurnTaking, UserSim, Voice
+
+    sp = AgentSpec(chunk_ms=100, audio="user.audio", sr=SR)
+    turns = [{"audio": rec, "text": "are there any alarms for today"}, "move it to half past seven please"]
+    user = UserSim(ScriptSource(turns), voice=Voice(FakeSpeech(sr=SR)), listener=None, interrupt=None, behaviours=[],
+                   timing=TurnTaking(response_delay=ResponseDelay(), yield_after_ms=None, nudge_after_ms=10_000), real_bed=real_bed)
+    env = Env({"user": user}, sp, max_ms=12_000, end_idle_ms=2000, acoustics=acoustics)
+    agent = CannedAgent(["You have one alarm today at seven."], sp, reply_after=300)
+
+    async def main():
+        obs, mic = await env.reset(Task(id="real-1", scenario={}), seed=0), []
+        while not env.done and not env.truncated:
+            obs, _, _ = await env.step(agent.act(env.t, obs))
+            mic += [f.data for f in obs if f.stream == "user.audio"]
+        out = mic[0]
+        for m in mic[1:]:
+            out = out + m
+        return episode(env, "e"), out
+
+    return asyncio.run(main())
+
+
+def _rms_db(audio: Audio, a_ms: int, b_ms: int) -> float:
+    return dbfs(audio[a_ms * SR // 1000:b_ms * SR // 1000])
+
+
+def test_episode_marks_sources_and_continues_the_real_floor():
+    rec = recording()
+    ep, mic = _run_episode(rec, real_bed=True)
+    users = [t for t in ep["turns"] if t["role"] == "user"]
+    assert [t["source"] for t in users] == ["real", "synth"]
+    assert ep["meta"]["user"]["real_turn"]["bed"] == "gaps" and ep["meta"]["user"]["real_turn"]["gated"] is False
+    (bg,) = ep["meta"]["env"]["background"] if "env" in ep["meta"] and "background" in ep["meta"]["env"] else ep["meta"]["background"]
+    assert bg["type"] == "real_turn" and bg["under_real"] == "mute" and abs(bg["level_dbfs"] - -40) < 2.5
+    u0 = users[0]
+    # under the real turn the microphone is the recording alone (the bed is faded out there): same level as the clip
+    assert abs(_rms_db(mic, u0["start_time"] + 200, u0["end_time"] - 200) - dbfs(rec[200 * SR // 1000:-200 * SR // 1000])) < 1.0
+    # right after it, in the gap before the agent speaks, the floor continues at the recording's floor
+    assert abs(_rms_db(mic, u0["end_time"] + 200, u0["end_time"] + 500) - -40) < 2.5
+    # the cloned second turn (silence from FakeSpeech) sits on the same floor, not on digital silence
+    u1 = users[1]
+    assert abs(_rms_db(mic, u1["start_time"] + 100, u1["end_time"] - 100) - -40) < 2.5
+
+
+def test_episode_without_the_bed_is_unchanged_but_still_marks_sources():
+    rec = recording()
+    ep, mic = _run_episode(rec, real_bed=False)
+    users = [t for t in ep["turns"] if t["role"] == "user"]
+    assert [t["source"] for t in users] == ["real", "synth"]
+    assert not any(bg.get("type") == "real_turn" for bg in ep["meta"].get("background", []) + ep["meta"].get("env", {}).get("background", []))
+    assert _rms_db(mic, users[0]["end_time"] + 200, users[0]["end_time"] + 500) < -55  # the default quiet floor, not the recording's
+
+
+def test_real_turn_bypasses_the_room():
+    pytest.importorskip("realecho")
+    rec = recording()
+    ep, mic = _run_episode(rec, real_bed=True, acoustics={"room": "bathroom"})
+    u0 = [t for t in ep["turns"] if t["role"] == "user"][0]
+    a, b = (u0["start_time"] + 200) * SR // 1000, (u0["end_time"] - 200) * SR // 1000
+    x, y = realuser._to_f(mic)[a:b], realuser._to_f(rec)[200 * SR // 1000:-200 * SR // 1000][: b - a]
+    corr = float(np.dot(x, y) / (np.linalg.norm(x) * np.linalg.norm(y) + 1e-12))
+    assert corr > 0.9  # as recorded, not reverberated through the bathroom

@@ -31,6 +31,9 @@ fdbench = ["interaction-gym-fdbench"]
 # acoustics: the agent's microphone in a room (reverb, moving talkers, loudspeaker echo) by RealEcho
 # (github.com/williamLyh/RealEcho, Apache-2.0; pyroomacoustics, numpy, scipy)
 acoustics = ["realecho"]
+# realuser: a recorded first turn in a simulated episode (interaction_gym.realuser: the real turn's colour, level and
+# noise floor carried into the cloned turns); numpy only
+realuser = ["numpy"]
 
 [dependency-groups]
 dev = ["pytest>=8", "jsonschema>=4", "interaction-gym-fdbench", "websockets>=13.0"]  # the tests cover the FD-Bench loaders and the websocket clients (agent proxy, vLLM-Omni) too

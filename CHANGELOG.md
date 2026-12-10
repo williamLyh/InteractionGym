@@ -3,6 +3,20 @@
 ## [Unreleased]
 
 ### Added
+- **Real user audio in a simulated episode** (`interaction_gym.realuser`, extra `realuser` = numpy): a recorded first
+  turn (`task.scenario["first_turn"] = {"audio", "text"}`, as fdb3 / audiomc arm B already do) now also sets the
+  *channel* of the later, cloned turns. `Voice(match_real=True)` (default; `voice.match_real` in the role config)
+  pins the clone reference to the recording from the start (whatever its length) and gives every cloned turn the
+  recording's long-term speech colour (a smoothed EQ within ±12 dB), its active-speech level, and 15 / 40 ms edge
+  fades (`realuser.match`). `UserSim(real_bed=True)` (`user.real_bed`; off by default so benchmarks are unchanged)
+  continues the recording's own noise floor under the rest of the episode (`realuser.continue_bed`: only speech-free,
+  burst-free grains of its pauses, at their median level — a breath or a word decay in the loop sounds like an echo of
+  the speaker), faded out under the real turns themselves (`Background.spec.under_real`); in a room (`acoustics`) a
+  real recording goes to the microphone as it is, not from the user's spot. Every turn now carries `source`
+  (`"real"` | `"synth"`) in the trajectory; `meta.user.real_turn` records the recording's floor, speech level, SNR and
+  whether it is noise-gated (phone recordings under −60 dBFS: every clone model copies the gate and clips word ends;
+  `realuser.prepare_reference` can fill it before cloning). Chosen by listening and seam metrics on SLURP (en,
+  far-field) and MAGICDATA (zh, phone) recordings against four clone models: docs/notes/REAL_USER_AUDIO.md.
 - **Loudness regime** (`Soundscape(snr="buckets")`, `--set 'user.soundscape={"snr": "buckets"}'`, `task.scenario["snr"]`;
   off by default): one total SNR of everything that is not the user, drawn per episode from the distribution a
   production duplex-training mix uses (`soundscape.SNR_BUCKETS`: mostly 5-10 dB under the voice, one call in eight 3-5 dB;

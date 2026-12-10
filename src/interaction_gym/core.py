@@ -7,6 +7,8 @@ take time (an utterance, an action chunk) are Segments that can be cut.
 
 from __future__ import annotations
 
+import math
+
 import asyncio
 import copy
 import heapq
@@ -56,6 +58,7 @@ class Segment:
     expects: str | None = None  # set by the producer when it differs from the kind's default (docs/FORMAT.md §4.4)
     intent: str | None = None  # a barge-in's purpose, set by the producer: "correction" | "question" | "stop" | "other"
     label: str | None = None  # what a sound is, set by the producer (e.g. "door_slam" for a noise, "called_away")
+    source: str | None = None  # where the audio came from: "real" (a recording of a person) | "synth" (synthesized) | None
 
     @property
     def end(self) -> int:
@@ -368,14 +371,38 @@ def _mix(env: "Env", segs, a: int, b: int):
 
     sr = env.agent.sr
     n = round((b - a) * sr / 1000)
+    segs = list(segs)
     if env.room is not None:  # the background goes in before the device's chain, inside the room render
         acc = _room_mix(env, segs, a, b, sr, n)
     else:
         acc = _dry(segs, a, b, sr, n)
         for bg in env.background:
+            w = _not_under_real(bg, segs, a, b, sr, n)
             for i, v in enumerate(bg.slice(a, b)):
-                acc[i] += v
+                acc[i] += v if w is None else v * w[i]
     return Audio(array("h", (max(-32768, min(32767, int(v))) for v in acc)), sr)
+
+
+def _not_under_real(bg: "Background", segs, a: int, b: int, sr: int, n: int, fade_ms: int = 120):
+    """For a background that continues a real recording's own noise (``spec.under_real == "mute"``): per-sample weights
+    for [a, b) that fade it out under every ``source == "real"`` segment (the recording carries its noise already),
+    with raised-cosine ramps of ``fade_ms`` outside the segment. None: no such background or no real segment near."""
+    if not (bg.spec and bg.spec.get("under_real") == "mute"):
+        return None
+    real = [s for s in segs if getattr(s, "source", None) == "real" and s.t0 - fade_ms < b and s.end + fade_ms > a]
+    if not real:
+        return None
+    w = [1.0] * n
+    for s in real:
+        for i in range(n):
+            t = a + i * 1000 / sr
+            if s.t0 <= t < s.end:
+                w[i] = 0.0
+            elif s.t0 - fade_ms <= t < s.t0:
+                w[i] = min(w[i], 0.5 - 0.5 * math.cos(math.pi * (s.t0 - t) / fade_ms))
+            elif s.end <= t < s.end + fade_ms:
+                w[i] = min(w[i], 0.5 - 0.5 * math.cos(math.pi * (t - s.end) / fade_ms))
+    return w
 
 
 def _room_mix(env: "Env", segs, a: int, b: int, sr: int, n: int) -> list[float]:
@@ -388,7 +415,9 @@ def _room_mix(env: "Env", segs, a: int, b: int, sr: int, n: int) -> list[float]:
     st = env.sim.states[env.POLICY]
     segs = list(segs)
     around = [s for s in segs if s.kind == "noise" and EVENT_TYPES.get(s.label or "", ("user",))[0] == "surroundings"]
-    voice = [s for s in segs if s not in around]
+    # a real recording was made through a microphone in a room already: it goes in as it is, not from the user's spot
+    recorded = [s for s in segs if getattr(s, "source", None) == "real" and s not in around]
+    voice = [s for s in segs if s not in around and s not in recorded]
     played = None
     if env.room.echo_h is not None:
         echo = st.setdefault("echo", {})
@@ -402,9 +431,14 @@ def _room_mix(env: "Env", segs, a: int, b: int, sr: int, n: int) -> list[float]:
     # the background: a recording was made in a room already and goes in as it is (before the device's chain); a
     # synthetic bed (coloured noise) is dry and goes through the room's diffuse response
     background = bed = None
+    if recorded:
+        background = np.array(_dry(recorded, a, b, sr, n))
     for bg in env.background:
         dry = bool(bg.spec) and str(bg.spec.get("source", "")).startswith("synthetic:")
         part = np.array(bg.slice(a, b), dtype=np.float64)[:n]
+        w = _not_under_real(bg, segs, a, b, sr, n)
+        if w is not None:
+            part = part * np.array(w[:n])
         if dry:
             bed = part if bed is None else bed + part
         else:
