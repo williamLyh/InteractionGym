@@ -345,12 +345,11 @@ def squeeze_pauses(audio: Audio, max_ms: int, text: str = "", below_db: float = 
     """``audio`` with every in-sentence pause longer than ``max_ms`` shortened to ``max_ms``: the middle of the pause is
     cut out with a short crossfade, the words on either side are untouched. The last resort after re-synthesis when a
     clone still spaces its words out; the pauses it leaves are the reference speaker's own length."""
-    np = _np()
     on = _speech_on(audio, below_db)
     idx = [i for i, v in enumerate(on) if v]
     if not idx:
         return audio
-    x = _to_f(audio)
+    x = audio.samples  # int16; the crossfade below is plain Python (a few hundred samples per cut), no numpy needed
     n = max(1, round(audio.sr * FRAME_MS / 1000))
     cuts, start = [], None
     for i in range(idx[0], idx[-1] + 1):
@@ -367,18 +366,17 @@ def squeeze_pauses(audio: Audio, max_ms: int, text: str = "", below_db: float = 
     if not cuts:
         return audio
     xf = max(1, round(audio.sr * xfade_ms / 1000))
-    out, pos = [], 0
+    out, pos = array("h"), 0
     for c0, c1 in cuts:
         c0, c1 = max(pos + xf, c0), min(len(x) - xf, c1)
         if c1 <= c0:
             continue
-        head = x[pos:c0]
-        w = np.linspace(0.0, 1.0, xf)
-        head[-xf:] = head[-xf:] * (1 - w) + x[c1:c1 + xf] * w
-        out.append(head)
+        out.extend(x[pos:c0 - xf])
+        a, b = x[c0 - xf:c0], x[c1:c1 + xf]
+        out.extend(array("h", (max(-32768, min(32767, round(a[k] * (1 - k / xf) + b[k] * (k / xf)))) for k in range(xf))))
         pos = c1 + xf
-    out.append(x[pos:])
-    return _from_f(np.concatenate(out), audio.sr)
+    out.extend(x[pos:])
+    return Audio(out, audio.sr)
 
 
 def recorded_first_turn(task, source=None) -> tuple[Audio, str] | None:

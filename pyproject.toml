@@ -36,7 +36,7 @@ acoustics = ["realecho"]
 realuser = ["numpy"]
 
 [dependency-groups]
-dev = ["pytest>=8", "jsonschema>=4", "interaction-gym-fdbench", "websockets>=13.0"]  # the tests cover the FD-Bench loaders and the websocket clients (agent proxy, vLLM-Omni) too
+dev = ["pytest>=8", "jsonschema>=4", "interaction-gym-fdbench", "websockets>=13.0", "numpy"]  # the tests cover the FD-Bench loaders, the websocket clients (agent proxy, vLLM-Omni) and the realuser extra (numpy) too
 
 [project.scripts]
 ig = "interaction_gym.plugins.cli:main"

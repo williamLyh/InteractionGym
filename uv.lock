@@ -502,6 +502,7 @@ vllm-omni = [
 dev = [
     { name = "interaction-gym-fdbench" },
     { name = "jsonschema" },
+    { name = "numpy" },
     { name = "pytest" },
     { name = "websockets" },
 ]
@@ -523,6 +524,7 @@ provides-extras = ["vllm-omni", "tau", "automationbench", "fdbench", "acoustics"
 dev = [
     { name = "interaction-gym-fdbench", editable = "extras/fdbench" },
     { name = "jsonschema", specifier = ">=4" },
+    { name = "numpy" },
     { name = "pytest", specifier = ">=8" },
     { name = "websockets", specifier = ">=13.0" },
 ]

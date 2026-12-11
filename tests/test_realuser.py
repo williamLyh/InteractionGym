@@ -503,3 +503,23 @@ def test_the_room_a_clone_imitates_is_judged_by_the_reference_snr():
     assert realuser.trim_to_speech(clone).dur_ms > len(words) * 1000 // SR + 1200  # the fixed 22 dB keeps the room
     trimmed = realuser.trim_to_speech(clone, below_db=below)
     assert trimmed.dur_ms <= len(words) * 1000 // SR + 150 + 250 + 40
+
+
+def test_without_numpy_a_recorded_first_turn_still_clones_and_squeeze_still_works(monkeypatch):
+    """The realuser extra is optional: without numpy a recorded reference is used unmatched (a warning, not an error),
+    the continued floor is off, and the pause squeeze (plain Python) still runs."""
+    import warnings
+
+    from interaction_gym.user import Voice
+
+    def no_numpy():
+        raise ImportError("interaction_gym.realuser needs numpy (pip install 'interaction-gym[acoustics]')")
+
+    monkeypatch.setattr(realuser, "_np", no_numpy)
+    words = _spaced_words(4, 250, 900)
+    with warnings.catch_warnings(record=True) as w:
+        warnings.simplefilter("always")
+        ref = Voice(clone=False).make_reference(words, "one two three four", real=True)
+    assert ref[2] is None and any("numpy" in str(x.message) for x in w)
+    squeezed = realuser.squeeze_pauses(words, 300, "one two three four")
+    assert squeezed.dur_ms < words.dur_ms - 1500 and max(realuser.pace(squeezed, "one two three four")["pauses_ms"], default=0) <= 320

@@ -42,6 +42,9 @@
   level (a cloning TTS said "okay" as a 1.06 s word at full level); the segment carries the sound actually said. A
   backchannel starts `TurnTaking.backchannel_delay_ms` (150–500 ms, drawn per sound) after the phrase end it answers
   instead of at the decision point itself. `meta.user.turn_taking` ranges are lists (schema: arrays allowed).
+- The `realuser` extra (numpy) is optional again: without it a recorded first turn is cloned from unmatched (a
+  `RuntimeWarning`, not an `ImportError`; CI on main without the extra had 17 failures), `real_bed` is off for the
+  episode, and `squeeze_pauses` is plain Python. The dev group installs numpy so the tests cover the extra.
 - A clone's words are told from the room it imitates by the reference recording's own signal-to-noise ratio
   (`Voice._below_db`: min(22, SNR − 3) dB under the loud level, never under 8) for the trim and for the span of a
   listening sound; on a far-field reference the imitated room passed the fixed 22 dB as speech.

@@ -432,8 +432,11 @@ class Voice:
         if real and self.match_real:
             from .realuser import analyze
 
-            rv = analyze(audio)
-        return clip_reference(audio, text, self.ref_max_ms) + (rv,)
+            try:
+                rv = analyze(audio)
+            except ImportError as e:  # the realuser extra (numpy) is not installed: clone from the recording as before,
+                warnings.warn(f"{e}; the recording's channel is not matched into the clones", RuntimeWarning, stacklevel=2)
+        return clip_reference(audio, text, self.ref_max_ms) + (rv,)  # without its colour, level and floor
 
     def max_ms(self, text: str) -> int:
         """The longest a turn with these words can plausibly take (TTS models occasionally run away,
@@ -1528,7 +1531,11 @@ class UserSim(Node):
         rec = recorded_first_turn(task, self.source)
         if rec is None:
             return None
-        rv = analyze(rec[0])
+        try:
+            rv = analyze(rec[0])
+        except ImportError as e:  # the realuser extra (numpy) is not installed: no continued floor
+            warnings.warn(f"{e}; real_bed is off for this episode", RuntimeWarning, stacklevel=2)
+            return None
         bed = continue_bed(rv, loop_ms, seed=int(hashlib.sha256(f"{seed}:{task.id}:realbed".encode()).hexdigest(), 16) % 2 ** 31)
         if bed.sr != sr:
             bed = bed.resample(sr)
