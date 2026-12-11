@@ -264,10 +264,11 @@
                   "number",
                   "boolean",
                   "null",
-                  "object"
+                  "object",
+                  "array"
                 ]
               },
-              "description": "effective turn-taking parameters; response_delay (object) when the reply gap is random and content-aware"
+              "description": "effective turn-taking parameters; response_delay (object) when the reply gap is random and content-aware; backchannel_delay_ms is a [min, max] range drawn per listening sound"
             },
             "profile": {
               "type": "object",

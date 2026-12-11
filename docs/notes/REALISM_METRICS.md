@@ -94,17 +94,27 @@ measurements on recorded backchannels of the same speaker when we have them):
 
 | Metric | Definition | Band | Demo (Fun-CosyVoice3 clones) |
 |---|---|---|---|
-| duration | spoken span of the sound (`realuser.pace` span) | 0.2–0.6 s (means 329–475 ms, "yes" 248–534 ms) | "mm-hmm" 0.26, "嗯" 0.32, "哦" 0.30 ✓; **"okay" 1.06 s** ✗ |
-| level vs own speech | active level − the speaker's active level in the recording | −8 … 0 dB (lower, never louder) | −3.0, +0.8, +0.5 (borderline); **"okay" +1.4** ✗ |
+| duration | spoken span of the sound (`realuser.pace` span, threshold from the reference SNR) | 0.2–0.6 s (means 329–475 ms, "yes" 248–534 ms) | "mm-hmm" 0.16, "okay" 0.18, "嗯" 0.32, "哦" 0.30 (the first reading of "okay" as 1.06 s was the clone's imitated room, 16 dB under the words, counted as speech) |
+| level vs own speech | active level − the speaker's active level in the recording | −8 … 0 dB (lower, never louder) | before the cap −3.0, +0.8, +0.5, **+1.4**; with `backchannel_db` −4: −6.6, −4.5, −4.9, −4.6 ✓ |
 | pitch vs own speech | median F0 of the sound against the recording's 10th–90th percentile | inside the range, at or below the median | "嗯" 198 Hz, "哦" 204 Hz in 190–297 (below the 254 median ✓); en sounds too short for pyin |
-| onset after the phrase end | start − the agent's last phrase boundary before it | 0.1–0.7 s (a reaction, not a reflex) | **en 9 / 16 ms** (the gym emits at the decision point itself), **zh 2.0 / 3.1 s** (the point came up to `max_decision_gap_ms` after the boundary and was still labelled "boundary") ✗ |
-| wordness | onsets (syllables) in the sound vs the written token; a sound said as a full word has every syllable stressed | ≤ the token's syllables, no in-sound pause | "okay" 2 onsets over 1.06 s = said as a word |
+| onset after the phrase end | start − the agent's phrase boundary it answers | 0.1–0.7 s (a reaction, not a reflex) | **all four at 0–30 ms** (the gym emitted at the decision point itself) ✗ → `TurnTaking.backchannel_delay_ms` (150, 500) drawn per sound; replay 0.28–0.47 s ✓ |
+| wordness | onsets (syllables) in the sound vs the written token; a sound said as a full word has every syllable stressed | ≤ the token's syllables, no in-sound pause | not needed once the span is read right; kept as a screen for a TTS that stretches the token |
 
 The clone's *timbre* on a sub-second sound cannot be read by ECAPA (0.5 s is below its reliable length); pitch range and
-level against the speaker's own recording are the usable proxies, and listening decides. What the demo shows is two
-timing defects in the gym itself (an immediate backchannel, and one labelled "at a boundary" seconds after it) and one
-synthesis defect (the one-word token said as a word); the first two are fixed in the turn-taking code, the third by a
-recorded sound of the speaker (`VoicePack`), a duration/level cap on `kind="backchannel"`, or a TTS instruction.
+level against the speaker's own recording are the usable proxies, and listening decides. What the demo showed was one
+timing defect in the gym (every backchannel at the decision point itself, 0–30 ms after the phrase end) and one
+synthesis defect (the one-word token said as a word). Both are now screened online: the sound starts
+`TurnTaking.backchannel_delay_ms` (150–500 ms, drawn per sound) after the point, and `Voice` keeps a `kind="backchannel"`
+turn a listening sound (`backchannel_max_ms` 600: re-synthesize once, then the language's plainest sound
+`LISTENING_FALLBACK` — "mm-hmm" / "嗯" — keeping the shortest; then `backchannel_db` −4 dB under the speech level).
+Recorded sounds of the speaker (`VoicePack`) are still preferred when they exist, which is rare.
+
+The reading itself needed a fix: a clone imitates its reference's room, and on a far-field reference (SNR 10.7 dB) that
+room sits only ~16 dB under the words, so the fixed "22 dB under the loud level" counted it as speech (the raw clip's
+5th-percentile floor is its digital silence, so the floor rule did not help either). `Voice._below_db` now takes the
+threshold from the reference: min(22, SNR − 3) dB, never under 8, for the trim and for the listening-sound span. The
+pace screen (`_paced`) still uses 22 dB on both sides, which is consistent for rate but may count imitated room as a
+pause on far-field speakers; to revisit with more far-field references.
 
 ## Noise floor with several recordings
 

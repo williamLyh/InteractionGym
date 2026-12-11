@@ -163,7 +163,11 @@ ignored), and `CannedAgent.min_words` counted words by spaces, so a Chinese barg
 Italian) (Sbranna et al., *Linguistic Approaches to Bilingualism*), "yes" backchannels 349 ms, 248–534 ms (Krepsz 2022,
 Linguistica Silesiana 43); backchannels shorter, lower in pitch and intensity than agreements (Gravano & Hirschberg
 2011, *Computer Speech & Language*; Kholiavin & Mamushina on Russian); whisper-small transcribes the demo sounds as
-"You" (mm-hmm, 0.26 s), "Okay.", "嗯", "嗯".
+"You" (mm-hmm, 0.26 s), "Okay.", "嗯", "嗯". Follow-up the same day: the user accepted the clone route for listening sounds
+(recorded backchannels of the speaker are rarely available) with metrics watching them, so the gym now delays each
+sound by a drawn reaction time and caps its span and level (`Voice.backchannel_max_ms` / `backchannel_db`,
+`TurnTaking.backchannel_delay_ms`); the assistant's hard cut on a barge-in stays (OpenAI Realtime clears the output
+buffer at `speech_started`; Alexa stops its TTS at once), with a 20 ms fade in the demo mix.
 
 ## Open
 

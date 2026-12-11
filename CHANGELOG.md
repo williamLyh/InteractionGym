@@ -36,6 +36,15 @@
   `CannedAgent.min_words` counts words as `user.n_words` does, so a Chinese barge-in (no spaces) is not a one-word
   sound it ignores. Duplex-behaviour demos with real audio (listening sounds, barge-ins, an eager assistant, a
   talked-over recording) are described in `docs/notes/REAL_USER_AUDIO.md`.
+- Listening sounds stay listening sounds: a `kind="backchannel"` turn whose spoken span is over
+  `Voice(backchannel_max_ms=600)` is synthesized once more, then replaced by the language's plainest sound
+  (`user.LISTENING_FALLBACK`: "mm-hmm" / "嗯"), the shortest kept, and it is `backchannel_db` (−4 dB) under the speech
+  level (a cloning TTS said "okay" as a 1.06 s word at full level); the segment carries the sound actually said. A
+  backchannel starts `TurnTaking.backchannel_delay_ms` (150–500 ms, drawn per sound) after the phrase end it answers
+  instead of at the decision point itself. `meta.user.turn_taking` ranges are lists (schema: arrays allowed).
+- A clone's words are told from the room it imitates by the reference recording's own signal-to-noise ratio
+  (`Voice._below_db`: min(22, SNR − 3) dB under the loud level, never under 8) for the trim and for the span of a
+  listening sound; on a far-field reference the imitated room passed the fixed 22 dB as speech.
 - **Loudness regime** (`Soundscape(snr="buckets")`, `--set 'user.soundscape={"snr": "buckets"}'`, `task.scenario["snr"]`;
   off by default): one total SNR of everything that is not the user, drawn per episode from the distribution a
   production duplex-training mix uses (`soundscape.SNR_BUCKETS`: mostly 5-10 dB under the voice, one call in eight 3-5 dB;

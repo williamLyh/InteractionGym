@@ -235,7 +235,9 @@ def test_a_runaway_tts_turn_is_retried_then_cut_to_size():
             self.n += 1
             return Audio.silence(37_000 if self.n <= self.good_after else 600, 16000)
 
-    for good_after, expect in ((1, 600), (5, None)):  # recovers on the retry / keeps running away
+    # recovers on the retry / keeps running away; the turn is a listening sound, so the second case also tries the
+    # language's plainest sound ("mm-hmm" is already it: no third call) before the cut
+    for good_after, expect in ((1, 600), (5, None)):
         tts = Runaway(good_after)
         voice = Voice(tts)
         env = Env({"user": ReplayUser([{"t": 0, "text": "mm-hmm", "kind": "backchannel"}], voice=voice)}, AgentSpec(), max_ms=60_000)

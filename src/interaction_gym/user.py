@@ -341,7 +341,8 @@ class Voice:
     def __init__(self, speech: Speech | None = None, voice: str = "default", words_per_sec: float = WORDS_PER_SEC,
                  voices: list[dict] | None = None, clone: Speech | bool | None = None, ref_min_words: int = 3,
                  ref_max_ms: int = 29_000, style: str | None = "neutral", leveling: Leveling | None = Leveling(), seed: bool = True,
-                 match_real: bool = True, latest_real: bool = True, pace_check: bool = True):
+                 match_real: bool = True, latest_real: bool = True, pace_check: bool = True,
+                 backchannel_max_ms: int = 600, backchannel_db: float = -4.0):
         self.speech = speech
         self.match_real = match_real  # cloned turns take a real reference's colour, level and edges (``realuser.match``)
         self.latest_real = latest_real  # every later real recording of the speaker (with enough words) replaces the reference
@@ -357,6 +358,11 @@ class Voice:
         self.clone = None if clone is False else clone
         self.ref_min_words = ref_min_words
         self.pace_check = pace_check
+        # a listening sound (``kind="backchannel"``) said as a full word is re-synthesized, then replaced by the language's
+        # plainest sound, until its spoken span is within ``backchannel_max_ms``; it is then ``backchannel_db`` under the
+        # user's speech level (corpus backchannels: 250-550 ms, lower in intensity than the same word as an agreement)
+        self.backchannel_max_ms = backchannel_max_ms
+        self.backchannel_db = backchannel_db
         self.ref_max_ms = ref_max_ms
         self.style = style
         self.leveling = leveling
@@ -443,7 +449,7 @@ class Voice:
                                            language=self.language(task), **kw)
             from .realuser import trim_to_speech
 
-            audio = trim_to_speech(audio)  # a clone may open with seconds of imitated room before the first word
+            audio = trim_to_speech(audio, below_db=self._below_db(ref))  # a clone may open with seconds of imitated room
         else:
             audio = await self.speech.synth(text, self.speaker(task), self.instructions(task), language=self.language(task), **kw)
         if self.leveling is not None:
@@ -453,6 +459,17 @@ class Voice:
 
             audio = match(audio, ref[2])
         return audio
+
+    @staticmethod
+    def _below_db(ref: tuple | None) -> float:
+        """How far under its loud level a clone's frames are still its words: 22 dB, or, for a real reference with a
+        lower signal-to-noise ratio, that ratio less 3 dB (never under 8). A clone imitates its reference's room; on a
+        far-field recording at 10.7 dB SNR the imitated room sat 16 dB under the words and passed the fixed 22 dB as
+        speech, so neither the trim nor the span of a listening sound saw it."""
+        rv = ref[2] if ref is not None and len(ref) > 2 else None
+        if rv is None:
+            return 22.0
+        return min(22.0, max(8.0, rv.speech_dbfs - rv.floor_dbfs - 3.0))
 
     async def _paced(self, audio: Audio, text: str, task: Task, ref: tuple) -> Audio:
         """A clone at the reference speaker's pace (``realuser.paced_like``): a clone that spaces its words out is
@@ -471,17 +488,49 @@ class Voice:
         own = max(300, max(pace(ref[0], ref[1])["pauses_ms"], default=0))  # the speaker's own longest pause
         return squeeze_pauses(audio, own, text)
 
+    async def _listening_sound(self, audio: Audio, text: str, task: Task, ref: tuple | None) -> tuple[Audio, str]:
+        """A backchannel kept a listening sound: if its spoken span is over ``backchannel_max_ms`` (a cloning TTS said
+        "okay" as a 1.06 s word at full level) it is synthesized once more, then the language's plainest sound
+        (``LISTENING_FALLBACK``) is tried, and the shortest is kept; the result is ``backchannel_db`` under the speech
+        level. Returns the audio and the words actually said."""
+        from .audio import gain
+        from .realuser import pace
+
+        below = self._below_db(ref)
+
+        def span(a: Audio, t: str) -> int:
+            return pace(a, t, below_db=below)["span_ms"] or a.dur_ms
+
+        if span(audio, text) > self.backchannel_max_ms:
+            again = await self._synth(text, task, ref)
+            if span(again, text) < span(audio, text):
+                audio = again
+            lang = self.language(task) or ("zh" if has_cjk(text) else "en")
+            fallback = LISTENING_FALLBACK.get(lang[:2], LISTENING_FALLBACK["en"])
+            if span(audio, text) > self.backchannel_max_ms and fallback != text:
+                alt = await self._synth(fallback, task, ref)
+                if span(alt, fallback) < span(audio, text):
+                    audio, text = alt, fallback
+        return gain(audio, self.backchannel_db), text
+
     async def render(self, sid: str, t0: int, turn: UserTurn, task: Task, ref: tuple | None = None) -> Segment:
         audio = turn.audio
         if audio is None and self.speech is not None:
             if turn.text:
                 audio = await self._synth(turn.text, task, ref)
-                if audio.dur_ms > self.max_ms(turn.text):  # a runaway: try once more, then cut it to size
-                    audio = await self._synth(turn.text, task, ref)
-                    if audio.dur_ms > self.max_ms(turn.text):
+                if turn.kind == "backchannel":  # a listening sound, not a word: its own retry, fallback sound and level
+                    audio, text = await self._listening_sound(audio, turn.text, task, ref)
+                    if text != turn.text:
+                        turn = replace(turn, text=text)
+                    if audio.dur_ms > self.max_ms(turn.text):  # still a runaway: cut it to size
                         audio = audio[: round(self.max_ms(turn.text) * audio.sr / 1000)]
-                if self.pace_check and ref is not None and self.clone is not None:
-                    audio = await self._paced(audio, turn.text, task, ref)
+                else:
+                    if audio.dur_ms > self.max_ms(turn.text):  # a runaway: try once more, then cut it to size
+                        audio = await self._synth(turn.text, task, ref)
+                        if audio.dur_ms > self.max_ms(turn.text):
+                            audio = audio[: round(self.max_ms(turn.text) * audio.sr / 1000)]
+                    if self.pace_check and ref is not None and self.clone is not None:
+                        audio = await self._paced(audio, turn.text, task, ref)
             elif turn.dur:  # no words (an absence, a noise placeholder): nothing to synthesize
                 audio = Audio.silence(turn.dur, getattr(self.speech, "sr", 16000))
         tags = {"kind": turn.kind, "expects": turn.expects, "intent": turn.intent, "label": turn.label,
@@ -1082,6 +1131,7 @@ PERSONA = Behaviors(aside_per_min=None, noise_per_min=None)  # random event rate
 
 # The sounds and lines of the defaults, by language (English for any other); explicit Behaviors values win
 BACKCHANNELS = {"en": ("mm-hmm", "yeah", "okay", "uh-huh", "right"), "zh": ("嗯", "嗯嗯", "对", "好的", "哦")}
+LISTENING_FALLBACK = {"en": "mm-hmm", "zh": "嗯"}  # the plainest listening sound, when a cloned token comes out as a word
 ASIDES = {  # said to someone else nearby, by surroundings (a Chinese "等一下" would be heard as a request to the agent)
     "en": {"quiet": ("Sorry, I'm on the phone.",),
            "home": ("Not now, sweetie, I'm on the phone.", "Can you turn that down, please?", "Just leave it on the table, thanks.",
@@ -1224,6 +1274,9 @@ class TurnTaking:
     max_decision_gap_ms: int = 3000  # while the agent talks without a phrase boundary, decide at least this often
     check_ms: int = 1000  # after yielding to the agent, how soon the user looks again
     reaction_ms: int = 300  # barge-in decision → start of speech
+    # a listening sound (backchannel) starts this long after the phrase end it answers, drawn per sound: a reaction, not a
+    # reflex (the sounds at exactly 0 ms were heard as mechanical); (0, 0) = at the decision point itself
+    backchannel_delay_ms: tuple[int, int] = (150, 500)
     yield_after_ms: int | None = 1000  # how long the user keeps talking when the agent talks over it; None = never yields
     # a user holding a ready answer while the agent keeps talking takes the floor with it after this long (as a barge-in);
     # None = waits however long the agent talks (a monologue then never hears the answer)
@@ -1534,7 +1587,7 @@ class UserSim(Node):
         else:
             listening["model"] = None
         return {"mode": src.pop("mode"), **_scenario(task), "voice": self.voice.profile(task), **src,
-                "barge_in": barge_in, "listening": listening, "turn_taking": asdict(self._timing(task)), "behaviors": habits,
+                "barge_in": barge_in, "listening": listening, "turn_taking": {k: list(v) if isinstance(v, tuple) else v for k, v in asdict(self._timing(task)).items()}, "behaviors": habits,
                 "behaviours": [x.name for x in self.behaviours]}  # the behaviour objects run, in order (docs/ARCHITECTURE.md §3)
 
     def _lines_profile(self, task: Task) -> dict:

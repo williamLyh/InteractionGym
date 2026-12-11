@@ -449,3 +449,57 @@ def test_a_click_before_the_words_is_not_speech():
     assert popped["pauses_ms"] == [] and abs(popped["span_ms"] - clean["span_ms"]) <= 40
     assert abs(popped["units_per_s"] - clean["units_per_s"]) < 0.1 * clean["units_per_s"]
     assert realuser.trim_to_speech(audio).dur_ms <= words.dur_ms + 400 + 40
+
+
+def test_a_listening_sound_is_kept_short_and_under_the_speech_level():
+    """A backchannel token a cloning TTS says as a full word ("okay", 1.06 s at full level in the duplex demo) is
+    re-synthesized, then swapped for the language's plainest sound when still long, and sits ``backchannel_db`` under
+    the speech level; the segment carries the words actually said."""
+    import asyncio
+
+    from interaction_gym.core import Task
+    from interaction_gym.user import UserTurn, Voice
+
+    long_word, short = _spaced_words(2, 500, 100), _spaced_words(1, 300, 0)
+
+    class Wordy:
+        clones = True
+        sr = SR
+        calls: list = []
+
+        async def synth(self, text, voice="default", instructions=None, ref_audio=None, ref_text=None, language=None, **kw):
+            self.calls.append(text)
+            return long_word if text == "okay" else short
+
+    tts = Wordy()
+    voice = Voice(tts, clone=tts, leveling=None)
+    ref = (short, "mm-hmm mm-hmm mm-hmm", None)
+    seg = asyncio.run(voice.render("s1", 0, UserTurn("okay", kind="backchannel", expects="ignore"), Task(id="t"), ref))
+    assert tts.calls == ["okay", "okay", "mm-hmm"] and seg.text == "mm-hmm" and seg.kind == "backchannel"
+    assert realuser.pace(seg.data, "mm-hmm")["span_ms"] <= 600
+    assert abs((active_level(seg.data) - active_level(short)) - voice.backchannel_db) < 0.5
+    tts.calls.clear()
+    seg = asyncio.run(voice.render("s2", 0, UserTurn("mm-hmm", kind="backchannel", expects="ignore"), Task(id="t"), ref))
+    assert tts.calls == ["mm-hmm"] and seg.text == "mm-hmm"  # a short sound is taken as is
+
+
+def test_the_room_a_clone_imitates_is_judged_by_the_reference_snr():
+    """A far-field reference (words 11 dB over its room): the clone's imitated room, 16 dB under its words, is not
+    speech, so the trim removes it; with the fixed 22 dB it would pass as words (the raw clip also holds digital
+    silence, which makes its 5th-percentile floor useless)."""
+    from interaction_gym.user import Voice
+
+    rng = np.random.default_rng(9)
+    def noise(ms, db): return rng.standard_normal(ms * SR // 1000) * 10 ** (db / 20)
+    def audio(x): return Audio(array("h", np.clip(np.round(x * 32768), -32768, 32767).astype(np.int16).tobytes()), SR)
+    words = np.array(_spaced_words(3, 300, 150).samples, np.float32) / 32768
+    real = audio(np.concatenate([noise(800, -34), words + noise(len(words) * 1000 // SR, -34)[: len(words)], noise(600, -34)]))
+    rv = realuser.analyze(real)
+    assert 9 <= rv.speech_dbfs - rv.floor_dbfs <= 14
+    ref = (real, "one two three", rv)
+    below = Voice._below_db(ref)
+    assert 8 <= below < 22 and Voice._below_db((real, "one two three", None)) == 22.0
+    clone = audio(np.concatenate([noise(1000, -38), noise(300, -90), words, noise(400, -38), noise(300, -90)]))
+    assert realuser.trim_to_speech(clone).dur_ms > len(words) * 1000 // SR + 1200  # the fixed 22 dB keeps the room
+    trimmed = realuser.trim_to_speech(clone, below_db=below)
+    assert trimmed.dur_ms <= len(words) * 1000 // SR + 150 + 250 + 40
