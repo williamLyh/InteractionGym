@@ -341,7 +341,7 @@ class Voice:
     def __init__(self, speech: Speech | None = None, voice: str = "default", words_per_sec: float = WORDS_PER_SEC,
                  voices: list[dict] | None = None, clone: Speech | bool | None = None, ref_min_words: int = 3,
                  ref_max_ms: int = 29_000, style: str | None = "neutral", leveling: Leveling | None = Leveling(), seed: bool = True,
-                 match_real: bool = True, latest_real: bool = True):
+                 match_real: bool = True, latest_real: bool = True, pace_check: bool = True):
         self.speech = speech
         self.match_real = match_real  # cloned turns take a real reference's colour, level and edges (``realuser.match``)
         self.latest_real = latest_real  # every later real recording of the speaker (with enough words) replaces the reference
@@ -356,6 +356,7 @@ class Voice:
             clone = speech
         self.clone = None if clone is False else clone
         self.ref_min_words = ref_min_words
+        self.pace_check = pace_check
         self.ref_max_ms = ref_max_ms
         self.style = style
         self.leveling = leveling
@@ -398,7 +399,8 @@ class Voice:
         if self.instructions(task):
             out["instructions"] = self.instructions(task)
         if self.clone is not None:
-            out["clone"] = {"tts": describe(self.clone), "reference": "latest real turn" if self.latest_real else "first turn"}
+            out["clone"] = {"tts": describe(self.clone), "reference": "latest real turn" if self.latest_real else "first turn",
+                            "pace_check": self.pace_check}
         if self.leveling is not None:
             out["leveling"] = self.leveling.describe() | {"offset_db": self.leveling.offset(task, speaker)}
         if self.seed:
@@ -449,6 +451,22 @@ class Voice:
             audio = match(audio, ref[2])
         return audio
 
+    async def _paced(self, audio: Audio, text: str, task: Task, ref: tuple) -> Audio:
+        """A clone at the reference speaker's pace (``realuser.paced_like``): a clone that spaces its words out is
+        synthesized once more, and if that one is no better its long pauses are cut to the speaker's own length
+        (``realuser.squeeze_pauses``). Word-spacing is what a cloning TTS does on a short, quiet reference."""
+        from .realuser import pace, paced_like, squeeze_pauses
+
+        if paced_like(audio, text, ref[0], ref[1]):
+            return audio
+        again = await self._synth(text, task, ref)
+        if paced_like(again, text, ref[0], ref[1]):
+            return again
+        if pace(again, text)["units_per_s"] > pace(audio, text)["units_per_s"]:
+            audio = again
+        allow = max(600, max(pace(ref[0], ref[1])["pauses_ms"], default=0) + 250)
+        return squeeze_pauses(audio, allow, text)
+
     async def render(self, sid: str, t0: int, turn: UserTurn, task: Task, ref: tuple | None = None) -> Segment:
         audio = turn.audio
         if audio is None and self.speech is not None:
@@ -458,6 +476,8 @@ class Voice:
                     audio = await self._synth(turn.text, task, ref)
                     if audio.dur_ms > self.max_ms(turn.text):
                         audio = audio[: round(self.max_ms(turn.text) * audio.sr / 1000)]
+                if self.pace_check and ref is not None and self.clone is not None:
+                    audio = await self._paced(audio, turn.text, task, ref)
             elif turn.dur:  # no words (an absence, a noise placeholder): nothing to synthesize
                 audio = Audio.silence(turn.dur, getattr(self.speech, "sr", 16000))
         tags = {"kind": turn.kind, "expects": turn.expects, "intent": turn.intent, "label": turn.label,

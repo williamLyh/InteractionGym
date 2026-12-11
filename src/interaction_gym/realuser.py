@@ -249,6 +249,102 @@ def prepare_reference(audio: Audio, rv: RealVoice, fill_dbfs: float = -50.0, see
     return _from_f(x + bed, rv.sr)
 
 
+def pace(audio: Audio, text: str, below_db: float = 25.0, min_pause_ms: int = 250) -> dict:
+    """How an utterance is paced: ``units_per_s`` (CJK characters or words per second over the spoken span, leading
+    and trailing silence excluded), ``pauses_ms`` (every pause of at least ``min_pause_ms`` *inside* the span: frames
+    more than ``below_db`` under the active-speech level) and ``span_ms``. A clone that puts a gap after every word
+    reads as a low rate with many long pauses while its syllables, taken alone, are at the speaker's speed."""
+    from .user import n_words
+
+    lv = frame_levels(audio)
+    speech = active_level(audio)
+    units = n_words(text or "")
+    if not lv or speech is None or units == 0:
+        return {"units_per_s": 0.0, "pauses_ms": [], "span_ms": 0}
+    floor = sorted(lv)[int(0.05 * (len(lv) - 1))]
+    thr = max(speech - below_db, floor + 6.0)
+    on = [v >= thr for v in lv]
+    idx = [i for i, v in enumerate(on) if v]
+    if not idx:
+        return {"units_per_s": 0.0, "pauses_ms": [], "span_ms": 0}
+    a, b = idx[0], idx[-1] + 1
+    pauses, start = [], None  # runs of non-speech frames strictly inside the span
+    for i in range(a, b):
+        if not on[i]:
+            if start is None:
+                start = i
+        elif start is not None:
+            if (i - start) * FRAME_MS >= min_pause_ms:
+                pauses.append((i - start) * FRAME_MS)
+            start = None
+    span_ms = (b - a) * FRAME_MS
+    return {"units_per_s": units / (span_ms / 1000), "pauses_ms": pauses, "span_ms": span_ms}
+
+
+def paced_like(audio: Audio, text: str, ref_audio: Audio, ref_text: str, min_ratio: float = 0.65,
+               pause_slack_ms: int = 250, min_pause_ms: int = 600, min_units: int = 4) -> bool:
+    """Whether a clone keeps the reference speaker's pace: at least ``min_ratio`` of the reference's units per second
+    (judged only on turns of ``min_units`` or more: one word's rate says nothing), and no in-sentence pause longer than
+    the reference's longest plus ``pause_slack_ms`` (never below ``min_pause_ms``: a pause at a comma is not a fault).
+    Fun-CosyVoice3 on a short, quiet, gated reference was heard to space the words out (17 characters in 8.6 s, nine
+    pauses, one of 1.1 s, where the speaker says 4.6 characters a second)."""
+    from .user import n_words
+
+    me, ref = pace(audio, text), pace(ref_audio, ref_text)
+    if ref["units_per_s"] <= 0 or me["units_per_s"] <= 0:
+        return True
+    if n_words(text or "") >= min_units and me["units_per_s"] < min_ratio * ref["units_per_s"]:
+        return False
+    allow = max(min_pause_ms, max(ref["pauses_ms"], default=0) + pause_slack_ms)
+    return max(me["pauses_ms"], default=0) <= allow
+
+
+def squeeze_pauses(audio: Audio, max_ms: int, text: str = "", below_db: float = 25.0, xfade_ms: int = 10) -> Audio:
+    """``audio`` with every in-sentence pause longer than ``max_ms`` shortened to ``max_ms``: the middle of the pause is
+    cut out with a short crossfade, the words on either side are untouched. The last resort after re-synthesis when a
+    clone still spaces its words out; the pauses it leaves are the reference speaker's own length."""
+    np = _np()
+    lv = frame_levels(audio)
+    speech = active_level(audio)
+    if not lv or speech is None:
+        return audio
+    floor = sorted(lv)[int(0.05 * (len(lv) - 1))]
+    thr = max(speech - below_db, floor + 6.0)
+    on = [v >= thr for v in lv]
+    idx = [i for i, v in enumerate(on) if v]
+    if not idx:
+        return audio
+    x = _to_f(audio)
+    n = max(1, round(audio.sr * FRAME_MS / 1000))
+    cuts, start = [], None
+    for i in range(idx[0], idx[-1] + 1):
+        if not on[i]:
+            if start is None:
+                start = i
+        elif start is not None:
+            if (i - start) * FRAME_MS > max_ms:
+                keep = round(max_ms / FRAME_MS)
+                mid0 = start + keep // 2  # cut [mid0, mid1): what is beyond max_ms frames, from the pause's middle
+                mid1 = i - (keep - keep // 2)
+                cuts.append((mid0 * n, mid1 * n))
+            start = None
+    if not cuts:
+        return audio
+    xf = max(1, round(audio.sr * xfade_ms / 1000))
+    out, pos = [], 0
+    for c0, c1 in cuts:
+        c0, c1 = max(pos + xf, c0), min(len(x) - xf, c1)
+        if c1 <= c0:
+            continue
+        head = x[pos:c0]
+        w = np.linspace(0.0, 1.0, xf)
+        head[-xf:] = head[-xf:] * (1 - w) + x[c1:c1 + xf] * w
+        out.append(head)
+        pos = c1 + xf
+    out.append(x[pos:])
+    return _from_f(np.concatenate(out), audio.sr)
+
+
 def recorded_first_turn(task, source=None) -> tuple[Audio, str] | None:
     """The recorded first turn ``{"audio": wav path | Audio, "text"}``, if the first turn is a recording: the
     ``source``'s own (``LLMSource.first``, ``ScriptSource.turns[0]``) first, else ``task.scenario["first_turn"]`` or

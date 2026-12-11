@@ -102,6 +102,17 @@ presets screened, `longanhuan` also passed (0.19 / 0.30), `longanwen_v3` and `lo
 0.29 with 0.7–0.8 s pauses). A self-hosted Fun-CosyVoice3 cloning a clean preset clip is the no-API alternative,
 measured in the same table.
 
+### Pace of the clones
+
+Two Chinese clones were heard as "one character at a time, slow overall": 17 characters in 8.6 s with nine in-sentence
+pauses (one of 1.1 s) where the speaker says 4.6 characters a second, and 16 in 8.9 s with pauses of 1.4 / 0.7 / 0.7 s.
+The syllables themselves were at the speaker's speed; Fun-CosyVoice3 spaces the words out when the reference is a
+short (1.5–2.9 s), quiet, gated phone recording — the clones from a 6 s reference were fine. `Voice(pace_check=True)`
+(default) screens every clone against its reference with `realuser.paced_like` (units per second at least 0.65 of the
+reference's, no in-sentence pause longer than the reference's longest + 0.25 s, never under 0.6 s), synthesizes once
+more when it fails, and if that is no better cuts the long pauses to the allowed length (`realuser.squeeze_pauses`,
+10 ms crossfades in the middle of the pause; the words are untouched). The screen's numbers are in REALISM_METRICS.md.
+
 ## Open
 
 - Interruptions: the cut is at an energy pause, not an ASR word boundary; the LLM is not told which words were heard

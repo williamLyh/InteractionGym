@@ -64,6 +64,16 @@ Serena / Ethan reached 0.32 / 0.51 / 0.29 with pauses to 0.8–1.0 s; cosyvoice-
 0.46 s, `longxiaochun_v3` (female) 0.24 and 0.49 s, `longanhuan` 0.30 and 0.42 s; `longanwen_v3` / `longanli_v3`
 0.31 / 0.31 with pauses to 0.84 s. Keep one passing voice of each gender as the defaults.
 
+### Pace of a clone against its reference (`realuser.pace`, `paced_like`)
+
+| Metric | Definition | Reads |
+|---|---|---|
+| units per second | CJK characters or words over the spoken span (first to last frame within 25 dB of the active level) | a clone slower than 0.65 × its reference speaker |
+| in-sentence pauses | runs ≥ 0.25 s of frames more than 25 dB under the active level, inside the span | word-spacing: the two clones heard as "一字一顿" had 9 pauses (max 1.1 s) and 3 (max 1.4 s) where their speakers had none / 0.36 s |
+
+Allowed pause = max(0.6 s, reference's longest + 0.25 s). A failing clone is re-synthesized once, then its pauses are
+squeezed to the allowed length. This is numpy-free and runs online (`Voice.pace_check`).
+
 ## Noise floor with several recordings
 
 With more than one real turn, each continuation is scored against the recording it continues: the gaps after real

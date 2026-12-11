@@ -7,6 +7,8 @@
   noise floor is continued under the episode (`UserSim(real_bed=True)`), a recording talked over is cut at the next
   pause (`realuser.next_pause`), later new-topic recordings are placed by `realuser.RealTurns`, and the clone
   reference and the continued floor follow the latest recording (`Voice(latest_real=True)`, `SwitchingBackground`).
+  Every clone is screened against its reference's pace (`Voice(pace_check=True)`: re-synthesize once, then squeeze
+  long pauses) because Fun-CosyVoice3 spaces words out on short, quiet references.
   Findings and open points: `docs/notes/REAL_USER_AUDIO.md`. A demo's assistant must speak inside the episode
   (`CannedAgent(audio=...)`), never be dubbed afterwards; choose its preset voices by the speaking-rate screen in
   REALISM_METRICS.md and keep one male and one female as the defaults (cosyvoice-v3-flash `longanyang` /

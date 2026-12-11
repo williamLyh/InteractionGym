@@ -342,3 +342,67 @@ def test_canned_agent_times_cjk_by_characters_and_can_speak_audio():
     streaming.act(0, heard)
     c = streaming.act(1000, [])[0].data
     assert isinstance(c, Chunk) and c.first and c.dur == 100 and isinstance(c.data, Audio) and len(c.text) >= 0
+
+
+def _spaced_words(n_words: int, word_ms: int, gap_ms: int, seed: int = 3) -> Audio:
+    """Words (dull noise bursts) separated by gaps of ``gap_ms`` on a faint floor."""
+    rng = np.random.default_rng(seed)
+    parts = []
+    for k in range(n_words):
+        w = np.convolve(rng.standard_normal(word_ms * SR // 1000), np.ones(6) / 6, mode="same") * np.hanning(word_ms * SR // 1000) ** 0.3
+        parts.append(w * 10 ** (-20 / 20) / (np.sqrt(np.mean(w ** 2)) + 1e-12))
+        if k + 1 < n_words:
+            parts.append(rng.standard_normal(gap_ms * SR // 1000) * 10 ** (-70 / 20))
+    x = np.concatenate([np.zeros(SR // 10)] + parts + [np.zeros(SR // 10)])
+    return Audio(array("h", np.clip(np.round(x * 32768), -32768, 32767).astype(np.int16).tobytes()), SR)
+
+
+def test_pace_counts_in_sentence_pauses_and_the_pace_screen_catches_spaced_out_words():
+    text = "one two three four five six"
+    dense, spaced = _spaced_words(6, 250, 120), _spaced_words(6, 250, 800)
+    pd, ps = realuser.pace(dense, text), realuser.pace(spaced, text)
+    assert pd["pauses_ms"] == [] and ps["pauses_ms"] and min(ps["pauses_ms"]) >= 700
+    assert pd["units_per_s"] > 2 * ps["units_per_s"]
+    assert realuser.paced_like(dense, text, dense, text)
+    assert not realuser.paced_like(spaced, text, dense, text)
+    # the squeeze leaves pauses of the allowed length and the words themselves
+    sq = realuser.squeeze_pauses(spaced, 300, text)
+    pq = realuser.pace(sq, text)
+    assert max(pq["pauses_ms"]) <= 320 and pq["units_per_s"] > 0.6 * pd["units_per_s"]  # 300 ms gaps against 120 ms
+    assert realuser.paced_like(sq, text, dense, text)
+
+
+def test_voice_resynthesizes_then_squeezes_a_clone_that_spaces_its_words():
+    import asyncio
+
+    from interaction_gym import Task
+    from interaction_gym.user import UserTurn, Voice
+
+    text = "one two three four five six"
+    dense, spaced = _spaced_words(6, 250, 120), _spaced_words(6, 250, 800)
+
+    class Spacer:
+        """A cloning TTS whose output spaces the words out; ``good_on`` says which call (1-based) comes out dense."""
+        clones = True
+        sr = SR
+
+        def __init__(self, good_on: int | None):
+            self.calls, self.good_on = 0, good_on
+
+        async def synth(self, text, voice="default", instructions=None, ref_audio=None, ref_text=None, language=None, **kw):
+            self.calls += 1
+            return dense if self.calls == self.good_on else spaced
+
+    ref = (dense, text, None)
+    for good_on, calls, squeezed in ((1, 1, False), (2, 2, False), (None, 2, True)):
+        tts = Spacer(good_on)
+        voice = Voice(tts, clone=tts, leveling=None, match_real=False)
+        seg = asyncio.run(voice.render("u1", 0, UserTurn(text=text), Task(id="t", scenario={}), ref=ref))
+        assert tts.calls == calls, (good_on, tts.calls)
+        p = realuser.pace(seg.data, text)
+        assert max(p["pauses_ms"], default=0) <= 620, (good_on, p)
+        assert (seg.dur < spaced.dur_ms - 500) == squeezed or not squeezed
+    assert Voice(Spacer(1), clone=Spacer(1)).profile(Task(id="t", scenario={}))["clone"]["pace_check"] is True
+    off = Voice(Spacer(None), clone=Spacer(None), leveling=None, match_real=False, pace_check=False)
+    seg = asyncio.run(off.render("u1", 0, UserTurn(text=text), Task(id="t", scenario={}), ref=ref))
+    assert seg.dur == spaced.dur_ms

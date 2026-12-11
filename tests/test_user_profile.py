@@ -189,7 +189,7 @@ def test_one_voice_per_episode_cloned_from_the_first_turn():
     (cloned,) = clone.log
     assert cloned[0] == "for two people please" and cloned[1] == "I would like to book a table" and cloned[2] > 0
     u = check(episode(env, "e"))["meta"]["user"]
-    assert u["voice"]["clone"] == {"tts": {"model": "Recording", "sr": 16000}, "reference": "latest real turn"}
+    assert u["voice"]["clone"] == {"tts": {"model": "Recording", "sr": 16000}, "reference": "latest real turn", "pace_check": True}
 
 
 def test_a_recorded_first_turn_is_the_reference():

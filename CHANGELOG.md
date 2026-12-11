@@ -26,6 +26,8 @@
   default) and the continued bed switches to that recording's own floor from its start (`core.SwitchingBackground`,
   `meta.env.background[].switches`, `meta.user.real_turn.later`). `CannedAgent(audio=[...])` speaks pre-rendered
   replies for exactly their length; a text-only canned agent times CJK replies by characters (was one "word").
+  Every clone is screened against its reference's pace (`Voice(pace_check=True)`, `realuser.pace` / `paced_like` /
+  `squeeze_pauses`): a clone that spaces its words out is synthesized once more, then its long pauses are cut.
 - **Loudness regime** (`Soundscape(snr="buckets")`, `--set 'user.soundscape={"snr": "buckets"}'`, `task.scenario["snr"]`;
   off by default): one total SNR of everything that is not the user, drawn per episode from the distribution a
   production duplex-training mix uses (`soundscape.SNR_BUCKETS`: mostly 5-10 dB under the voice, one call in eight 3-5 dB;
