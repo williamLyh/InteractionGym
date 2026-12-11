@@ -119,6 +119,25 @@ second with pauses ≤ 0.38 s (were 1.3 / 1.2 with 1.1–1.4 s pauses). One Engl
 reference (2.1 against 4.0 words/s) with its pauses already at 0.3 s: the model's own pace on that speaker, not
 word-spacing, and the screen leaves it. The screen's numbers are in REALISM_METRICS.md.
 
+### Other kinds of recording (2026-12-11, four new cases)
+
+Run through the same pipeline (`demo_cases.py` in the scratchpad), one GPU job of 8 minutes:
+
+- **Phone banking, 8 kHz µ-law, spontaneous** (MInDS-14 zh-CN and en-GB, one recording each, no speaker ids): clones
+  at ECAPA 0.57–0.82 against the reference, bed level within 1.2 dB, no leakage. The zh clones copy the handset's
+  noise gate again (fast offsets 0.6–1.6/s); the en-GB clone keeps the British vowels by ear of the metric only (no
+  second recording to compare with).
+- **A six-year-old, non-native English, close mic** (speechocean762 speaker 0094, two recordings): the child's voice
+  survives cloning (0.50–0.52 against his other recording, where real-vs-real is 0.63); bed within 0.8 dB, colour
+  1–5 dB.
+- **Headset close-talk with digital silence between words** (SLURP FO-488): found a bug — a tightly cut clip has no
+  pause ≥ 300 ms, so `analyze` fell back to the quietest 30 % of frames, which were word decay at −45 dBFS, and laid
+  that under the whole call (+54 dB over the recording's floor). Now a recording whose only non-speech frames are
+  digital silence (< −75 dBFS) gets `bed = "silence"`: nothing is continued, steps +1.3 dB (dB noise at −96 dBFS).
+- Pace: clones of fast, short English commands (4.4 words/s) come out at 2.5–2.8 words/s whatever the reference; the
+  screen re-synthesizes and squeezes, the rate stays the model's. Chinese banking clones 1.6–3.4 characters/s against
+  a 2.3 reference, no pause over 0.64 s.
+
 ## Open
 
 - Interruptions: the cut is at an energy pause, not an ASR word boundary; the LLM is not told which words were heard

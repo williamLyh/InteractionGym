@@ -418,3 +418,17 @@ def test_trim_to_speech_removes_imitated_room_before_the_first_word():
     t = realuser.trim_to_speech(a)
     assert 3000 - 200 <= a.dur_ms - t.dur_ms <= 3000 + 500, (a.dur_ms, t.dur_ms)
     assert abs(realuser.pace(t, "a b c d")["span_ms"] - realuser.pace(a, "a b c d")["span_ms"]) <= 40
+
+
+def test_tightly_cut_headset_recording_has_a_silent_floor_not_word_decay():
+    """Words with digital silence only in the last 150 ms (a headset clip cut tight): the floor is that silence, and
+    the continued bed is silence too, not the quietest frames of the words' decay."""
+    words = _spaced_words(5, 300, 60)  # 60 ms gaps: no usable pause
+    x = np.frombuffer(words.samples.tobytes(), dtype=np.int16).astype(np.float64) / 32768
+    x = x[SR // 10 - SR // 50:]  # keep 20 ms of lead
+    x[-(SR * 3 // 20):] = 0.0  # 150 ms of digital silence at the end
+    a = Audio(array("h", np.clip(np.round(x * 32768), -32768, 32767).astype(np.int16).tobytes()), SR)
+    rv = realuser.analyze(a)
+    assert rv.bed_kind == "silence" and rv.gated and rv.floor_dbfs < -90, (rv.bed_kind, rv.floor_dbfs)
+    bed = realuser.continue_bed(rv, 2000, seed=1)
+    assert dbfs(bed) < -80, dbfs(bed)

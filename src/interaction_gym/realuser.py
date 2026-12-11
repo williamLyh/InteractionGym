@@ -97,7 +97,9 @@ def _speech_frames(audio: Audio, max_below_db: float = 35.0) -> list[bool]:
 class RealVoice:
     """What ``analyze`` reads off a real recording: the speech level, the floor, the pause material to continue, its
     colour. ``bed_kind``: ``gaps`` (the pauses between words, >= 300 ms in all) or ``quietest`` (no usable pauses: the
-    quietest 30 % of 50 ms frames, with whatever speech decay they hold)."""
+    quietest 30 % of 50 ms frames, with whatever speech decay they hold) or ``silence`` (no usable pauses but frames of
+    digital silence: a tightly cut headset or gated recording — its floor is nothing, and so is the continued bed;
+    the quietest-frames fallback would have laid 100 ms of word decay at -45 dBFS under the whole call)."""
 
     sr: int
     speech_dbfs: float
@@ -136,12 +138,15 @@ def analyze(audio: Audio, trim_before_ms: int = 100, trim_after_ms: int = 250, m
                 runs.append((start * n, min(len(x), i * n)))
             start = None
     speech = np.concatenate([x[i * n:(i + 1) * n] for i, v in enumerate(on) if v]) if any(on) else x
+    fr = max(1, sr // 20)
+    frames = [x[i:i + fr] for i in range(0, len(x) - fr, fr)] or [x]
+    lv = np.array([_dbfs(f) for f in frames])
+    dead = [i for i, v in enumerate(lv) if v < GATED_DBFS - 15]
     if runs and sum(b - a for a, b in runs) >= 0.3 * sr:
         bed, kind = np.concatenate([x[a:b] for a, b in runs]), "gaps"
+    elif len(dead) >= 2:  # a tightly cut close-talk or gated recording: whatever is not speech is (digital) silence
+        bed, kind = np.concatenate([frames[i] for i in dead]), "silence"
     else:  # no pauses: the quietest 30 % of 50 ms frames stand in (they carry some speech decay; the grain filter copes)
-        fr = max(1, sr // 20)
-        frames = [x[i:i + fr] for i in range(0, len(x) - fr, fr)] or [x]
-        lv = np.array([_dbfs(f) for f in frames])
         keep = sorted(np.argsort(lv)[: max(3, len(lv) * 3 // 10)])
         bed, kind = np.concatenate([frames[i] for i in keep]), "quietest"
     floor = _median_level(bed, sr)
