@@ -138,6 +138,29 @@ Run through the same pipeline (`demo_cases.py` in the scratchpad), one GPU job o
   screen re-synthesizes and squeezes, the rate stays the model's. Chinese banking clones 1.6–3.4 characters/s against
   a 2.3 reference, no pause over 0.64 s.
 
+### Duplex behaviour with real audio (2026-12-11, four cases)
+
+Four episodes exercised the turn-taking machinery with a recorded user and clones of it (scratchpad `demo_duplex.py`
+/ `duplex.json`; assistant spoken by the preset voices inside the episode, `CannedAgent(audio=..., yield_after=300,
+min_words=2)`; listening sounds and barge-ins placed by a scripted listener and `KeywordInterrupt`, not a model):
+
+| Case | What happens | Measured |
+|---|---|---|
+| news_en (SLURP ME-144, far-field) | "mm-hmm" and "okay" at two phrase ends of a long reply, then a barge-in | sounds 0.28 s at −3.3 dB and 1.08 s at +1.4 dB against the user's own speech level (the "okay" is a slow, full word, not a listening sound); assistant stops 0.42 s after the barge-in, mid-word (+0.6 dB at the cut) |
+| drama_zh (MAGICDATA 5_2197, phone, gated) | "嗯", "哦" at two phrase ends, then "行了行了…" | sounds 0.56 / 0.54 s at −0.9 / −0.6 dB; assistant stops after 0.71 s, in a pause (−19.8 dB at the cut); clones vs the other real clip 0.69 / 0.53 (real vs real 0.70) |
+| bank_zh_eager (MInDS-14, 8 kHz) | the recording in two pieces around its real 0.66 s pause after "你好，"; the assistant answers the greeting 0.38 s into the pause; the user's second piece comes 0.16 s later as a barge-in | the assistant stops after 0.44 s (−17.6 dB at the cut); the later clones follow the second piece as reference (0.55 / 0.41 vs the other real clip, real vs real 0.65); bed −1.9 dB after piece 1, +0.3 after piece 2 |
+| bank_en_talkover (MInDS-14 en-GB, 8 kHz) | the assistant starts 2.6 s into the recording; the user yields | the recording stops 1.18 s later at the 80 ms gap after "like" (−4.7 dB at the cut: the speaker has no pause ≥ 60 ms, so `next_pause` finds a word edge, not silence); unsaid "ke to make a payment." is proportional text, not the words; the user restates in the cloned voice |
+
+Findings: the seams hold under overlap (bed level −0.3 … −1.9 dB, leakage 0, bursts 0 in every case; edges around
+overlapped turns are not measurable and the page leaves them out); a one-word backchannel cloned by Fun-CosyVoice3 is
+said as a word, not a listening sound ("okay" 1.08 s at the full speech level, where a real "okay" backchannel is short
+and 3–6 dB down) — recorded backchannels of the speaker (`VoicePack`) or a level/duration cap for `kind="backchannel"`
+are the fix; the assistant's stop is a hard cut of its clip (20 ms fade in the demo mix), which on a word reads as
+"+0.6 dB at the cut" and is heard as a chopped word; two bugs surfaced and were fixed: `_speech_on` took a 20 ms pop at
+the start of the 8 kHz recording as speech (the lead became a 1.5 s "pause" and the rate halved; runs < 60 ms are now
+ignored), and `CannedAgent.min_words` counted words by spaces, so a Chinese barge-in could never make it yield (now
+`user.n_words`). GPU: 8 min 44 s (job 9275186).
+
 ## Open
 
 - Interruptions: the cut is at an energy pause, not an ASR word boundary; the LLM is not told which words were heard

@@ -31,6 +31,11 @@
   speaker's own; every clone is cut to its words (`realuser.trim_to_speech`: imitated room before the first word).
   A recording whose only non-speech material is digital silence (a tightly cut headset clip) gets a silent floor
   (`RealVoice.bed_kind == "silence"`) instead of word decay laid under the call.
+- `realuser._speech_on` ignores speech runs shorter than 60 ms (a click or a pop is not a word): a 20 ms pop at the
+  start of an 8 kHz phone recording had made its lead silence a 1.5 s in-sentence pause and halved the measured rate.
+  `CannedAgent.min_words` counts words as `user.n_words` does, so a Chinese barge-in (no spaces) is not a one-word
+  sound it ignores. Duplex-behaviour demos with real audio (listening sounds, barge-ins, an eager assistant, a
+  talked-over recording) are described in `docs/notes/REAL_USER_AUDIO.md`.
 - **Loudness regime** (`Soundscape(snr="buckets")`, `--set 'user.soundscape={"snr": "buckets"}'`, `task.scenario["snr"]`;
   off by default): one total SNR of everything that is not the user, drawn per episode from the distribution a
   production duplex-training mix uses (`soundscape.SNR_BUCKETS`: mostly 5-10 dB under the voice, one call in eight 3-5 dB;
