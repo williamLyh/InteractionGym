@@ -110,8 +110,14 @@ The syllables themselves were at the speaker's speed; Fun-CosyVoice3 spaces the 
 short (1.5–2.9 s), quiet, gated phone recording — the clones from a 6 s reference were fine. `Voice(pace_check=True)`
 (default) screens every clone against its reference with `realuser.paced_like` (units per second at least 0.65 of the
 reference's, no in-sentence pause longer than the reference's longest + 0.25 s, never under 0.6 s), synthesizes once
-more when it fails, and if that is no better cuts the long pauses to the allowed length (`realuser.squeeze_pauses`,
-10 ms crossfades in the middle of the pause; the words are untouched). The screen's numbers are in REALISM_METRICS.md.
+more when it fails, and if that fails too cuts the better sample's pauses down to the speaker's own longest pause
+(`realuser.squeeze_pauses`, never under 0.3 s, 10 ms crossfades in the middle of the pause; the words are untouched).
+Every clone is also cut to its words (`realuser.trim_to_speech`): one re-synthesized clone opened with 3.6 s of
+imitated room at −38 dBFS, which a peak-relative trim keeps and which made the user "start" 3.6 s before speaking.
+On the six demos the screen fired on six of 18 clones; after it the two complaints read 2.5 and 2.1 characters a
+second with pauses ≤ 0.38 s (were 1.3 / 1.2 with 1.1–1.4 s pauses). One English clone stays under 0.65 × a fast
+reference (2.1 against 4.0 words/s) with its pauses already at 0.3 s: the model's own pace on that speaker, not
+word-spacing, and the screen leaves it. The screen's numbers are in REALISM_METRICS.md.
 
 ## Open
 

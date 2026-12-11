@@ -249,22 +249,18 @@ def prepare_reference(audio: Audio, rv: RealVoice, fill_dbfs: float = -50.0, see
     return _from_f(x + bed, rv.sr)
 
 
-def pace(audio: Audio, text: str, below_db: float = 25.0, min_pause_ms: int = 250) -> dict:
+def pace(audio: Audio, text: str, below_db: float = 22.0, min_pause_ms: int = 250) -> dict:
     """How an utterance is paced: ``units_per_s`` (CJK characters or words per second over the spoken span, leading
     and trailing silence excluded), ``pauses_ms`` (every pause of at least ``min_pause_ms`` *inside* the span: frames
-    more than ``below_db`` under the active-speech level) and ``span_ms``. A clone that puts a gap after every word
+    more than ``below_db`` under the loud-speech level, see ``_speech_on``) and ``span_ms``. A clone that puts a gap after every word
     reads as a low rate with many long pauses while its syllables, taken alone, are at the speaker's speed."""
     from .user import n_words
 
-    lv = frame_levels(audio)
-    speech = active_level(audio)
     units = n_words(text or "")
-    if not lv or speech is None or units == 0:
-        return {"units_per_s": 0.0, "pauses_ms": [], "span_ms": 0}
-    floor = sorted(lv)[int(0.05 * (len(lv) - 1))]
-    thr = max(speech - below_db, floor + 6.0)
-    on = [v >= thr for v in lv]
+    on = _speech_on(audio, below_db)
     idx = [i for i, v in enumerate(on) if v]
+    if units == 0:
+        idx = []
     if not idx:
         return {"units_per_s": 0.0, "pauses_ms": [], "span_ms": 0}
     a, b = idx[0], idx[-1] + 1
@@ -279,6 +275,32 @@ def pace(audio: Audio, text: str, below_db: float = 25.0, min_pause_ms: int = 25
             start = None
     span_ms = (b - a) * FRAME_MS
     return {"units_per_s": units / (span_ms / 1000), "pauses_ms": pauses, "span_ms": span_ms}
+
+
+def _speech_on(audio: Audio, below_db: float = 22.0) -> list[bool]:
+    """Frames within ``below_db`` of the loud-speech level (the frames within 20 dB of the loudest: a room imitated
+    at -38 dBFS must not pull the level down) and 6 dB over the floor: the words, not the room."""
+    lv = frame_levels(audio)
+    speech = active_level(audio, floor_db=-20.0)
+    if not lv or speech is None:
+        return [False] * len(lv)
+    floor = sorted(lv)[int(0.05 * (len(lv) - 1))]
+    thr = max(speech - below_db, floor + 6.0)
+    return [v >= thr for v in lv]
+
+
+def trim_to_speech(audio: Audio, lead_ms: int = 150, tail_ms: int = 250, below_db: float = 22.0) -> Audio:
+    """``audio`` cut to its words plus ``lead_ms`` before and ``tail_ms`` after. A cloning TTS given a noisy reference
+    sometimes puts seconds of *room* before the first word (−38 dBFS: not silence to a peak-relative trim), and the
+    user would seem to start talking long before saying anything."""
+    on = _speech_on(audio, below_db)
+    idx = [i for i, v in enumerate(on) if v]
+    if not idx:
+        return audio
+    n = max(1, round(audio.sr * FRAME_MS / 1000))
+    a = max(0, idx[0] * n - round(audio.sr * lead_ms / 1000))
+    b = min(len(audio.samples), (idx[-1] + 1) * n + round(audio.sr * tail_ms / 1000))
+    return audio[a:b]
 
 
 def paced_like(audio: Audio, text: str, ref_audio: Audio, ref_text: str, min_ratio: float = 0.65,
@@ -299,18 +321,12 @@ def paced_like(audio: Audio, text: str, ref_audio: Audio, ref_text: str, min_rat
     return max(me["pauses_ms"], default=0) <= allow
 
 
-def squeeze_pauses(audio: Audio, max_ms: int, text: str = "", below_db: float = 25.0, xfade_ms: int = 10) -> Audio:
+def squeeze_pauses(audio: Audio, max_ms: int, text: str = "", below_db: float = 22.0, xfade_ms: int = 10) -> Audio:
     """``audio`` with every in-sentence pause longer than ``max_ms`` shortened to ``max_ms``: the middle of the pause is
     cut out with a short crossfade, the words on either side are untouched. The last resort after re-synthesis when a
     clone still spaces its words out; the pauses it leaves are the reference speaker's own length."""
     np = _np()
-    lv = frame_levels(audio)
-    speech = active_level(audio)
-    if not lv or speech is None:
-        return audio
-    floor = sorted(lv)[int(0.05 * (len(lv) - 1))]
-    thr = max(speech - below_db, floor + 6.0)
-    on = [v >= thr for v in lv]
+    on = _speech_on(audio, below_db)
     idx = [i for i, v in enumerate(on) if v]
     if not idx:
         return audio

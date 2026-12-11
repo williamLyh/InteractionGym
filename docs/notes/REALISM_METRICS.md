@@ -68,11 +68,16 @@ Serena / Ethan reached 0.32 / 0.51 / 0.29 with pauses to 0.8–1.0 s; cosyvoice-
 
 | Metric | Definition | Reads |
 |---|---|---|
-| units per second | CJK characters or words over the spoken span (first to last frame within 25 dB of the active level) | a clone slower than 0.65 × its reference speaker |
-| in-sentence pauses | runs ≥ 0.25 s of frames more than 25 dB under the active level, inside the span | word-spacing: the two clones heard as "一字一顿" had 9 pauses (max 1.1 s) and 3 (max 1.4 s) where their speakers had none / 0.36 s |
+| units per second | CJK characters or words over the spoken span (first to last speech frame) | a clone slower than 0.65 × its reference speaker |
+| in-sentence pauses | runs ≥ 0.25 s of non-speech frames inside the span | word-spacing: the two clones heard as "一字一顿" had 9 pauses (max 1.1 s) and 3 (max 1.4 s) where their speakers had none / 0.36 s |
 
-Allowed pause = max(0.6 s, reference's longest + 0.25 s). A failing clone is re-synthesized once, then its pauses are
-squeezed to the allowed length. This is numpy-free and runs online (`Voice.pace_check`).
+Speech frame = within 22 dB of the *loud*-speech level (the frames within 20 dB of the loudest) and 6 dB over the
+5th-percentile floor; the level must not be pulled down by a room the model imitated (−38 dBFS for 3.6 s before the
+first word, in one clone). Allowed pause = max(0.6 s, reference's longest + 0.25 s). A failing clone is re-synthesized
+once, then its pauses are squeezed to the speaker's own longest (≥ 0.3 s); every clone is cut to its words first
+(`realuser.trim_to_speech`). This is numpy-light and runs online (`Voice.pace_check`). Measured in the mixed
+microphone track the same numbers shift by a frame or two (the bed sits in the pauses), so a 0.62 s pause there
+against a 0.6 s limit is not a failure.
 
 ## Noise floor with several recordings
 

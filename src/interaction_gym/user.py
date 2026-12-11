@@ -441,6 +441,9 @@ class Voice:
         if ref is not None and self.clone is not None:  # same voice as the reference turn
             audio = await self.clone.synth(text, self.speaker(task), self.instructions(task), ref_audio=ref[0], ref_text=ref[1],
                                            language=self.language(task), **kw)
+            from .realuser import trim_to_speech
+
+            audio = trim_to_speech(audio)  # a clone may open with seconds of imitated room before the first word
         else:
             audio = await self.speech.synth(text, self.speaker(task), self.instructions(task), language=self.language(task), **kw)
         if self.leveling is not None:
@@ -453,8 +456,9 @@ class Voice:
 
     async def _paced(self, audio: Audio, text: str, task: Task, ref: tuple) -> Audio:
         """A clone at the reference speaker's pace (``realuser.paced_like``): a clone that spaces its words out is
-        synthesized once more, and if that one is no better its long pauses are cut to the speaker's own length
-        (``realuser.squeeze_pauses``). Word-spacing is what a cloning TTS does on a short, quiet reference."""
+        synthesized once more, and if that one fails too the better of the two has its pauses cut to the speaker's own
+        longest (``realuser.squeeze_pauses``, never under 300 ms). Word-spacing is what a cloning TTS does on a
+        short, quiet reference."""
         from .realuser import pace, paced_like, squeeze_pauses
 
         if paced_like(audio, text, ref[0], ref[1]):
@@ -464,8 +468,8 @@ class Voice:
             return again
         if pace(again, text)["units_per_s"] > pace(audio, text)["units_per_s"]:
             audio = again
-        allow = max(600, max(pace(ref[0], ref[1])["pauses_ms"], default=0) + 250)
-        return squeeze_pauses(audio, allow, text)
+        own = max(300, max(pace(ref[0], ref[1])["pauses_ms"], default=0))  # the speaker's own longest pause
+        return squeeze_pauses(audio, own, text)
 
     async def render(self, sid: str, t0: int, turn: UserTurn, task: Task, ref: tuple | None = None) -> Segment:
         audio = turn.audio

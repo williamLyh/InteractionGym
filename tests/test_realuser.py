@@ -406,3 +406,15 @@ def test_voice_resynthesizes_then_squeezes_a_clone_that_spaces_its_words():
     off = Voice(Spacer(None), clone=Spacer(None), leveling=None, match_real=False, pace_check=False)
     seg = asyncio.run(off.render("u1", 0, UserTurn(text=text), Task(id="t", scenario={}), ref=ref))
     assert seg.dur == spaced.dur_ms
+
+
+def test_trim_to_speech_removes_imitated_room_before_the_first_word():
+    """3 s of room 25 dB under the words before the first one: a peak-relative trim keeps it, the speech trim does not."""
+    rng = np.random.default_rng(5)
+    room = rng.standard_normal(3 * SR) * 10 ** (-45 / 20)
+    words = _spaced_words(4, 250, 120)
+    x = np.concatenate([room, np.frombuffer(words.samples.tobytes(), dtype=np.int16).astype(np.float64) / 32768, room[: SR // 2]])
+    a = Audio(array("h", np.clip(np.round(x * 32768), -32768, 32767).astype(np.int16).tobytes()), SR)
+    t = realuser.trim_to_speech(a)
+    assert 3000 - 200 <= a.dur_ms - t.dur_ms <= 3000 + 500, (a.dur_ms, t.dur_ms)
+    assert abs(realuser.pace(t, "a b c d")["span_ms"] - realuser.pace(a, "a b c d")["span_ms"]) <= 40
