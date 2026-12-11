@@ -3,6 +3,48 @@
 ## [Unreleased]
 
 ### Added
+- **Real user audio in a simulated episode** (`interaction_gym.realuser`, extra `realuser` = numpy): a recorded first
+  turn (`task.scenario["first_turn"] = {"audio", "text"}`, as fdb3 / audiomc arm B already do) now also sets the
+  *channel* of the later, cloned turns. `Voice(match_real=True)` (default; `voice.match_real` in the role config)
+  pins the clone reference to the recording from the start (whatever its length) and gives every cloned turn the
+  recording's long-term speech colour (a smoothed EQ within ±12 dB), its active-speech level, and 15 / 40 ms edge
+  fades (`realuser.match`). `UserSim(real_bed=True)` (`user.real_bed`; off by default so benchmarks are unchanged)
+  continues the recording's own noise floor under the rest of the episode (`realuser.continue_bed`: only speech-free,
+  burst-free grains of its pauses, at their median level — a breath or a word decay in the loop sounds like an echo of
+  the speaker), faded out under the real turns themselves (`Background.spec.under_real`); in a room (`acoustics`) a
+  real recording goes to the microphone as it is, not from the user's spot. Every turn now carries `source`
+  (`"real"` | `"synth"`) in the trajectory; `meta.user.real_turn` records the recording's floor, speech level, SNR and
+  whether it is noise-gated (phone recordings under −60 dBFS: every clone model copies the gate and clips word ends;
+  `realuser.prepare_reference` can fill it before cloning). Chosen by listening and seam metrics on SLURP (en,
+  far-field) and MAGICDATA (zh, phone) recordings against four clone models: docs/notes/REAL_USER_AUDIO.md.
+  Also: a recording talked over is cut at the next pause instead of mid-word (`realuser.next_pause`, used by the
+  user's yield); `realuser.RealTurns` places further recordings of the speaker as new-topic turns at chosen indexes
+  around an `LLMSource` / `ScriptSource` (never as a barge-in); `examples/servers/cosyvoice3_speech.py` serves
+  Fun-CosyVoice3 in the gym's cloning dialect; `examples/real_user_pilot.py` runs one real-first-turn episode.
+  Metric definitions and thresholds: docs/notes/REALISM_METRICS.md.
+  With several recordings in an episode the clone reference follows the **latest** real turn (`Voice(latest_real=True)`,
+  default) and the continued bed switches to that recording's own floor from its start (`core.SwitchingBackground`,
+  `meta.env.background[].switches`, `meta.user.real_turn.later`). `CannedAgent(audio=[...])` speaks pre-rendered
+  replies for exactly their length; a text-only canned agent times CJK replies by characters (was one "word").
+  Every clone is screened against its reference's pace (`Voice(pace_check=True)`, `realuser.pace` / `paced_like` /
+  `squeeze_pauses`): a clone that spaces its words out is synthesized once more, then its long pauses are cut to the
+  speaker's own; every clone is cut to its words (`realuser.trim_to_speech`: imitated room before the first word).
+  A recording whose only non-speech material is digital silence (a tightly cut headset clip) gets a silent floor
+  (`RealVoice.bed_kind == "silence"`) instead of word decay laid under the call.
+- `realuser._speech_on` ignores speech runs shorter than 60 ms (a click or a pop is not a word): a 20 ms pop at the
+  start of an 8 kHz phone recording had made its lead silence a 1.5 s in-sentence pause and halved the measured rate.
+  `CannedAgent.min_words` counts words as `user.n_words` does, so a Chinese barge-in (no spaces) is not a one-word
+  sound it ignores. Duplex-behaviour demos with real audio (listening sounds, barge-ins, an eager assistant, a
+  talked-over recording) are described in `docs/notes/REAL_USER_AUDIO.md`.
+- Listening sounds stay listening sounds: a `kind="backchannel"` turn whose spoken span is over
+  `Voice(backchannel_max_ms=600)` is synthesized once more, then replaced by the language's plainest sound
+  (`user.LISTENING_FALLBACK`: "mm-hmm" / "嗯"), the shortest kept, and it is `backchannel_db` (−4 dB) under the speech
+  level (a cloning TTS said "okay" as a 1.06 s word at full level); the segment carries the sound actually said. A
+  backchannel starts `TurnTaking.backchannel_delay_ms` (150–500 ms, drawn per sound) after the phrase end it answers
+  instead of at the decision point itself. `meta.user.turn_taking` ranges are lists (schema: arrays allowed).
+- A clone's words are told from the room it imitates by the reference recording's own signal-to-noise ratio
+  (`Voice._below_db`: min(22, SNR − 3) dB under the loud level, never under 8) for the trim and for the span of a
+  listening sound; on a far-field reference the imitated room passed the fixed 22 dB as speech.
 - **Loudness regime** (`Soundscape(snr="buckets")`, `--set 'user.soundscape={"snr": "buckets"}'`, `task.scenario["snr"]`;
   off by default): one total SNR of everything that is not the user, drawn per episode from the distribution a
   production duplex-training mix uses (`soundscape.SNR_BUCKETS`: mostly 5-10 dB under the voice, one call in eight 3-5 dB;
@@ -10,7 +52,7 @@
   (`CLASS_SHARES`); the bed and the surroundings' events are levelled from it (`snr_regime`, `regime_offsets`; the
   user's own coughs do not move; events capped at +3 dB), recorded in `meta.env.background[].regime` and
   `meta.user.noise_offsets_db`. docs/FORMAT.md §4.2.
-- **More of the surroundings in the room** (RealEcho 970b055): a synthetic noise bed goes through the room's diffuse
+- **More of the surroundings in the room** (RealEcho d1cc5b2): a synthetic noise bed goes through the room's diffuse
   response (a recording, made in a room already, still goes in as it is); new noise labels `passerby`
   (`Behaviors.passerby_per_min`: someone walking through while talking, in a room along a path from the door and back)
   and `tv` (`Behaviors.playback_per_min`: a set playing speech or music from where it stands, through a small

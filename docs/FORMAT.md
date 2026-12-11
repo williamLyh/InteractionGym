@@ -234,6 +234,7 @@ Sorted by `start_time` ascending (ties keep their order of appearance). A turn i
 | `text` | string | yes | The text **actually spoken**; empty string when there is no text (e.g. noise) |
 | `media` | media reference | when there is audio or video | References **the segment actually played** |
 | `kind` | string | no | Type of this sound, see §4.4; omitted for a normal turn |
+| `source` | string | no | Where the audio came from: `real` (a recording of a person: a recorded first turn, a voice pack's backchannel) or `synth` (TTS); omitted for text-only timelines |
 | `unsaid` | string | no | The part that was planned but not spoken; **present only when interrupted**. An agent that streams output chunk by chunk has no planned content and never has this field |
 | `words` | array | no | Word-level timestamps; each item is `[word, start ms, end ms]`, relative to this turn's `start_time` |
 | `tool_calls` | array | no | Tool calls attached to this turn, see §4.5 |

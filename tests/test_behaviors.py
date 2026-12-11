@@ -105,7 +105,10 @@ def test_backchannels_come_from_the_model_at_phrase_ends_and_are_labelled():
     assert bcs and bcs[0]["text"] == "mm-hmm" and all(t["expects"] == "ignore" for t in bcs)  # the model's sound,
     assert all(a["text"] != b["text"] and b["text"] in BACKCHANNELS["en"] for a, b in zip(bcs, bcs[1:]))  # never twice in a row
     seg = Segment("a0", a0["start_time"], a0["end_time"] - a0["start_time"], AGENT)
-    assert all(seg.heard_text(t["start_time"]).endswith(".") for t in bcs)  # where the model put them
+    lo, hi = TurnTaking().backchannel_delay_ms
+    for t in bcs:  # a reaction after the sentence end the model answered, never a reflex at it
+        answered = [b for b in phrase_boundaries(seg) if lo <= t["start_time"] - b <= hi and seg.heard_text(b).endswith(".")]
+        assert answered, (t["start_time"], phrase_boundaries(seg))
     ev = [e for e in ep["eval"]["scores"]["events"] if e["turn"] in {t["id"] for t in bcs}]
     assert ev and {e["expects"] for e in ev} == {"ignore"}
     assert ep["meta"]["user"]["decisions"]["BACKCHANNEL"] == len(bcs)

@@ -29,7 +29,7 @@ def test_online_user_records_persona_voice_models_and_policies():
     assert u["persona"] == um.TASK.scenario["persona"] and u["goal"] == um.TASK.scenario["instructions"]
     v = u["voice"]  # FakeSpeech clones by itself: the defaults (neutral style, first-turn clone, leveling, seed) apply
     assert {k: v[k] for k in ("speaker", "chosen_by", "tts")} == {"speaker": "default", "chosen_by": "default", "tts": {"model": "FakeSpeech", "sr": 16000}}  # looked through Cached
-    assert v["style"] == "neutral" and v["instructions"] == NEUTRAL_STYLE and v["clone"]["reference"] == "first turn"
+    assert v["style"] == "neutral" and v["instructions"] == NEUTRAL_STYLE and v["clone"]["reference"] == "latest real turn"
     assert v["leveling"]["level_dbfs"] == -23.0 and isinstance(v["seed"], int)
     assert u["llm"] == {"model": "FakeChat"} and u["barge_in"]["type"] == "llm" and u["barge_in"]["min_words"] == 5
     assert u["turn_taking"]["respond_after_ms"] == 1000 and "system_prompt" not in u
@@ -189,7 +189,7 @@ def test_one_voice_per_episode_cloned_from_the_first_turn():
     (cloned,) = clone.log
     assert cloned[0] == "for two people please" and cloned[1] == "I would like to book a table" and cloned[2] > 0
     u = check(episode(env, "e"))["meta"]["user"]
-    assert u["voice"]["clone"] == {"tts": {"model": "Recording", "sr": 16000}, "reference": "first turn"}
+    assert u["voice"]["clone"] == {"tts": {"model": "Recording", "sr": 16000}, "reference": "latest real turn", "pace_check": True}
 
 
 def test_a_recorded_first_turn_is_the_reference():
@@ -235,7 +235,9 @@ def test_a_runaway_tts_turn_is_retried_then_cut_to_size():
             self.n += 1
             return Audio.silence(37_000 if self.n <= self.good_after else 600, 16000)
 
-    for good_after, expect in ((1, 600), (5, None)):  # recovers on the retry / keeps running away
+    # recovers on the retry / keeps running away; the turn is a listening sound, so the second case also tries the
+    # language's plainest sound ("mm-hmm" is already it: no third call) before the cut
+    for good_after, expect in ((1, 600), (5, None)):
         tts = Runaway(good_after)
         voice = Voice(tts)
         env = Env({"user": ReplayUser([{"t": 0, "text": "mm-hmm", "kind": "backchannel"}], voice=voice)}, AgentSpec(), max_ms=60_000)

@@ -69,6 +69,7 @@ class VoiceConfig:
     words_per_sec: float = 3.4
     style: str | None = "neutral"
     seed: bool = True
+    match_real: bool = True  # cloned turns take a recorded reference's colour, level and noise floor (realuser)
 
 
 def _voice(ctx, v: VoiceConfig | dict | None) -> Voice:
@@ -90,6 +91,8 @@ def _voice(ctx, v: VoiceConfig | dict | None) -> Voice:
         kw["style"] = v.style
     if not v.seed:
         kw["seed"] = False
+    if not v.match_real:
+        kw["match_real"] = False
     if tts is None:
         return Voice(words_per_sec=v.words_per_sec) if v.words_per_sec != 3.4 else Voice()
     return Voice(tts, **kw)
@@ -124,6 +127,7 @@ class UserConfig:
     benchmark: bool = False  # the evaluation setting: no background track, no sound bank, no random noises or asides
     aside_writer: str = "auto"
     behaviours: list | None = None  # row ids of behaviour/* rows, in order; None: the default library (noise, asides)
+    real_bed: bool = False  # continue a recorded first turn's own noise floor under the episode (realuser)
 
 
 @plugin("role", "user", config=UserConfig, refs={"source": (), "listener": (), "behaviours[]": (), **VOICE_REFS})
@@ -157,7 +161,7 @@ def user(ctx, cfg: UserConfig):
         scape = soundscape
         if per_task_bg:  # a background track only for tasks that define one
             scape = Soundscape(**{**cfg.soundscape, "background": ep is not None and "background" in ep.task.scenario})
-        return UserSim(source(ep) if is_factory(source) else source, voice=voice, timing=tt, interrupt=listener, stream=cfg.stream,
+        return UserSim(source(ep) if is_factory(source) else source, voice=voice, timing=tt, interrupt=listener, stream=cfg.stream, real_bed=cfg.real_bed,
                        agent_stream=cfg.listens_to, behaviors=beh if beh is not None else Behaviors(), soundscape=scape,
                        aside_writer=cfg.aside_writer, behaviours=behaviours)
     return make

@@ -309,10 +309,11 @@ class Listening(Behaviour):
                 # would say "mm-hmm" every time): else one from the language's sounds, seeded
                 text = st["rng"].choice([v for v in st["behaviors"].backchannels if v != last] or st["behaviors"].backchannels)
             turn = user._pack_clip(st, "backchannel", last) or UserTurn(text, kind="backchannel", expects="ignore")
-            st["last_backchannel"] = turn.text
-            frame = await user._emit(st, t, turn)
+            t0 = t + st["rng"].randint(*tt.backchannel_delay_ms)  # a reaction after the phrase end, not a reflex at it
+            frame = await user._emit(st, t0, turn)
+            st["last_backchannel"] = frame.data.text  # the sound actually said (the voice may have swapped the token)
             user._count(st, agent, "backchannel")
-            st["last_sound"] = t
+            st["last_sound"] = t0
             return [frame], frame.data.end
         return None
 
