@@ -159,7 +159,11 @@ are the fix; the assistant's stop is a hard cut of its clip (20 ms fade in the d
 "+0.6 dB at the cut" and is heard as a chopped word; two bugs surfaced and were fixed: `_speech_on` took a 20 ms pop at
 the start of the 8 kHz recording as speech (the lead became a 1.5 s "pause" and the rate halved; runs < 60 ms are now
 ignored), and `CannedAgent.min_words` counted words by spaces, so a Chinese barge-in could never make it yield (now
-`user.n_words`). GPU: 8 min 44 s (job 9275186).
+`user.n_words`). GPU: 8 min 44 s (job 9275186). Backchannel norms used in REALISM_METRICS.md: mean 329 ms (L1 German) / 475 ms (L1
+Italian) (Sbranna et al., *Linguistic Approaches to Bilingualism*), "yes" backchannels 349 ms, 248–534 ms (Krepsz 2022,
+Linguistica Silesiana 43); backchannels shorter, lower in pitch and intensity than agreements (Gravano & Hirschberg
+2011, *Computer Speech & Language*; Kholiavin & Mamushina on Russian); whisper-small transcribes the demo sounds as
+"You" (mm-hmm, 0.26 s), "Okay.", "嗯", "嗯".
 
 ## Open
 

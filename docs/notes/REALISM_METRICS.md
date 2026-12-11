@@ -85,6 +85,27 @@ once, then its pauses are squeezed to the speaker's own longest (≥ 0.3 s); eve
 microphone track the same numbers shift by a frame or two (the bed sits in the pauses), so a 0.62 s pause there
 against a 0.6 s limit is not a failure.
 
+## Listening sounds (backchannels)
+
+A backchannel is not a word said in full: the corpus studies agree it is short, lower in pitch and intensity than the
+same word used as an agreement, and it follows the speaker's phrase end by a reaction time. Proposed screens (bands
+provisional, from the literature cited in REAL_USER_AUDIO.md and from the 2026-12-11 duplex demos; to be replaced by
+measurements on recorded backchannels of the same speaker when we have them):
+
+| Metric | Definition | Band | Demo (Fun-CosyVoice3 clones) |
+|---|---|---|---|
+| duration | spoken span of the sound (`realuser.pace` span) | 0.2–0.6 s (means 329–475 ms, "yes" 248–534 ms) | "mm-hmm" 0.26, "嗯" 0.32, "哦" 0.30 ✓; **"okay" 1.06 s** ✗ |
+| level vs own speech | active level − the speaker's active level in the recording | −8 … 0 dB (lower, never louder) | −3.0, +0.8, +0.5 (borderline); **"okay" +1.4** ✗ |
+| pitch vs own speech | median F0 of the sound against the recording's 10th–90th percentile | inside the range, at or below the median | "嗯" 198 Hz, "哦" 204 Hz in 190–297 (below the 254 median ✓); en sounds too short for pyin |
+| onset after the phrase end | start − the agent's last phrase boundary before it | 0.1–0.7 s (a reaction, not a reflex) | **en 9 / 16 ms** (the gym emits at the decision point itself), **zh 2.0 / 3.1 s** (the point came up to `max_decision_gap_ms` after the boundary and was still labelled "boundary") ✗ |
+| wordness | onsets (syllables) in the sound vs the written token; a sound said as a full word has every syllable stressed | ≤ the token's syllables, no in-sound pause | "okay" 2 onsets over 1.06 s = said as a word |
+
+The clone's *timbre* on a sub-second sound cannot be read by ECAPA (0.5 s is below its reliable length); pitch range and
+level against the speaker's own recording are the usable proxies, and listening decides. What the demo shows is two
+timing defects in the gym itself (an immediate backchannel, and one labelled "at a boundary" seconds after it) and one
+synthesis defect (the one-word token said as a word); the first two are fixed in the turn-taking code, the third by a
+recorded sound of the speaker (`VoicePack`), a duration/level cap on `kind="backchannel"`, or a TTS instruction.
+
 ## Noise floor with several recordings
 
 With more than one real turn, each continuation is scored against the recording it continues: the gaps after real
