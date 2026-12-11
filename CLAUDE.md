@@ -18,6 +18,14 @@
   points (1–5) count, and a classifier probe decides what a trained agent could exploit. Never loop unfiltered gap
   audio; never read a noise floor from a fixed window; re-encode served media when the source changes (a stale mp3
   cost a day of listening in December 2026).
+- **No processing step is assumed to work on every recording; the trusted metrics decide when to adapt it.**
+  Phone µ-law, far-field, headset digital silence and a child's voice each broke a step that was fine on the
+  previous recordings (the "quietest frames" floor laid word decay 54 dB above the real floor on a tightly cut
+  headset clip, 2026-12-11). So: every new kind of recording goes through the full metric set *and* a listen before
+  its result is trusted; a metric outside its natural-variation band is a signal to add a branch or a check to the
+  pipeline (as `analyze` gained `bed = "silence"`), not to tune the threshold until it passes; and the metric set
+  itself is what we invest in, because it is what lets a method be adapted safely later. Keep the bands in
+  REALISM_METRICS.md current when a new recording kind widens them.
 - Clone TTS for the pilot: `examples/servers/cosyvoice3_speech.py` (Fun-CosyVoice3, OpenAI-style `/v1/audio/speech`
   with `ref_audio` / `ref_text`), run on a GPU node and pointed at via `IG_CLONE_URL`. Qwen3-TTS Base (the vLLM-Omni
   default) rated lowest of the open models by ear; Fun-CosyVoice3 and VoxCPM2 rated at the real-same-speaker level.

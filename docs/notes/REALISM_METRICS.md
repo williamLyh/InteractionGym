@@ -6,6 +6,12 @@ what each one can and cannot see, and the thresholds that came out of the 2026-1
 what is audible, with only gaps of two or more points (on 1–5) trusted; a metric that disagrees with a large gap is
 wrong, a metric that disagrees with a one-point gap is not informative either way.
 
+Second rule: **no processing step is universal; the metrics are what tell us when to adapt it.** Every new kind of
+recording (8 kHz phone, far-field, headset digital silence, a child) broke a step that was fine on the recordings
+before it. A metric outside its natural-variation band on a new recording is a signal to add a branch or a check to
+the pipeline, never to move the threshold until it passes; and the metric set, not any one processing method, is the
+thing to keep trustworthy, because it is what lets a method be changed safely.
+
 ## Voice (timbre)
 
 | Metric | How | Reads | Blind to |
