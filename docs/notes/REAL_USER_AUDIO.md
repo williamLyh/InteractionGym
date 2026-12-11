@@ -95,9 +95,12 @@ between real and synthetic turns.
 The user's clones were rated fine; the assistant's preset voice was heard as "unsteady in tempo". Measured on the
 demo's 30 assistant lines (`REALISM_METRICS.md`, speaking rate): the qwen3-tts-flash presets insert 0.6–0.9 s pauses
 inside long English sentences and their local rate varies more than the real speakers' (local-rate CV up to 0.32–0.51
-against a real 90th percentile of 0.26); the cosyvoice-v3-flash preset `longanyang` stays within the real range
-(max 0.21, pauses ≤ 0.46 s) and is the demo default (`ASST_VOICE`); a self-hosted Fun-CosyVoice3 cloning a clean
-preset clip is the no-API alternative, measured in the same table.
+against a real 90th percentile of 0.26); the cosyvoice-v3-flash presets `longanyang` (male, max 0.21, pauses
+≤ 0.46 s) and `longxiaochun_v3` (female, max 0.24, pauses ≤ 0.49 s) stay within the real range and are the demo
+defaults (`ASST_VOICE`, one male and one female, alternating over the speakers of a language); of the other female
+presets screened, `longanhuan` also passed (0.19 / 0.30), `longanwen_v3` and `longanli_v3` did not (English 0.31 /
+0.29 with 0.7–0.8 s pauses). A self-hosted Fun-CosyVoice3 cloning a clean preset clip is the no-API alternative,
+measured in the same table.
 
 ## Open
 

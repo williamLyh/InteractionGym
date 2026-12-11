@@ -60,7 +60,9 @@ Syllable onsets from the spectral-flux onset envelope (librosa `onset_strength`,
 
 Use: compare a candidate voice's local-rate CV maximum and pause count with the real speakers' 90th percentile; a voice
 above both on the same lines is the one heard as unsteady. On the demo lines (2026-12-11) qwen3-tts-flash Cherry /
-Serena / Ethan reached 0.32 / 0.51 / 0.29 with pauses to 0.8–1.0 s; cosyvoice-v3-flash `longanyang` 0.21 and 0.46 s.
+Serena / Ethan reached 0.32 / 0.51 / 0.29 with pauses to 0.8–1.0 s; cosyvoice-v3-flash `longanyang` (male) 0.21 and
+0.46 s, `longxiaochun_v3` (female) 0.24 and 0.49 s, `longanhuan` 0.30 and 0.42 s; `longanwen_v3` / `longanli_v3`
+0.31 / 0.31 with pauses to 0.84 s. Keep one passing voice of each gender as the defaults.
 
 ## Noise floor with several recordings
 

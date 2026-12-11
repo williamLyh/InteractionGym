@@ -8,8 +8,9 @@
   pause (`realuser.next_pause`), later new-topic recordings are placed by `realuser.RealTurns`, and the clone
   reference and the continued floor follow the latest recording (`Voice(latest_real=True)`, `SwitchingBackground`).
   Findings and open points: `docs/notes/REAL_USER_AUDIO.md`. A demo's assistant must speak inside the episode
-  (`CannedAgent(audio=...)`), never be dubbed afterwards; choose its preset voice by the speaking-rate screen in
-  REALISM_METRICS.md (qwen3-tts-flash presets were heard and measured as unsteady; cosyvoice-v3-flash `longanyang` not).
+  (`CannedAgent(audio=...)`), never be dubbed afterwards; choose its preset voices by the speaking-rate screen in
+  REALISM_METRICS.md and keep one male and one female as the defaults (cosyvoice-v3-flash `longanyang` /
+  `longxiaochun_v3` passed; the qwen3-tts-flash presets were heard and measured as unsteady).
 - **Evaluate with the metrics in `docs/notes/REALISM_METRICS.md`** (voice, noise seams, envelope screens,
   detectability), and treat every one of them as a screen, not a ranking: human ratings decide, only gaps of ≥ 2
   points (1–5) count, and a classifier probe decides what a trained agent could exploit. Never loop unfiltered gap
