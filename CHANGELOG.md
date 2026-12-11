@@ -52,7 +52,7 @@
   (`CLASS_SHARES`); the bed and the surroundings' events are levelled from it (`snr_regime`, `regime_offsets`; the
   user's own coughs do not move; events capped at +3 dB), recorded in `meta.env.background[].regime` and
   `meta.user.noise_offsets_db`. docs/FORMAT.md §4.2.
-- **More of the surroundings in the room** (RealEcho 970b055): a synthetic noise bed goes through the room's diffuse
+- **More of the surroundings in the room** (RealEcho d1cc5b2): a synthetic noise bed goes through the room's diffuse
   response (a recording, made in a room already, still goes in as it is); new noise labels `passerby`
   (`Behaviors.passerby_per_min`: someone walking through while talking, in a room along a path from the door and back)
   and `tv` (`Behaviors.playback_per_min`: a set playing speech or music from where it stands, through a small
