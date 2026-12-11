@@ -432,3 +432,20 @@ def test_tightly_cut_headset_recording_has_a_silent_floor_not_word_decay():
     assert rv.bed_kind == "silence" and rv.gated and rv.floor_dbfs < -90, (rv.bed_kind, rv.floor_dbfs)
     bed = realuser.continue_bed(rv, 2000, seed=1)
     assert dbfs(bed) < -80, dbfs(bed)
+
+
+def test_a_click_before_the_words_is_not_speech():
+    """A 20 ms pop at the start of a recording (an 8 kHz phone line opening) must not start the spoken span: the lead
+    silence would then be read as a 1.5 s in-sentence pause and the speaker's rate halved; nor is it kept by the trim."""
+    rng = np.random.default_rng(5)
+    words = _spaced_words(4, 300, 100)
+    click = rng.standard_normal(SR // 50) * 10 ** (-20 / 20)  # 20 ms at -20 dBFS
+    lead = rng.standard_normal(SR * 3 // 2) * 10 ** (-70 / 20)  # 1.5 s of faint room
+    w = np.array(words.samples, np.float32) / 32768
+    x = np.concatenate([click, lead, w])
+    audio = Audio(array("h", np.clip(np.round(x * 32768), -32768, 32767).astype(np.int16).tobytes()), SR)
+    text = "one two three four"
+    clean, popped = realuser.pace(words, text), realuser.pace(audio, text)
+    assert popped["pauses_ms"] == [] and abs(popped["span_ms"] - clean["span_ms"]) <= 40
+    assert abs(popped["units_per_s"] - clean["units_per_s"]) < 0.1 * clean["units_per_s"]
+    assert realuser.trim_to_speech(audio).dur_ms <= words.dur_ms + 400 + 40

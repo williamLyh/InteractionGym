@@ -13,6 +13,14 @@ from dataclasses import dataclass
 from ..core import AgentSpec, Chunk, Frame, Segment
 
 
+def _n_words(text: str) -> float:
+    """Spoken length as ``user.n_words`` counts it (CJK characters 1.5 to a word): a Chinese barge-in has no spaces, so
+    ``len(text.split())`` would make every one of them a one-word sound the agent neither yields to nor answers."""
+    from ..user import n_words
+
+    return n_words(text)
+
+
 @dataclass
 class _Heard:
     t0: int
@@ -26,7 +34,8 @@ class CannedAgent:
     yields after ``yield_after`` ms of the user talking over it.
 
     ``min_words`` makes it judge by what it actually heard: user sounds with fewer words
-    (a cough, "mm-hmm") neither make it yield nor get a reply. It never sees ``kind``.
+    (a cough, "mm-hmm"; CJK characters count 1.5 to a word as in ``user.n_words``) neither make it yield nor get a
+    reply. It never sees ``kind``.
 
     A text reply lasts ``n_words(text) / words_per_sec`` (CJK text counted by characters, ``user.n_words``). With
     ``audio`` (one ``Audio`` per reply, pre-rendered) the replies are spoken: each segment carries its audio and lasts
@@ -82,7 +91,7 @@ class CannedAgent:
                 h = self.user.setdefault(c.id, _Heard(c.t0, c.t0))
                 h.end, h.done, h.text = c.t0 + c.dur, h.done or c.last, h.text + c.text
         # with min_words, only what has sounded like words so far counts (a cough or "mm-hmm" never does)
-        heard = {k: h for k, h in self.user.items() if len(h.text.split()) >= self.min_words}
+        heard = {k: h for k, h in self.user.items() if _n_words(h.text) >= self.min_words}
         last_id = max(heard, key=lambda k: heard[k].t0, default=None)
         last = self.user.get(last_id)
 

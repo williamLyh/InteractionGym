@@ -282,16 +282,31 @@ def pace(audio: Audio, text: str, below_db: float = 22.0, min_pause_ms: int = 25
     return {"units_per_s": units / (span_ms / 1000), "pauses_ms": pauses, "span_ms": span_ms}
 
 
-def _speech_on(audio: Audio, below_db: float = 22.0) -> list[bool]:
+def _speech_on(audio: Audio, below_db: float = 22.0, min_run_ms: int = 60) -> list[bool]:
     """Frames within ``below_db`` of the loud-speech level (the frames within 20 dB of the loudest: a room imitated
-    at -38 dBFS must not pull the level down) and 6 dB over the floor: the words, not the room."""
+    at -38 dBFS must not pull the level down) and 6 dB over the floor: the words, not the room. A run shorter than
+    ``min_run_ms`` is a click or a pop, not a word (the one 20 ms frame at the start of an 8 kHz phone recording made
+    its 1.5 s of lead silence an in-sentence pause and halved the speaker's rate)."""
     lv = frame_levels(audio)
     speech = active_level(audio, floor_db=-20.0)
     if not lv or speech is None:
         return [False] * len(lv)
     floor = sorted(lv)[int(0.05 * (len(lv) - 1))]
     thr = max(speech - below_db, floor + 6.0)
-    return [v >= thr for v in lv]
+    on = [v >= thr for v in lv]
+    need = max(1, round(min_run_ms / FRAME_MS))
+    i = 0
+    while i < len(on):
+        if on[i]:
+            j = i
+            while j < len(on) and on[j]:
+                j += 1
+            if j - i < need:
+                on[i:j] = [False] * (j - i)
+            i = j
+        else:
+            i += 1
+    return on
 
 
 def trim_to_speech(audio: Audio, lead_ms: int = 150, tail_ms: int = 250, below_db: float = 22.0) -> Audio:
