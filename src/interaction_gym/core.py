@@ -423,23 +423,28 @@ def _mix(env: "Env", segs, a: int, b: int):
 
 def _not_under_real(bg: "Background", segs, a: int, b: int, sr: int, n: int, fade_ms: int = 120):
     """For a background that continues a real recording's own noise (``spec.under_real == "mute"``): per-sample weights
-    for [a, b) that fade it out under every ``source == "real"`` segment (the recording carries its noise already),
-    with raised-cosine ramps of ``fade_ms`` outside the segment. None: no such background or no real segment near."""
+    for [a, b) that mute it under every ``source == "real"`` segment (the recording carries its noise already), with
+    raised-cosine ramps of ``fade_ms`` *inside* the segment's edges: the bed hands over to the recording's own floor
+    while both sound (a brief +3 dB at most), never a hole beside the recording — ramps outside the segment left a
+    100 ms dip 15 dB under the floor before and after every real turn. None: no such background or no real segment."""
     if not (bg.spec and bg.spec.get("under_real") == "mute"):
         return None
-    real = [s for s in segs if getattr(s, "source", None) == "real" and s.t0 - fade_ms < b and s.end + fade_ms > a]
+    real = [s for s in segs if getattr(s, "source", None) == "real" and s.t0 < b and s.end > a]
     if not real:
         return None
     w = [1.0] * n
     for s in real:
+        f = min(fade_ms, max((s.end - s.t0) / 2, 1))
         for i in range(n):
             t = a + i * 1000 / sr
-            if s.t0 <= t < s.end:
+            if not (s.t0 <= t < s.end):
+                continue
+            if t < s.t0 + f:
+                w[i] = min(w[i], 0.5 + 0.5 * math.cos(math.pi * (t - s.t0) / f))
+            elif t >= s.end - f:
+                w[i] = min(w[i], 0.5 + 0.5 * math.cos(math.pi * (s.end - t) / f))
+            else:
                 w[i] = 0.0
-            elif s.t0 - fade_ms <= t < s.t0:
-                w[i] = min(w[i], 0.5 - 0.5 * math.cos(math.pi * (s.t0 - t) / fade_ms))
-            elif s.end <= t < s.end + fade_ms:
-                w[i] = min(w[i], 0.5 - 0.5 * math.cos(math.pi * (t - s.end) / fade_ms))
     return w
 
 
