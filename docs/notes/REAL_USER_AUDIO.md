@@ -78,14 +78,33 @@ between real and synthetic turns.
   real turns (`Background.spec.under_real = "mute"`); reported as `meta.env.background[].type = "real_turn"` and
   `meta.user.real_turn` (floor, speech level, SNR, gated).
 - In a room, segments with `source == "real"` are added to the microphone as they are.
+- Several recordings in one episode (`realuser.RealTurns`): the clone reference is always the **latest** real turn with
+  enough words (`Voice(latest_real=True)`, default; `meta.user.voice.clone.reference = "latest real turn"`), so the
+  clones after a new-topic recording follow its voice, microphone and room, and the continued bed switches to that
+  recording's own floor from its start (`core.SwitchingBackground`; `meta.env.background[].switches`,
+  `meta.user.real_turn.later`). Before this the second recording's own floor sat 3–8 dB from the first one's and every
+  seam around it stepped by that much; with the switch each seam is again within ±2 dB of the floor it continues.
+- A recording talked over stops at the next pause (`realuser.next_pause`), the user then goes on in the cloned voice
+  or with a new recording, never with the rest of the cut one.
+- The demo's canned agent speaks (`CannedAgent(audio=[...])`): its turn lasts as long as its clip, so the user answers
+  after it has finished; a text-only canned agent now times CJK replies by characters (`user.n_words`) — before,
+  a Chinese sentence counted as one "word" of 0.3 s and the dubbed assistant overlapped the user's next turn.
+
+### The assistant's voice (demo listening versions)
+
+The user's clones were rated fine; the assistant's preset voice was heard as "unsteady in tempo". Measured on the
+demo's 30 assistant lines (`REALISM_METRICS.md`, speaking rate): the qwen3-tts-flash presets insert 0.6–0.9 s pauses
+inside long English sentences and their local rate varies more than the real speakers' (local-rate CV up to 0.32–0.51
+against a real 90th percentile of 0.26); the cosyvoice-v3-flash preset `longanyang` stays within the real range
+(max 0.21, pauses ≤ 0.46 s) and is the demo default (`ASST_VOICE`); a self-hosted Fun-CosyVoice3 cloning a clean
+preset clip is the no-API alternative, measured in the same table.
 
 ## Open
 
-- Interruptions: a recording cannot react to a barge-in. Policy to implement: cut it at the next word boundary (ASR
-  word timestamps) and let the simulator continue in the cloned voice with the prefix text in its context; keep a
-  share of users who talk through. The rest of the recording is discarded; its text is known to the LLM.
-- Later real turns: any new-topic user turn can be another recording of the same speaker (SLURP / MAGICDATA have
-  dozens per speaker); needs a source that places them and tells the LLM the topic changed.
+- Interruptions: the cut is at an energy pause, not an ASR word boundary; the LLM is not told which words were heard
+  (`heard_text` is proportional). A share of users who talk through a barge-in is not modelled for recordings.
+- Later real turns: `RealTurns` places them at fixed indexes; an `LLMSource` is not told the topic changed beyond the
+  recording's text appearing as the user's turn.
 - Leveling: recorded turns are not levelled; cloned turns are matched to them, so an episode's level follows the
   recording, not `SPEECH_DBFS`. Fine for the pilot; the SNR regime is off for such tasks anyway (the recording's own
   floor is the background).

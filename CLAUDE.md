@@ -5,8 +5,11 @@
 - A recorded user turn in a simulated episode goes through `interaction_gym.realuser`: the recording is the clone
   reference (never denoise it), cloned turns are matched to its colour and level (`Voice(match_real=True)`), its own
   noise floor is continued under the episode (`UserSim(real_bed=True)`), a recording talked over is cut at the next
-  pause (`realuser.next_pause`), later new-topic recordings are placed by `realuser.RealTurns`. Findings and open
-  points: `docs/notes/REAL_USER_AUDIO.md`.
+  pause (`realuser.next_pause`), later new-topic recordings are placed by `realuser.RealTurns`, and the clone
+  reference and the continued floor follow the latest recording (`Voice(latest_real=True)`, `SwitchingBackground`).
+  Findings and open points: `docs/notes/REAL_USER_AUDIO.md`. A demo's assistant must speak inside the episode
+  (`CannedAgent(audio=...)`), never be dubbed afterwards; choose its preset voice by the speaking-rate screen in
+  REALISM_METRICS.md (qwen3-tts-flash presets were heard and measured as unsteady; cosyvoice-v3-flash `longanyang` not).
 - **Evaluate with the metrics in `docs/notes/REALISM_METRICS.md`** (voice, noise seams, envelope screens,
   detectability), and treat every one of them as a screen, not a ranking: human ratings decide, only gaps of ≥ 2
   points (1–5) count, and a classifier probe decides what a trained agent could exploit. Never loop unfiltered gap

@@ -46,6 +46,29 @@ errors) or the RMS of a bursty sample (burst-inflated). Use the median 50 ms fra
 Pitch (median F0), bandwidth (HF/LF energy ratio) and both speaker-embedding metrics did **not** catch the
 cut-word-endings failure; the two envelope screens did.
 
+## Speaking rate (assistant and user TTS)
+
+Syllable onsets from the spectral-flux onset envelope (librosa `onset_strength`, 64 mels to 4 kHz, peaks with a
+0.08 s wait), on the trimmed utterance.
+
+| Metric | Definition | Real speakers (demo recordings) | Reads |
+|---|---|---|---|
+| rate | characters (zh) or words (en) per second | en 1.2–2.3 words/s (far-field, slow), zh 2.9–4.8 chars/s | too fast / too slow for the persona |
+| inter-onset CV | std / mean of onset intervals under 0.6 s | 0.27–0.57 | rhythm; natural speech is itself irregular, so only extremes matter |
+| local-rate CV | std / mean of onsets per 1 s window, 0.5 s hop | median 0.13 (en) / 0.18 (zh), 90th pct 0.26 / 0.33 | the "unsteady tempo" a listener hears: a sentence that rushes, then drags |
+| in-sentence pauses | pauses ≥ 0.25 s inside the utterance (30 dB under the 90th-percentile level) | en 0; zh 0.8 per clip, up to 1.1 s | TTS inserting a breath after every clause |
+
+Use: compare a candidate voice's local-rate CV maximum and pause count with the real speakers' 90th percentile; a voice
+above both on the same lines is the one heard as unsteady. On the demo lines (2026-12-11) qwen3-tts-flash Cherry /
+Serena / Ethan reached 0.32 / 0.51 / 0.29 with pauses to 0.8–1.0 s; cosyvoice-v3-flash `longanyang` 0.21 and 0.46 s.
+
+## Noise floor with several recordings
+
+With more than one real turn, each continuation is scored against the recording it continues: the gaps after real
+turn *k* up to real turn *k+1* against turn *k*'s own speech-free material (`beds[]` in the demo metrics). Scoring the
+gaps after a second recording against the first recording's floor measures the two recordings' difference, not the
+seam.
+
 ## Detectability
 
 Leave-one-speaker-out logistic regression, real vs synthetic turns of the *same speaker saying the same sentence*:

@@ -22,6 +22,10 @@
   around an `LLMSource` / `ScriptSource` (never as a barge-in); `examples/servers/cosyvoice3_speech.py` serves
   Fun-CosyVoice3 in the gym's cloning dialect; `examples/real_user_pilot.py` runs one real-first-turn episode.
   Metric definitions and thresholds: docs/notes/REALISM_METRICS.md.
+  With several recordings in an episode the clone reference follows the **latest** real turn (`Voice(latest_real=True)`,
+  default) and the continued bed switches to that recording's own floor from its start (`core.SwitchingBackground`,
+  `meta.env.background[].switches`, `meta.user.real_turn.later`). `CannedAgent(audio=[...])` speaks pre-rendered
+  replies for exactly their length; a text-only canned agent times CJK replies by characters (was one "word").
 - **Loudness regime** (`Soundscape(snr="buckets")`, `--set 'user.soundscape={"snr": "buckets"}'`, `task.scenario["snr"]`;
   off by default): one total SNR of everything that is not the user, drawn per episode from the distribution a
   production duplex-training mix uses (`soundscape.SNR_BUCKETS`: mostly 5-10 dB under the voice, one call in eight 3-5 dB;

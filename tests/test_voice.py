@@ -66,7 +66,7 @@ def test_later_turns_are_cloned_from_the_first():
     render_all(v, ["Hello there, is this the pharmacy?", "mm-hmm", "Are you open on Sunday?"])
     assert [c["text"] for c in tts.calls] == ["Hello there, is this the pharmacy?"]
     assert all(c["ref"] and c["ref_text"] == "Hello there, is this the pharmacy?" for c in clone.calls) and len(clone.calls) == 2
-    assert v.profile(TASK)["clone"]["reference"] == "first turn"
+    assert v.profile(TASK)["clone"]["reference"] == "latest real turn"
 
 
 def test_style_modes():

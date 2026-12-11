@@ -321,6 +321,44 @@ class Background:
         return out
 
 
+@dataclass(frozen=True)
+class SwitchingBackground(Background):
+    """A looped ``Background`` whose track is replaced from a point in time on (``switch``): a recording's own noise
+    floor continued under the episode, then another recording's once that one has played (``UserSim`` with
+    ``real_bed`` and several real turns). ``pieces``: ``[(start_ms, audio)]`` after the initial ``audio``; a switch is
+    recorded in ``spec["switches"]`` for the trajectory. Switch *at the start* of the real turn that brings the new
+    noise: the bed is muted under it anyway, so the new piece is in place whenever that turn ends."""
+
+    pieces: list = field(default_factory=list)
+
+    def switch(self, at_ms: int, audio: Any, spec: dict | None = None) -> None:
+        self.pieces.append((at_ms, audio))
+        if self.spec is not None:
+            self.spec.setdefault("switches", []).append({"at": at_ms, **(spec or {})})
+
+    def slice(self, a: int, b: int):
+        sr, n = self.audio.sr, round((b - a) * self.audio.sr / 1000)
+        out = [0] * n
+        g = 10 ** (self.gain_db / 20)
+        pieces = [(0, self.audio.samples)] + [(s, au.samples) for s, au in sorted(self.pieces, key=lambda x: x[0])]
+        for i in range(n):
+            t = a + i * 1000 / sr
+            if t < self.start_time or (self.end_time is not None and t >= self.end_time):
+                continue
+            start, src = pieces[0]
+            for s0, au in pieces[1:]:
+                if t >= s0:
+                    start, src = s0, au
+            if not src:
+                continue
+            j = round((t - start + self.offset_ms) * sr / 1000)
+            if self.loop:
+                j %= len(src)
+            if 0 <= j < len(src):
+                out[i] = src[j] * g
+        return out
+
+
 class _PolicyPort(Node):
     """The env side of the agent session: collects what the agent may observe and
     assembles the agent's streamed output chunks into segments. Lives inside the

@@ -22,7 +22,7 @@ from dataclasses import asdict, dataclass, replace
 
 from .audio import Audio, normalize_level, trim_silence
 from .clients import Speech, TextGen, describe
-from .core import Frame, Node, Segment, Task
+from .core import Frame, Node, Segment, SwitchingBackground, Task
 from .soundscape import EVENT_RATES, RECORDED_ONLY
 
 STOP = "###STOP###"
@@ -341,9 +341,10 @@ class Voice:
     def __init__(self, speech: Speech | None = None, voice: str = "default", words_per_sec: float = WORDS_PER_SEC,
                  voices: list[dict] | None = None, clone: Speech | bool | None = None, ref_min_words: int = 3,
                  ref_max_ms: int = 29_000, style: str | None = "neutral", leveling: Leveling | None = Leveling(), seed: bool = True,
-                 match_real: bool = True):
+                 match_real: bool = True, latest_real: bool = True):
         self.speech = speech
         self.match_real = match_real  # cloned turns take a real reference's colour, level and edges (``realuser.match``)
+        self.latest_real = latest_real  # every later real recording of the speaker (with enough words) replaces the reference
         self.voice = voice
         self.wps = words_per_sec
         self.voices = voices
@@ -397,7 +398,7 @@ class Voice:
         if self.instructions(task):
             out["instructions"] = self.instructions(task)
         if self.clone is not None:
-            out["clone"] = {"tts": describe(self.clone), "reference": "first turn"}
+            out["clone"] = {"tts": describe(self.clone), "reference": "latest real turn" if self.latest_real else "first turn"}
         if self.leveling is not None:
             out["leveling"] = self.leveling.describe() | {"offset_db": self.leveling.offset(task, speaker)}
         if self.seed:
@@ -407,10 +408,13 @@ class Voice:
     def reference(self, seg: Segment, ref: tuple | None) -> tuple | None:
         """The episode's voice reference after ``seg``: the first segment with real words and audio, as ``(audio, text,
         real)`` — ``real`` is the recording's profile (``realuser.RealVoice``) when the segment is a real recording and
-        ``match_real`` is on, else None."""
-        if ref is not None or self.clone is None or not isinstance(seg.data, Audio):
+        ``match_real`` is on, else None. With ``latest_real``, a later *real* recording with enough words takes over:
+        the clones then follow the speaker's most recent recording (its voice, and its microphone and room)."""
+        if self.clone is None or not isinstance(seg.data, Audio):
             return ref
-        if n_words(seg.text or "") < self.ref_min_words:
+        if ref is not None and not (self.latest_real and seg.source == "real" and n_words(seg.text or "") >= self.ref_min_words):
+            return ref
+        if ref is None and n_words(seg.text or "") < self.ref_min_words:
             return None
         return self.make_reference(seg.data, seg.text, real=seg.source == "real")
 
@@ -1310,6 +1314,7 @@ class UserSim(Node):
         self.soundscape = Soundscape() if soundscape is None else soundscape
         self._regimes: dict[str, dict | None] = {}  # task id -> the episode's loudness regime, drawn by ``background``
         self._real: dict[str, dict] = {}  # task id -> the recorded first turn's profile, read by ``background``
+        self._beds: dict[str, object] = {}  # task id -> the continued bed (``core.SwitchingBackground``), until ``init_state``
         self.real_bed = real_bed
         llm = getattr(source, "llm", None)
         self.aside_writer = (AsideWriter(llm) if llm is not None else None) if aside_writer == "auto" else aside_writer
@@ -1349,6 +1354,7 @@ class UserSim(Node):
                 st["ref"] = self.voice.make_reference(rec[0], rec[1], real=True)
         if task.id in self._real:
             st["real_turn"] = self._real.pop(task.id)
+        st["bed"] = self._beds.pop(task.id, None)
         return st
 
     def _pack_clip(self, st, kind: str, last: str | None = None) -> UserTurn | None:
@@ -1452,7 +1458,25 @@ class UserSim(Node):
         self._real[task.id] = {**rv.describe(), "matched": self.voice.match_real}
         spec = {"type": "real_turn", "level_dbfs": round(rv.floor_dbfs, 1), "snr_db": round(rv.speech_dbfs - rv.floor_dbfs, 1),
                 "source": "real_turn", "from": "first turn", "under_real": "mute", **rv.describe()}
-        return spec, Background(bed, loop=True, spec=spec)
+        bg = self._beds[task.id] = SwitchingBackground(bed, loop=True, spec=spec)
+        return spec, bg
+
+    def _switch_bed(self, st, seg: Segment) -> None:
+        """A later real recording has its own noise floor: from its start on, that is the bed under the episode
+        (``SwitchingBackground.switch``; the real turn itself carries its noise, the bed is muted under it)."""
+        bg = st.get("bed")
+        if bg is None or not isinstance(seg.data, Audio):
+            return
+        from .realuser import analyze, continue_bed
+
+        rv = analyze(seg.data)
+        seed = int(hashlib.sha256(f"{st['erng_base']}:realbed:{seg.id}".encode()).hexdigest(), 16) % 2 ** 31
+        bed = continue_bed(rv, 60_000, seed=seed)
+        if bed.sr != bg.audio.sr:
+            bed = bed.resample(bg.audio.sr)
+        bg.switch(seg.t0, bed, {"turn": seg.id, **rv.describe()})
+        if st.get("real_turn") is not None:
+            st["real_turn"].setdefault("later", []).append({"turn": seg.id, "at": seg.t0, **rv.describe()})
 
     def profile(self, task: Task) -> dict:
         if self.interrupt is None:
@@ -1590,6 +1614,8 @@ class UserSim(Node):
         frame = await self._emit(st, t0, turn, sid=f"u{st['uid']}")
         seg = frame.data
         st["ref"] = self.voice.reference(seg, st.get("ref"))
+        if seg.source == "real" and st["uid"] > 0:  # another recording of the speaker: its room is now the episode's
+            self._switch_bed(st, seg)
         st["uid"] += 1
         tt = st["timing"]
         if tt.nudge_sigma > 0:  # how long this user waits for an answer to this turn before speaking again

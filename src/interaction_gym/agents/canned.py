@@ -26,7 +26,11 @@ class CannedAgent:
     yields after ``yield_after`` ms of the user talking over it.
 
     ``min_words`` makes it judge by what it actually heard: user sounds with fewer words
-    (a cough, "mm-hmm") neither make it yield nor get a reply. It never sees ``kind``."""
+    (a cough, "mm-hmm") neither make it yield nor get a reply. It never sees ``kind``.
+
+    A text reply lasts ``n_words(text) / words_per_sec`` (CJK text counted by characters, ``user.n_words``). With
+    ``audio`` (one ``Audio`` per reply, pre-rendered) the replies are spoken: each segment carries its audio and lasts
+    exactly as long as it does, so the user hears, and may interrupt, the real thing."""
 
     def __init__(
         self,
@@ -38,8 +42,11 @@ class CannedAgent:
         reply_after: int = 300,
         words_per_sec: float = 3.4,
         min_words: int = 0,
+        audio: list | None = None,
     ):
-        self.replies, self.spec, self.streaming = replies, spec, streaming
+        if audio is not None and len(audio) != len(replies):
+            raise ValueError(f"{len(audio)} audio clips for {len(replies)} replies")
+        self.replies, self.spec, self.streaming, self.audio = replies, spec, streaming, audio
         self.yield_after, self.reply_after, self.wps = yield_after, reply_after, words_per_sec
         self.min_words = min_words
         self.user: dict[str, _Heard] = {}
@@ -49,7 +56,15 @@ class CannedAgent:
 
     def describe(self) -> dict:
         """``meta.agent``."""
-        return {"name": "CannedAgent", "kind": "text", "replies": len(self.replies), "streaming": self.streaming}
+        return {"name": "CannedAgent", "kind": "audio" if self.audio else "text", "replies": len(self.replies), "streaming": self.streaming}
+
+    def _reply(self, n: int, t: int) -> Segment:
+        from ..user import n_words
+
+        text = self.replies[n]
+        if self.audio is not None:
+            return Segment(f"a{n}", t, self.audio[n].dur_ms, self.audio[n], text=text)
+        return Segment(f"a{n}", t, round(n_words(text) / self.wps * 1000), text)
 
     def _speaking(self, t: int) -> bool:
         return self.plan is not None and t < self.stop_at
@@ -57,7 +72,7 @@ class CannedAgent:
     def _next_chunk(self, t: int) -> list[Frame]:
         b = min(t + self.spec.chunk_ms, self.stop_at)
         seg = self.plan
-        c = Chunk(seg.id, t, b - t, seg.play(t, b), seg.play(t, b), first=t == seg.t0, last=b == seg.end)
+        c = Chunk(seg.id, t, b - t, seg.play(t, b), seg.heard_text(b)[len(seg.heard_text(t)):], first=t == seg.t0, last=b == seg.end)
         return [Frame(self.spec.out, t, c)]
 
     def act(self, t: int, obs: list[Frame]) -> list[Frame]:
@@ -81,8 +96,7 @@ class CannedAgent:
         n = len(self.answered)
         if last is not None and last.done and last_id not in self.answered and t - last.end >= self.reply_after and n < len(self.replies):
             self.answered.add(last_id)
-            text = self.replies[n]
-            self.plan = Segment(f"a{n}", t, round(len(text.split()) / self.wps * 1000), text)
+            self.plan = self._reply(n, t)
             self.stop_at = self.plan.end
             return self._next_chunk(t) if self.streaming else [Frame(self.spec.out, t, self.plan)]
         return []

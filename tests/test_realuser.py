@@ -249,3 +249,96 @@ def test_talked_over_recording_stops_at_a_word_boundary():
     u0 = [t for t in ep["turns"] if t["role"] == "user"][0]
     assert u0["source"] == "real" and 1180 <= u0["end_time"] <= 1300  # cut in the pause, not mid-word at 800 ms
     assert u0.get("unsaid")  # the rest of its words are known to be unsaid
+
+
+def test_latest_real_recording_becomes_the_reference_and_the_bed():
+    """Two recordings with different floors: clones after the second follow it, and so does the bed under the episode."""
+    import asyncio
+
+    from interaction_gym import AgentSpec, Env, Task
+    from interaction_gym.agents import CannedAgent
+    from interaction_gym.clients import FakeSpeech
+    from interaction_gym.core import SwitchingBackground
+    from interaction_gym.traj import episode
+    from interaction_gym.user import ResponseDelay, ScriptSource, TurnTaking, UserSim, Voice
+
+    quiet, loud = recording(floor_dbfs=-50.0, seed=1), recording(floor_dbfs=-30.0, seed=2)
+    sp = AgentSpec(chunk_ms=100, audio="user.audio", sr=SR)
+    src = realuser.RealTurns(ScriptSource(["second turn with enough words", "fourth turn with enough words"]),
+                             [{"audio": quiet, "text": "first words then more"}, {"audio": loud, "text": "third words then more"}])
+    voice = Voice(FakeSpeech(sr=SR), clone=FakeSpeech(sr=SR))
+    user = UserSim(src, voice=voice, listener=None, interrupt=None, behaviours=[],
+                   timing=TurnTaking(response_delay=ResponseDelay(), yield_after_ms=None, nudge_after_ms=10_000), real_bed=True)
+    env = Env({"user": user}, sp, max_ms=25_000, end_idle_ms=2000)
+    agent = CannedAgent(["one.", "two.", "three.", "four."], sp, reply_after=300)
+    refs = []
+
+    async def main():
+        obs, mic = await env.reset(Task(id="two-recs", scenario={}), seed=0), []
+        while not env.done and not env.truncated:
+            obs, _, _ = await env.step(agent.act(env.t, obs))
+            mic += [f.data for f in obs if f.stream == "user.audio"]
+            st = env.sim.states["user"] if hasattr(env.sim, "states") else None
+            if st is not None and st.get("ref") is not None and (not refs or refs[-1] is not st["ref"]):
+                refs.append(st["ref"])
+        out = mic[0]
+        for m in mic[1:]:
+            out = out + m
+        return episode(env, "e"), out
+
+    ep, mic = asyncio.run(main())
+    users = [t for t in ep["turns"] if t["role"] == "user"]
+    assert [t["source"] for t in users] == ["real", "synth", "real", "synth"]
+    bg = [b for b in ep["meta"]["env"]["background"] if b.get("type") == "real_turn"]
+    assert len(bg) == 1 and len(bg[0]["switches"]) == 1 and bg[0]["switches"][0]["turn"] == users[2]["id"]
+    assert bg[0]["switches"][0]["at"] == users[2]["start_time"]
+    assert isinstance(env.background[0], SwitchingBackground) and len(env.background[0].pieces) == 1
+    # the bed after the second recording sits at its floor, not the first one's
+    gap1 = _rms_db(mic, users[0]["end_time"] + 400, users[1]["start_time"] - 100) if users[1]["start_time"] - users[0]["end_time"] > 600 else None
+    gap2 = _rms_db(mic, users[2]["end_time"] + 400, users[3]["start_time"] - 100)
+    assert abs(gap2 - (-30.0)) < 4.0, gap2
+    if gap1 is not None:
+        assert abs(gap1 - (-50.0)) < 4.0, gap1
+    assert ep["meta"]["user"]["real_turn"]["later"][0]["turn"] == users[2]["id"]
+
+
+def test_voice_reference_follows_the_latest_real_turn_only_with_words():
+    from interaction_gym.clients import FakeSpeech
+    from interaction_gym.core import Segment
+    from interaction_gym.user import Voice
+
+    a, b = recording(seed=1), recording(floor_dbfs=-30.0, seed=2)
+    v = Voice(FakeSpeech(sr=SR), clone=FakeSpeech(sr=SR))
+    ref = v.reference(Segment("u0", 0, a.dur_ms, a, text="first words then more", source="real"), None)
+    assert ref is not None and ref[2] is not None and abs(ref[2].floor_dbfs - (-40.0)) < 4
+    same = v.reference(Segment("u1", 5000, 1000, Audio.silence(1000, SR), text="synth words here", source="synth"), ref)
+    assert same is ref
+    short = v.reference(Segment("u2", 7000, b.dur_ms, b, text="ok", source="real"), ref)
+    assert short is ref  # too few words to be a clone reference
+    new = v.reference(Segment("u3", 9000, b.dur_ms, b, text="third words then more", source="real"), ref)
+    assert new is not ref and abs(new[2].floor_dbfs - (-30.0)) < 4
+    fixed = Voice(FakeSpeech(sr=SR), clone=FakeSpeech(sr=SR), latest_real=False)
+    assert fixed.reference(Segment("u3", 9000, b.dur_ms, b, text="third words then more", source="real"), ref) is ref
+
+
+def test_canned_agent_times_cjk_by_characters_and_can_speak_audio():
+    from interaction_gym import AgentSpec
+    from interaction_gym.agents import CannedAgent
+    from interaction_gym.core import Chunk, Frame
+
+    sp = AgentSpec(chunk_ms=100, audio="user.audio", sr=SR)
+    heard = [Frame("user.speech", 0, Chunk("u0", 0, 1000, Audio.silence(1000, SR), "调暗一点", first=True, last=True))]
+    text = CannedAgent(["好的，客厅的灯已经调暗了。"], sp, reply_after=0)
+    text.act(0, heard)
+    seg = text.act(1000, [])[0].data
+    assert 1500 <= seg.dur <= 3500, seg.dur  # 11 characters at a few per second, not one "word" of 294 ms
+    clip = Audio.silence(2345, SR)
+    spoken = CannedAgent(["好的，客厅的灯已经调暗了。"], sp, reply_after=0, audio=[clip])
+    spoken.act(0, heard)
+    seg = spoken.act(1000, [])[0].data
+    assert seg.dur == 2345 and seg.data is clip and seg.text == "好的，客厅的灯已经调暗了。"
+    assert spoken.describe()["kind"] == "audio"
+    streaming = CannedAgent(["好的，客厅的灯已经调暗了。"], sp, reply_after=0, audio=[clip], streaming=True)
+    streaming.act(0, heard)
+    c = streaming.act(1000, [])[0].data
+    assert isinstance(c, Chunk) and c.first and c.dur == 100 and isinstance(c.data, Audio) and len(c.text) >= 0
