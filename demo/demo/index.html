@@ -187,7 +187,7 @@ button svg { width: 16px; height: 16px; flex: none; fill: none; stroke: currentC
     <label class="lab">Speed <select id="speed">
       <option value="0.25">0.25×</option><option value="0.5">0.5×</option><option value="1" selected>1×</option><option value="2">2×</option><option value="4">4×</option></select></label>
     <label class="lab" title="As recorded: every service takes its measured wall-clock time. Natural audio speed: simulated time never runs faster than playback, so speech stays audible, but every hold still lasts its measured time. Simulated time only: the conversation as the parties heard it, holds skipped.">Pace <select id="pace">
-<option value="real">as recorded</option><option value="listen" selected>natural audio speed</option><option value="sim">simulated time only (holds skipped)</option></select></label>
+<option value="real">as recorded</option><option value="listen">natural audio speed</option><option value="sim" selected>simulated time only (holds skipped)</option></select></label>
     <div class="scrub"><input id="scrub" type="range" min="0" max="10000" step="1" value="0" aria-label="Position in the episode, in real (wall-clock) seconds"><output id="scrubout" for="scrub">0.0 / 0.0 s real</output></div>
   </div>
   <p class="hint" id="hint" hidden><span>At the recorded pace the simulation often runs several times faster than real time, so speech plays sped up or drops out.</span><button type="button" id="tolisten">Listen at natural speed</button></p>
@@ -355,7 +355,7 @@ function prepare(e) {
 }
 
 // ---------------------------------------------------------------- recorded clock
-let w = 0, simT = 0, playing = true, speed = 1, pace = "listen", lastTs = null, endHold = 0;
+let w = 0, simT = 0, playing = true, speed = 1, pace = "sim", lastTs = null, endHold = 0;
 function seg(wq) {                          // index of the trace segment containing wall time wq
   const tr = E.trace; let lo = 0, hi = tr.length - 1;
   if (wq <= tr[0][0]) return 0;

@@ -14,7 +14,9 @@
   `min_words`, counted CJK-aware). A demo's assistant must speak inside the episode
   (`CannedAgent(audio=...)`), never be dubbed afterwards; choose its preset voices by the speaking-rate screen in
   REALISM_METRICS.md and keep one male and one female as the defaults (cosyvoice-v3-flash `longanyang` /
-  `longxiaochun_v3` passed; the qwen3-tts-flash presets were heard and measured as unsteady).
+  `longxiaochun_v3` passed; the qwen3-tts-flash presets were heard and measured as unsteady). A cascaded agent's TTS goes
+  through `agents.speech.SteadySpeech` (one preset voice, one seed per call, levelled, paced like its first reply): the
+  assistant must not change voice or pace between replies, and must not clone a real voice.
 - **Evaluate with the metrics in `docs/notes/REALISM_METRICS.md`** (voice, noise seams, envelope screens,
   detectability), and treat every one of them as a screen, not a ranking: human ratings decide, only gaps of ≥ 2
   points (1–5) count, and a classifier probe decides what a trained agent could exploit. Never loop unfiltered gap

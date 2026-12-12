@@ -45,6 +45,10 @@
 - The `realuser` extra (numpy) is optional again: without it a recorded first turn is cloned from unmatched (a
   `RuntimeWarning`, not an `ImportError`; CI on main without the extra had 17 failures), `real_bed` is off for the
   episode, and `squeeze_pauses` is plain Python. The dev group installs numpy so the tests cover the extra.
+- **A steady preset voice for an agent's TTS** (`agents.speech.SteadySpeech`, a `Speech` wrapper): one sampling seed per
+  call, every reply trimmed and brought to one level, and a pace screen against the call's first reply (re-synthesize
+  with the next seed, then squeeze long pauses) — the user simulator's recipe minus the cloning. A cascaded agent sending
+  each reply as an independent request drifted within one call (median F0 128–171 Hz, rate 2.4–4.7 units/s, level ±2.5 dB).
 - A clone's words are told from the room it imitates by the reference recording's own signal-to-noise ratio
   (`Voice._below_db`: min(22, SNR − 3) dB under the loud level, never under 8) for the trim and for the span of a
   listening sound; on a far-field reference the imitated room passed the fixed 22 dB as speech.
