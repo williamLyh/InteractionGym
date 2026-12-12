@@ -169,7 +169,7 @@ button svg { width: 16px; height: 16px; flex: none; fill: none; stroke: currentC
     <div class="titlerow"><h1>InteractionGym</h1><span class="tag">Demo release · v0.1</span><a class="tag" href="https://github.com/williamLyh/InteractionGym">Code on GitHub</a></div>
     <p class="tagline">Interactive demo · a closed-loop simulation environment for full-duplex spoken agents</p>
   </header>
-  <p class="sub">Six recorded episodes, replayed with each service's measured wall-clock time. Simulated time advances only once every component has responded, so the clock holds while the user simulator, a tool or a model is working and otherwise runs faster than real time.</p>
+  <p class="sub">Six recorded episodes, replayed with each service's measured wall-clock time. Simulated time advances only once every component has responded, so the clock holds while the user simulator, a tool or a model is working and otherwise runs faster than real time. For listening, the microphone track (the room, as the agent heard it) is turned down 14 dB while only the assistant speaks, so its voice plays clean; the recording itself is unchanged.</p>
   <div class="eps" role="group" aria-label="Episode">
     <button type="button" data-ep="a" aria-pressed="true">A · MiniCPM-o 4.5, full duplex<small>online user simulator, no tools</small></button>
     <button type="button" data-ep="b" aria-pressed="false">B · Cascaded agent with tools<small>FD-Bench v3 recording, then the simulator</small></button>
@@ -743,7 +743,17 @@ function setMuteLabel() {
   b.title = muted ? "Turn on the recorded audio" : "Mute the recorded audio";
   $("hint").hidden = muted || pace !== "real";
 }
+// The microphone track carries the room (the user's background and noises) throughout; for listening it is turned down
+// while only the assistant speaks, so the assistant's voice is heard clean. The agent itself heard the room the whole time:
+// this changes the playback mix only, never the recording.
+const DUCK = 0.2;
+function duckMic() {
+  const t = simT, ag = E.turns.some(x => x.role === "agent" && x.t0 <= t && t < x.t1), us = E.turns.some(x => x.role === "user" && x.t0 - 150 <= t && t < x.t1 + 150);
+  return ag && !us;
+}
 function audioSync(rate) {
+  const target = duckMic() ? DUCK : 1, v = AU[0].volume;
+  AU[0].volume = Math.abs(target - v) < 0.06 ? target : v + (target > v ? 0.06 : -0.06);
   for (const a of AU) {
     if (!a.src) continue;
     const want = simT / 1000;
