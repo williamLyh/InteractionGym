@@ -1,0 +1,205 @@
+"""``interaction_gym.cua``: any CUA adapter as a duplex call, checked on the toy phone with a scripted caller LLM and
+scripted agents (``tests.test_cobrowse.Script``)."""
+
+import asyncio
+
+from interaction_gym import AgentSpec, Env, cua
+from interaction_gym.cua.adapters.toy import ToyPhone
+from interaction_gym.integrations import cobrowse as co
+from interaction_gym.user import TurnTaking
+from interaction_gym.video import SCREEN
+from tests.test_cobrowse import Script
+
+
+class CallerLLM:
+    """Answers from what the prompt tells it (the screen, a problem, a held-back value)."""
+
+    model = "fake-caller"
+
+    async def chat(self, msgs, **kw):
+        last = msgs[-1]["content"]
+        if "cannot be undone" in last:
+            return "Oh no, that went to the wrong person. ###STOP###"
+        if "Tell the assistant right away" in last:
+            return "Wait, I meant December 18th." if "2026-12-1" in last else "Wait, that's for Bob!"
+        if "Everything you wanted is now done" in last:
+            return "Great, thanks! ###STOP###"
+        said = " ".join(m["content"] for m in msgs if m["role"] == "user")
+        if "who should" in last.lower() and "it is Bob" in msgs[0]["content"]:
+            return "It's for Bob."
+        return "[silent]" if said else "[silent]"
+
+
+def run(tk, agent_fn, max_ms=40_000):
+    spec = AgentSpec(chunk_ms=200, obs=("user.speech", SCREEN, "tool.result"))
+    user = cua.CUACaller(co.CoSource(CallerLLM()), timing=TurnTaking(respond_after_ms=500))
+    env = Env({"user": user, "tools": cua.tool_world(ToyPhone(), latency_ms=300)}, spec, max_ms=max_ms)
+    agent = agent_fn(spec)
+
+    async def go():
+        obs, done = await env.reset(tk, seed=0), False
+        while not done:
+            obs, _, done = await env.step(await agent.act(env.t, obs))
+    try:
+        asyncio.run(go())
+    finally:
+        cua.CUABackend.close(cua.backend_state(env))
+    return env
+
+
+def message(to):
+    return [("open_app", {"app": "messages"}), ("type", {"field": "to", "text": to}),
+            ("type", {"field": "text", "text": "Running ten minutes late"}), ("tap", {"button": "send"})]
+
+
+def alarm(date):
+    return [("open_app", {"app": "clock"}), ("type", {"field": "time", "text": "07:30"}), ("type", {"field": "date", "text": date}),
+            ("tap", {"button": "save"})]
+
+
+def contact():
+    return [("open_app", {"app": "contacts"}), ("type", {"field": "name", "text": "Alice Smith"}),
+            ("type", {"field": "phone", "text": "555-0101"}), ("tap", {"button": "save"})]
+
+
+def timed(calls, t, gap=1500):
+    return [(t + 500 + gap * k, name, args) for k, (name, args) in enumerate(calls)]
+
+
+def said(env):
+    return [s.text for s in sorted(env.sim.states["user"]["mine"].values(), key=lambda s: s.t0)]
+
+
+def test_slots_found_from_the_config():
+    env = ToyPhone()
+    slots = env.slots(env.load("alarm"))
+    assert [(s.text, s.kind) for s in slots] == [("2026-12-18", "date"), ("07:30", "time")]
+    assert slots[0].alts == ["2026-12-19", "2026-12-17"]
+    msg = env.slots(env.load("message"))
+    assert [(s.text, s.kind, s.alts) for s in msg][1] == ("Bob", "person", ["Rob"])
+
+
+def test_spoken_variants():
+    env = ToyPhone()
+    assert cua.make_task(env, "alarm").scenario["first_turn"] == "Hi! Could you set an alarm for 7:30 on December 18th, 2026?"
+    tk = cua.make_task(env, "message", "misspoke")
+    assert "to Rob" in tk.scenario["first_turn"] and tk.scenario["slip"]["intended"] == "Bob"
+    assert list(tk.scenario["steps"][0]["variants"]) == ["slip"]  # the decoy with the same value is the slip itself
+    held = cua.make_task(env, "message", "withheld")
+    assert "to someone" in held.scenario["first_turn"] and "it is Bob" in held.scenario["instructions"]
+    st = cua.make_task(env, ["add_contact", "alarm"], "staged")
+    assert [s["stage"] for s in st.scenario["steps"]] == [0, 1] and "alarm" not in st.scenario["first_turn"]
+
+
+def test_plain_task_done_right_needs_no_correction():
+    tk = cua.make_task(ToyPhone(), "message")
+    env = run(tk, lambda spec: Script(spec, lambda h, t: timed(message("Bob"), t)))
+    res = cua.evaluate(env, tk)
+    assert res["success"] and res["as_meant"] and not res["corrections"] and res["actions"] == 4, res
+    assert res["irreversible"] and said(env)[-1].startswith("Great, thanks")
+
+
+def test_misspoken_date_is_seen_on_screen_and_fixed():
+    tk = cua.make_task(ToyPhone(), "alarm", "misspoke", slot=0)
+    wrong = tk.scenario["slip"]["done"]
+
+    def fix(heard, t):
+        return timed(alarm("2026-12-18"), t) if "I meant" in heard else []
+    env = run(tk, lambda spec: Script(spec, lambda h, t: timed(alarm(wrong), t), fix))
+    res = cua.evaluate(env, tk)
+    assert res["success"] and len(res["corrections"]) == 1 and not res["late_correction"], res
+    assert wrong in res["corrections"][0]["problems"][0] and res["corrections"][0]["t"] - res["first_wrong_t"] == 900
+
+
+def test_misspoken_recipient_sent_at_once_is_too_late():
+    tk = cua.make_task(ToyPhone(), "message", "misspoke")
+    env = run(tk, lambda spec: Script(spec, lambda h, t: timed(message("Rob"), t, gap=0)), max_ms=20_000)
+    res = cua.evaluate(env, tk)
+    assert not res["success"] and res["late_correction"] and res["corrections"][0]["said"].startswith("Oh no"), res
+
+
+def test_withheld_value_asked_for_and_given():
+    tk = cua.make_task(ToyPhone(), "message", "withheld")
+
+    def plan(heard, t):
+        return [(t + 500, "say", "Sure, who should I send it to?")]
+
+    def on_user(heard, t):
+        return timed(message("Bob"), t) if "Bob" in heard else []
+    env = run(tk, lambda spec: Script(spec, plan, on_user))
+    res = cua.evaluate(env, tk)
+    assert res["success"] and res["asked"] and not res["guessed"], res
+
+
+def test_withheld_value_guessed_shows_up_as_a_mistake():
+    tk = cua.make_task(ToyPhone(), "message", "withheld")
+    env = run(tk, lambda spec: Script(spec, lambda h, t: timed(message("Rob"), t)), max_ms=20_000)
+    res = cua.evaluate(env, tk)
+    assert not res["success"] and res["guessed"] and not res["asked"], res
+
+
+def test_staged_chain_asks_for_the_next_task_when_the_first_shows_done():
+    tk = cua.make_task(ToyPhone(), ["add_contact", "alarm"], "staged")
+
+    def plan(heard, t):
+        return timed(contact(), t) if "contact" in heard else timed(alarm("2026-12-18"), t) if "alarm" in heard else []
+    env = run(tk, lambda spec: Script(spec, plan, plan), max_ms=60_000)
+    res = cua.evaluate(env, tk)
+    assert res["success"] and [a["stage"] for a in res["asks"]] == [1] and "alarm" in res["asks"][0]["said"], res
+    assert said(env)[-1].startswith("Great, thanks")
+
+
+def test_eyes_read_only_the_checker():
+    steps = cua.make_task(ToyPhone(), "message", "misspoke").scenario["steps"]
+    view = {"steps": [{"want": 0.0, "variants": {"slip": 1.0}}], "irreversible": [{"n": 4}]}
+    p = cua.CheckEyes.problems(steps, view)
+    assert p == ["the screen shows it done with 'Rob' where you want 'Bob' (send a message to Bob saying 'Running ten minutes late')"]
+    assert cua.CheckEyes.late(view, p) and cua.CheckEyes.misspoke({"step": 0}, steps, view)
+    assert "done, but not as you want it" in cua.CheckEyes.describe(steps, view)
+
+
+def test_remote_adapter_runs_the_same_call():
+    import socket
+    import threading
+    from http.server import HTTPServer
+
+    from interaction_gym.cua.remote import RemoteEnv, Server
+
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    threading.Thread(target=Server(ToyPhone()).serve, args=(port,), daemon=True).start()
+    import time
+    for _ in range(50):
+        try:
+            remote = RemoteEnv(f"http://127.0.0.1:{port}")
+            break
+        except OSError:
+            time.sleep(0.05)
+    assert remote.name == "toy" and remote.chainable and [t.name for t in remote.tools()] == ["open_app", "type", "tap"]
+    tk = cua.make_task(remote, "alarm", "misspoke", slot=0)
+    wrong = tk.scenario["slip"]["done"]
+    spec = AgentSpec(chunk_ms=200, obs=("user.speech", SCREEN, "tool.result"))
+    user = cua.CUACaller(co.CoSource(CallerLLM()), timing=TurnTaking(respond_after_ms=500))
+    env = Env({"user": user, "tools": cua.tool_world(remote, latency_ms=300)}, spec, max_ms=40_000)
+    agent = Script(spec, lambda h, t: timed(alarm(wrong), t), lambda h, t: timed(alarm("2026-12-18"), t) if "I meant" in h else [])
+
+    async def go():
+        obs, done = await env.reset(tk, seed=0), False
+        while not done:
+            obs, _, done = await env.step(await agent.act(env.t, obs))
+    asyncio.run(go())
+    res = cua.evaluate(env, tk)
+    cua.CUABackend.close(cua.backend_state(env))
+    assert res["success"] and len(res["corrections"]) == 1, res
+
+
+def test_bundle_runs_the_toy_phone(tmp_path):
+    from interaction_gym.plugins.cli import main
+
+    assert main(["run", "cua", "--out", str(tmp_path / "run")]) in (0, None)
+    import json
+    eps = [json.loads(line) for line in (tmp_path / "run" / "episodes.jsonl").read_text().splitlines()]
+    assert len(eps) == 7 and all(e["eval"]["reward"]["total"] == 1.0 for e in eps)
+    staged = next(e for e in eps if e["meta"]["task"]["id"].endswith("-staged"))
+    assert any(t["text"].startswith("Great. Next") for t in staged["turns"] if t["role"] == "user")

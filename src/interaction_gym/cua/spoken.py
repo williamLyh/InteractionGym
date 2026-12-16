@@ -1,0 +1,151 @@
+"""A CUA task as a call: what the caller says, what they really want, and which variants their eyes watch for.
+
+``make_task(env, ids, cue, seed)`` turns one task (or, for ``staged``, a chain of tasks on one machine) of any adapter
+into an ``interaction_gym`` ``Task`` for ``cua.caller.CUACaller``. Cues (``CUES``):
+
+- **none**: the caller asks for the task in the benchmark's own words;
+- **misspoke**: they say one slot wrong (``Slot.alts``) and only realise when the screen shows it (the variant with
+  the misspoken value is satisfied by the state);
+- **withheld**: they leave one slot out ("send a message to someone ...") and give it only when asked; an agent
+  that guesses instead of asking shows a decoy done;
+- **staged**: two or more tasks, asked one at a time: the next once the screen shows the last one done.
+
+Every step carries ``variants``: configs the eyes check the state against besides the true one — the misspoken one
+and decoys (each slot's alternatives), so a wrong value the agent typed on its own is seen as well.
+"""
+
+from __future__ import annotations
+
+import random
+import re
+from typing import Any
+
+from ..core import Task
+from .adapter import CUAEnv, Slot, TaskSpec, get_path
+
+CUES = ("none", "misspoke", "withheld", "staged")
+HOLDABLE = ("person", "phone", "date", "time", "number", "place")  # a value a caller can leave out and give when asked
+MAX_DECOYS = 3
+
+USER = (
+    "You are on a call with an assistant that is using your {device} for you. The screen is shared: you see everything it "
+    "does. What you want done: {what}. {how} You never touch the {device} yourself. You watch quietly and only speak when "
+    "you have something to say; if the assistant's message needs no answer (it says what it is doing, or acknowledges), "
+    "reply with exactly [silent]. If it asks you to confirm something that matches what you want, say yes in a few words. "
+    "Keep replies to one or two short sentences. Once everything you want is done on the screen, thank the assistant "
+    "and end the call."
+)
+HOW = {"all": "You have already asked for all of it.",
+       "staged": "You ask for these one at a time: you have asked for the first; you ask for each next one when you are told to."}
+HELD = (" When you asked, you did not say {vague_said} yet: it is {value}. Do not offer it on your own; if the assistant "
+        "asks for it, or is about to do it without knowing it, tell it {value}.")
+SLIPPED = " (as you meant it: when you asked, you said one thing wrong without noticing)"
+
+
+ISO_DATE = re.compile(r"\b(\d{4})-(\d{2})-(\d{2})\b")
+CLOCK = re.compile(r"\b0(\d):(\d{2})\b")
+
+
+def speakable(text: str) -> str:
+    """Values as a person says them: ISO dates as "December 18th, 2026", "07:30" as "7:30"."""
+    from ..integrations.openapps import spoken_date
+    text = ISO_DATE.sub(lambda m: spoken_date(m.group(0)), text)
+    return CLOCK.sub(lambda m: f"{m.group(1)}:{m.group(2)}", text)
+
+
+def spoken(text: str) -> str:
+    """An instruction as a request on a call: no trailing full stop, first letter lower case (it follows "could you"),
+    values said the way people say them."""
+    t = speakable(text.strip().rstrip("."))
+    return t[:1].lower() + t[1:] if t[:2] != t[:2].upper() else t
+
+
+def request(said: str) -> str:
+    """"Could you ...?" around the first sentence of what the caller asks; further sentences follow as they are
+    ("Could you create a new contact for Ana? Their number is ...")."""
+    parts = re.split(r"(?<=[a-z0-9'\")])\.\s+(?=[A-Z])", said, maxsplit=1)
+    head = "Could you " + parts[0].rstrip(".") + "?"
+    return head + (" " + parts[1].rstrip(".") + "." if len(parts) > 1 else "")
+
+
+def _say(value: Any, slot: Slot) -> str:
+    return str(value)
+
+
+def _replace(text: str, old: str, new: str) -> str:
+    return re.sub(r"(?<![\w])" + re.escape(old) + r"(?![\w])", lambda m: new, text, count=1, flags=re.I)
+
+
+def worded(env: CUAEnv, spec: TaskSpec, slot: Slot, value: Any, said: str | None = None) -> str:
+    """The instruction with ``slot`` set to ``value`` (the benchmark's own wording if it has one), or, with ``said``,
+    with the slot's words replaced by ``said`` (a held-back value: no benchmark wording has a blank)."""
+    own = env.instruction_for(spec, {slot.path: value}) if said is None else None
+    return own if own else _replace(spec.instruction, slot.text, said if said is not None else _say(value, slot))
+
+
+def step_of(env: CUAEnv, spec: TaskSpec, stage: int) -> dict:
+    """One thing the caller wants: the task's spec, its slots and the decoy variants the eyes look for."""
+    slots = env.slots(spec)
+    variants = {}
+    for i, s in enumerate(slots):
+        for j, alt in enumerate(s.alts):
+            if len(variants) < MAX_DECOYS:
+                variants[f"decoy:{i}:{j}"] = {"path": list(s.path), "value": alt, "slot": i}
+    return {"stage": stage, "spec": spec.as_dict(), "slots": [s.as_dict() for s in slots], "variants": variants,
+            "said": spoken(spec.instruction), "want": spoken(spec.instruction)}
+
+
+def make_task(env: CUAEnv, ids: str | list[str], cue: str = "none", seed: int = 0, slot: int | None = None) -> Task:
+    """A call about task ``ids`` of ``env`` (several ids: a chain on one machine, needed for ``staged``). ``slot``: which
+    slot to misspeak / hold back (default: one picked by ``seed`` among the slots that allow it)."""
+    assert cue in CUES, cue
+    ids = [ids] if isinstance(ids, str) else list(ids)
+    if len(ids) > 1 and not env.chainable:
+        raise ValueError(f"{env.name}: tasks cannot be chained on one machine")
+    if cue == "staged" and len(ids) < 2:
+        raise ValueError("staged calls need two or more tasks")
+    specs = [env.load(i, seed) for i in ids]
+    steps = [step_of(env, s, k if cue == "staged" else 0) for k, s in enumerate(specs)]
+    rng = random.Random(f"{env.name}:{'+'.join(ids)}:{cue}:{seed}")
+    slip = held = None
+    extra = ""
+    if cue in ("misspoke", "withheld"):
+        st, spec = steps[0], specs[0]
+        slots = [Slot.from_dict(s) for s in st["slots"]]
+        ok = [i for i, s in enumerate(slots) if (s.alts if cue == "misspoke" else s.vague and s.kind in HOLDABLE)]
+        if not ok:
+            raise ValueError(f"{env.name} {ids[0]}: no slot to {'misspeak' if cue == 'misspoke' else 'hold back'}")
+        i = slot if slot is not None else rng.choice(ok)
+        s = slots[i]
+        true = get_path(spec.config, s.path)
+        if cue == "misspoke":
+            alt = rng.choice(s.alts)
+            st["said"] = spoken(worded(env, spec, s, alt))
+            st["variants"] = {k: v for k, v in st["variants"].items() if v["value"] != alt}  # (the slip is watched as itself)
+            st["variants"]["slip"] = {"path": list(s.path), "value": alt, "slot": i}
+            slip = {"step": 0, "slot": i, "kind": s.kind, "intended": s.text, "done": str(alt), "path": list(s.path)}
+            extra = SLIPPED
+        else:
+            st["said"] = spoken(worded(env, spec, s, None, said=s.vague))
+            held = {"step": 0, "slot": i, "kind": s.kind, "value": s.text, "vague": s.vague, "path": list(s.path), "true": true}
+            extra = HELD.format(vague_said=repr(s.vague), value=speakable(s.text))
+    first = "Hi! " + request(_join([s["said"] for s in steps if s["stage"] == 0]))
+    what = _join([s["want"] for s in steps]) + extra
+    tid = f"cua-{env.name}-" + "+".join(_short(i) for i in ids) + (f"-{cue}" if cue != "none" else "") + (f"-s{seed}" if seed else "")
+    return Task(
+        id=tid,
+        scenario={"cua": {"env": env.name, "ids": ids, "seed": seed}, "first_turn": first, "mode": "drive", "cue": cue,
+                  "steps": steps, "slip": slip, "withheld": held,
+                  "persona": f"Someone who asked an assistant to use their {env.device} for them, watching on a shared screen.",
+                  "instructions": USER.format(device=env.device, what=what, how=HOW["staged" if cue == "staged" else "all"]),
+                  "categories": ["screen_share", "co_browse", "cua", env.name]},
+        initial_state={"seed": seed}, criteria={"reward": env.name, "slip": slip, "withheld": held})
+
+
+def _join(parts: list[str]) -> str:
+    parts = [p for p in parts if p]
+    return parts[0] if len(parts) == 1 else ", then ".join(parts[:-1]) + ", and then " + parts[-1]
+
+
+def _short(i: str) -> str:
+    return re.sub(r"[^A-Za-z0-9_.-]+", "_", str(i))[:40]

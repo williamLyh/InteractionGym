@@ -1,0 +1,43 @@
+# cua: any computer-use environment as a duplex call (interaction_gym.cua), here on the toy phone with a rule-based
+# caller (no model) and the adapter's own solution as the agent — the plumbing check. A real environment changes three rows:
+#
+#   ig run cua --out runs/cua_toy
+#   ig run cua --set tasks.env=androidworld --set machine.env=androidworld --set script.env=androidworld ...
+#   (real models: replace user_llm by backend/chat, agent by agent/screen_tool on a vision backend/tool_chat)
+- extends: core
+
+- insert:
+    - id: tasks
+      plugin: task/cua
+      config: {env: toy, ids: [message, alarm, [add_contact, alarm]], cues: [none, misspoke, staged]}
+
+    - id: user_llm
+      plugin: backend/cua_rule_caller
+
+    - id: user
+      plugin: role/cua_caller
+      config: {llm: user_llm}
+
+    - id: machine
+      plugin: tool/cua
+      config: {env: toy}
+
+    - id: tools
+      plugin: node/tool_world
+      config: {backends: [machine], latency_ms: 300, callers: [agent], screen: user.screen, serial: [agent]}
+
+    - id: agent
+      plugin: agent/cua_script
+      config: {env: toy}
+
+    - id: cua
+      plugin: scorer/cua
+
+- id: controlled
+  config: {name: agent, chunk_ms: 200, obs: [user.speech, user.screen, tool.result], out: policy.speech}
+
+- id: env
+  config: {max_ms: 90000, end_idle_ms: 3000}
+
+- id: driver
+  config: {concurrency: 1, media: false, run_id: cua-toy}

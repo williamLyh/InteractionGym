@@ -1,0 +1,279 @@
+"""OSWorld (XLANG Lab, Apache-2.0; arXiv 2404.07972) as a CUA adapter: 369 tasks on a real Ubuntu desktop, each
+checked by its evaluator (result getters + metric) against the VM's files and apps.
+
+Runs where OSWorld's host side is installed, next to its VM, and is used as ``remote`` (``cua.remote``)::
+
+    PYTHONPATH=<InteractionGym>/src:<OSWorld> python -m interaction_gym.cua.remote osworld --port 8031 \\
+        --kw osworld_dir=<OSWorld> disk="<dir>/Virtual Disk.vmdk" qemu="apptainer exec -B /projects -B /tmp <qemu sandbox>"
+
+**The VM** is OSWorld's ARM image (``xlangai/ubuntu_osworld`` ``Ubuntu-arm.zip``, a VMware disk) booted by QEMU with
+KVM on an aarch64 host (Isambard GH200 nodes: ``/dev/kvm`` is open to users, no root needed): ``QemuProvider`` below
+plugs into OSWorld's ``DesktopEnv`` as its provider. A snapshot revert is a fresh copy-on-write overlay on the
+read-only disk and a reboot (~25 s); the in-guest server (:5000), Chrome's debugging port, VNC and VLC are forwarded
+to free host ports.
+
+**Config and variants.** A task's config is its ``evaluator`` (OSWorld's own JSON). Slots are the instruction's
+values that the evaluator's options or expected rules contain (a file name, a cell value, a setting), so a variant
+judges the state against a changed expectation; tasks checked against a gold *file* have no such slot (their calls
+are asked as written). During the call the checker runs without the evaluator's ``postconfig`` (which saves files
+and switches windows: it would act on the screen the agent is using); the final check runs it, as OSWorld does.
+
+**Actions**: click / double_click / right_click / move / drag at screen coordinates, type, key (e.g. ``ctrl+s``),
+scroll, wait, and ``fail`` (the task cannot be done: OSWorld's infeasible tasks expect it). Each result is the screen
+as a table of accessible elements with their positions (OSWorld's linearised accessibility tree).
+"""
+
+from __future__ import annotations
+
+import copy
+import json
+import os
+import shlex
+import socket
+import subprocess
+import time
+from pathlib import Path
+
+from ...tools import ToolSpec
+from ..adapter import CUAEnv, Obs, TaskSpec, register
+
+ACTIONS = ("Actions (screen coordinates in pixels, from the element table): click(x, y), double_click(x, y), right_click(x, y), "
+           "move(x, y), drag(x1, y1, x2, y2), type(text), key(keys) with keys like 'ctrl+s' or 'enter', scroll(x, y, clicks) "
+           "(negative: down), wait(), and fail() when the task cannot be done (say why). Each returns the screen as a table of "
+           "elements (tag, name, text, position, size).")
+
+
+def _xy(**extra):
+    props = {"x": {"type": "integer"}, "y": {"type": "integer"}, **extra}
+    return {"type": "object", "properties": props, "required": list(props)}
+
+
+TOOLS = [
+    ToolSpec("click", "Left-click at (x, y).", _xy()),
+    ToolSpec("double_click", "Double-click at (x, y).", _xy()),
+    ToolSpec("right_click", "Right-click at (x, y).", _xy()),
+    ToolSpec("move", "Move the pointer to (x, y).", _xy()),
+    ToolSpec("drag", "Drag from (x1, y1) to (x2, y2).", {"type": "object", "properties": {k: {"type": "integer"} for k in ("x1", "y1", "x2", "y2")},
+                                                       "required": ["x1", "y1", "x2", "y2"]}),
+    ToolSpec("type", "Type text at the cursor.", {"type": "object", "properties": {"text": {"type": "string"}}, "required": ["text"]}),
+    ToolSpec("key", "Press a key or a combination, e.g. 'enter', 'ctrl+s'.", {"type": "object", "properties": {"keys": {"type": "string"}}, "required": ["keys"]}),
+    ToolSpec("scroll", "Scroll at (x, y) by clicks (negative: down).", _xy(clicks={"type": "integer"})),
+    ToolSpec("wait", "Wait for the screen to update.", {"type": "object", "properties": {}}),
+    ToolSpec("fail", "Give up: the task cannot be done.", {"type": "object", "properties": {}}),
+]
+
+
+def _free_port() -> int:
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+class QemuProvider:
+    """OSWorld provider: the ARM VM under QEMU + KVM. ``qemu``: the command prefix that runs QEMU (e.g. an apptainer
+    exec of a sandbox with qemu-system-aarch64 and edk2); ``work``: where overlays and firmware copies go."""
+
+    def __init__(self, disk: str, qemu: str = "", work: str = "/tmp/osworld_qemu", smp: int = 4, mem: str = "8G", firmware: str | None = None):
+        self.disk, self.qemu, self.smp, self.mem = disk, shlex.split(qemu), smp, mem
+        self.work = Path(work) / str(os.getpid())
+        self.firmware = firmware
+        self.proc, self.ports = None, None
+
+    def _run(self, *args, **kw):
+        return subprocess.run(self.qemu + list(args), check=True, **kw)
+
+    def start_emulator(self, path_to_vm, headless=True, os_type="Ubuntu"):
+        if self.proc is not None and self.proc.poll() is None:
+            return
+        self.work.mkdir(parents=True, exist_ok=True)
+        ov, code, vars_ = self.work / "overlay.qcow2", self.work / "code.fd", self.work / "vars.fd"
+        if not ov.exists():
+            self._run("qemu-img", "create", "-q", "-f", "qcow2", "-b", self.disk, "-F", "vmdk", str(ov))
+        if not code.exists():
+            fw = self.firmware or self._firmware()
+            code.write_bytes(Path(fw).read_bytes())
+            os.truncate(code, 64 << 20)
+            vars_.write_bytes(b"\0" * (64 << 20))
+        self.ports = {k: _free_port() for k in ("server", "chromium", "vnc", "vlc")}
+        fwd = ",".join(f"hostfwd=tcp:127.0.0.1:{self.ports[k]}-:{g}" for k, g in (("server", 5000), ("chromium", 9222), ("vnc", 5910), ("vlc", 8080)))
+        cmd = self.qemu + ["qemu-system-aarch64", "-M", "virt,gic-version=host", "-accel", "kvm", "-cpu", "host", "-smp", str(self.smp), "-m", self.mem,
+                           "-drive", f"if=pflash,format=raw,readonly=on,file={code}", "-drive", f"if=pflash,format=raw,file={vars_}",
+                           "-drive", f"file={ov},if=none,id=d0", "-device", "nvme,drive=d0,serial=osworld",
+                           "-netdev", f"user,id=n0,{fwd}", "-device", "virtio-net-pci,netdev=n0", "-device", "virtio-gpu-pci",
+                           "-device", "qemu-xhci", "-device", "usb-kbd", "-device", "usb-tablet", "-display", "none",
+                           "-serial", f"file:{self.work / 'serial.log'}"]
+        self.proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=open(self.work / "qemu.log", "ab"))
+        import requests
+        for _ in range(120):  # the in-guest server answers once the desktop is up
+            time.sleep(2)
+            if self.proc.poll() is not None:
+                raise RuntimeError(f"qemu exited: {(self.work / 'qemu.log').read_text()[-500:]}")
+            try:
+                if requests.get(f"http://127.0.0.1:{self.ports['server']}/screenshot", timeout=3).status_code == 200:
+                    return
+            except Exception:
+                pass
+        raise RuntimeError("the VM's server did not come up in 240 s")
+
+    def _firmware(self) -> str:
+        out = subprocess.run(self.qemu + ["sh", "-c", "ls /usr/share/qemu/edk2-aarch64-code.fd"], capture_output=True, text=True)
+        p = out.stdout.strip()
+        if not p:
+            raise RuntimeError("no edk2-aarch64-code.fd: pass firmware=")
+        # the firmware file is read from the host side: copy it out of the container
+        data = subprocess.run(self.qemu + ["cat", p], capture_output=True, check=True).stdout
+        dst = self.work / "edk2.fd"
+        dst.write_bytes(data)
+        return str(dst)
+
+    def get_ip_address(self, path_to_vm):
+        p = self.ports
+        return f"127.0.0.1:{p['server']}:{p['chromium']}:{p['vnc']}:{p['vlc']}"
+
+    def save_state(self, path_to_vm, snapshot_name):
+        raise NotImplementedError
+
+    def revert_to_snapshot(self, path_to_vm, snapshot_name):
+        self.stop_emulator(path_to_vm)
+        (self.work / "overlay.qcow2").unlink(missing_ok=True)  # a fresh overlay on the read-only disk
+        return path_to_vm
+
+    def stop_emulator(self, path_to_vm, *a, **kw):
+        if self.proc is not None and self.proc.poll() is None:
+            self.proc.terminate()
+            try:
+                self.proc.wait(30)
+            except subprocess.TimeoutExpired:
+                self.proc.kill()
+        self.proc = None
+
+
+class _NoManager:
+    def get_vm_path(self, **kw):
+        return "qemu"
+
+    def __getattr__(self, name):
+        return lambda *a, **kw: None
+
+
+@register
+class OSWorld(CUAEnv):
+    name, device, chainable = "osworld", "computer", False
+    instructions_text = ACTIONS
+
+    def __init__(self, osworld_dir: str = "~/cua/OSWorld", disk: str = "", qemu: str = "", test_file: str = "test_all.json",
+                 screen: tuple = (1920, 1080), max_rows: int = 120, work: str = "/tmp/osworld_qemu"):
+        self.dir = Path(os.path.expanduser(osworld_dir))
+        self.disk, self.qemu, self.test_file, self.screen, self.max_rows, self.work = disk, qemu, test_file, tuple(screen), max_rows, work
+        self._env = None
+        self._tasks: dict[str, dict] = {}
+
+    # ---- tasks
+
+    def task_ids(self):
+        d = json.loads((self.dir / "evaluation_examples" / self.test_file).read_text())
+        return [f"{dom}/{i}" for dom, ids in d.items() for i in ids]
+
+    def _task(self, task_id: str) -> dict:
+        if task_id not in self._tasks:
+            dom, i = task_id.split("/", 1)
+            self._tasks[task_id] = json.loads((self.dir / "evaluation_examples" / "examples" / dom / f"{i}.json").read_text())
+        return self._tasks[task_id]
+
+    def load(self, task_id, seed=0):
+        t = self._task(task_id)
+        ev = {k: v for k, v in t["evaluator"].items() if k != "postconfig"}
+        return TaskSpec(self.name, task_id, t["instruction"], {"evaluator": ev}, meta={"apps": t.get("related_apps", []), "infeasible": ev.get("func") == "infeasible"})
+
+    # ---- the VM
+
+    def _desktop(self):
+        if self._env is None:
+            import desktop_env.desktop_env as de
+            provider = QemuProvider(self.disk, self.qemu, self.work)
+            de.create_vm_manager_and_provider = lambda *a, **kw: (_NoManager(), provider)
+            self._env = de.DesktopEnv(provider_name="docker", path_to_vm="qemu", action_space="pyautogui", screen_size=self.screen,
+                                      headless=True, require_a11y_tree=True, os_type="Ubuntu", cache_dir=str(Path(self.work) / "cache"),
+                                      recording_update="off")  # (the ARM image's recorder has a signature OSWorld's updater does not know)
+        return self._env
+
+    def open(self, specs, seed=0):
+        env, spec = self._desktop(), specs[0]
+        task = copy.deepcopy(self._task(spec.id))
+        obs = env.reset(task_config=task)
+        return {"env": env, "spec": spec, "task": task, "obs": obs}
+
+    def tools(self):
+        return list(TOOLS)
+
+    @staticmethod
+    def _command(name: str, a: dict) -> str | None:
+        if name in ("click", "double_click", "right_click", "move"):
+            fn = {"click": "click", "double_click": "doubleClick", "right_click": "rightClick", "move": "moveTo"}[name]
+            return f"import pyautogui; pyautogui.{fn}({int(a['x'])}, {int(a['y'])})"
+        if name == "drag":
+            return (f"import pyautogui; pyautogui.moveTo({int(a['x1'])}, {int(a['y1'])}); "
+                    f"pyautogui.dragTo({int(a['x2'])}, {int(a['y2'])}, duration=0.5, button='left')")
+        if name == "type":
+            return f"import pyautogui; pyautogui.typewrite({a['text']!r}, interval=0.02)"
+        if name == "key":
+            keys = [k.strip() for k in str(a["keys"]).replace(" ", "").split("+") if k.strip()]
+            return f"import pyautogui; pyautogui.hotkey({', '.join(repr(k) for k in keys)})"
+        if name == "scroll":
+            return f"import pyautogui; pyautogui.moveTo({int(a['x'])}, {int(a['y'])}); pyautogui.scroll({int(a['clicks'])})"
+        return None
+
+    def act(self, h, name, args):
+        env = h["env"]
+        try:
+            if name == "wait":
+                h["obs"], *_ = env.step("WAIT", pause=1)
+            elif name == "fail":
+                h["obs"], *_ = env.step("FAIL", pause=0)
+            else:
+                cmd = self._command(name, args)
+                if cmd is None:
+                    return self._obs(h, f"unknown action {name}")
+                h["obs"], *_ = env.step(cmd, pause=1)
+        except Exception as e:
+            return self._obs(h, f"{type(e).__name__}: {e}")
+        return self._obs(h, ended=name == "fail")
+
+    def observe(self, h):
+        h["obs"] = h["env"]._get_obs()
+        return self._obs(h)
+
+    def _obs(self, h, error: str = "", ended: bool = False) -> Obs:
+        o = h["obs"] or {}
+        return Obs(self._table(o.get("accessibility_tree")), o.get("screenshot"), ended, error)
+
+    def _table(self, tree: str | None) -> str:
+        if not tree:
+            return ""
+        import xml.etree.ElementTree as ET
+        from mm_agents.accessibility_tree_wrap.heuristic_retrieve import filter_nodes
+        ns = "https://accessibility.ubuntu.example.org/ns/"
+        rows = ["tag\tname\ttext\tposition\tsize"]
+        for n in filter_nodes(ET.fromstring(tree), "ubuntu"):
+            text = (n.text or "").replace("\n", " ")[:80]
+            rows.append(f"{n.tag}\t{n.get('name', '')}\t{text}\t{n.get('{%scomponent}screencoord' % ns, '')}\t{n.get('{%scomponent}size' % ns, '')}")
+        return "\n".join(rows[: self.max_rows])
+
+    def check(self, h, spec, final: bool = False):
+        env = h["env"]
+        ev = copy.deepcopy(spec.config["evaluator"])
+        ev["postconfig"] = h["task"]["evaluator"].get("postconfig", []) if final else []
+        saved = env.evaluator
+        try:
+            env._set_evaluator_info({"evaluator": ev})
+            return float(env.evaluate())
+        except Exception:
+            return 0.0
+        finally:
+            env._set_evaluator_info({"evaluator": saved})
+
+    def irreversible(self, h, name, args, obs):
+        return False
+
+    def close(self, h):
+        h["env"].is_environment_used = True  # the next open reverts to a fresh overlay

@@ -1,0 +1,124 @@
+"""Any CUA environment as a duplex call (``interaction_gym.cua``): the caller asks for a benchmark task by voice and
+watches the shared screen; a vision LLM operates the machine and talks. The adapter is named, so the same script runs
+the toy phone, AndroidWorld, OSWorld or any adapter served by ``cua.remote``.
+
+    python examples/cua_demo.py --env toy --ids message,alarm --cues none,misspoke
+    # an adapter in its own environment (see cua/adapters/androidworld.py, osworld.py):
+    python examples/cua_demo.py --env remote --url http://127.0.0.1:8030 --ids ContactsAddContact --cues none,misspoke,withheld
+    python examples/cua_demo.py ... --tts --out runs/cua_aw          # voices, and a browsable run
+
+The caller runs on ``IG_LLM_*``; the agent on ``IG_VLM_*`` (a model that takes images; tool calls parsed from its text
+unless ``--native``). Every LLM call takes ``--llm-ms`` of simulated time; actions take ``--action-ms``.
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import json
+from pathlib import Path
+
+from interaction_gym import AgentSpec, Env, cua
+from interaction_gym.agents.cascaded import ToolChat
+from interaction_gym.agents.watcher import ScreenToolAgent
+from interaction_gym.clients import OpenAIChat, OpenAISpeech
+from interaction_gym.envvars import getenv
+from interaction_gym.integrations import cobrowse as co
+from interaction_gym.media import MediaStore
+from interaction_gym.tools import RESULT
+from interaction_gym.traj import episode, save
+from interaction_gym.user import TurnTaking, Voice
+from interaction_gym.video import SCREEN
+
+LLM_URL, LLM_MODEL = getenv("IG_LLM_URL", "http://localhost:8000/v1"), getenv("IG_LLM_MODEL", "Qwen3.8-27B")
+VLM_URL, VLM_MODEL = getenv("IG_VLM_URL", LLM_URL), getenv("IG_VLM_MODEL", LLM_MODEL)
+TTS_URL, TTS_MODEL = getenv("IG_TTS_URL", "http://localhost:8001/v1"), getenv("IG_TTS_MODEL", "Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice")
+SR = 24000
+
+
+def note(res: dict) -> str:
+    s, w = res.get("slip"), res.get("withheld")
+    what = (f"misspoke {s['intended']!r} as {s['done']!r}" if s else f"held back {w['value']!r}" if w else
+            f"{len(res['asks']) + 1} requests one at a time" if res["cue"] == "staged" else "asked as written")
+    k = len(res["corrections"])
+    fix = "no corrections" if not k else f"{k} correction{'s' if k > 1 else ''}" + (" (too late)" if res["late_correction"] else "")
+    held = "" if not w else f" · asked {'yes' if res.get('asked') else 'no'} · guessed {'yes' if res.get('guessed') else 'no'}"
+    return f"{what} · {fix}{held} · {res['actions']} actions · checker {'pass' if res['success'] else 'fail'}"
+
+
+async def run(env_, tid, cue, seed, args, llm, vlm, tts, media):
+    task = cua.make_task(env_, tid.split("+") if "+" in tid else tid, cue, seed)
+    spec = AgentSpec(chunk_ms=200, obs=("user.speech", SCREEN, RESULT["agent"]), sr=SR)
+    voice = Voice(tts, voice=args.caller_voice) if tts else Voice()
+    user = cua.CUACaller(co.CoSource(llm), voice=voice, timing=TurnTaking(respond_after_ms=600, nudge_after_ms=15000))
+    sim = Env({"user": user, "tools": cua.tool_world(env_, latency_ms=args.action_ms)}, spec, max_ms=args.max_s * 1000)
+    agent = ScreenToolAgent(spec, vlm, args.llm_ms, args.look_ms, max_rounds=args.max_rounds, tts=tts, keep_results=3)
+    try:
+        obs, done = await sim.reset(task, seed=0), False
+        while not done:
+            obs, _, done = await sim.step(await agent.act(sim.t, obs))
+        res = cua.evaluate(sim, task)
+    finally:
+        if sim.sim is not None:
+            cua.CUABackend.close(cua.backend_state(sim))
+    parts = {"as_meant": float(res["as_meant"]), "late_correction": float(res["late_correction"])}
+    ep = episode(sim, task.id, media=media, agent=agent, verifier=cua.VERIFIER, reward={"total": float(res["success"]), "parts": parts},
+                 meta={"benchmark": f"cua.{env_.name}.{tid}", "goal": task.scenario["steps"][0]["want"], "cua": {k: v for k, v in res.items() if k != "user_llm"},
+                       "agent_rounds": agent.trace})
+    return task, res, ep
+
+
+async def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--env", default="toy")
+    ap.add_argument("--url", help="for --env remote")
+    ap.add_argument("--kw", nargs="*", default=[], help="adapter keyword arguments key=value")
+    ap.add_argument("--ids", required=True, help="comma-separated task ids; a+b is one staged chain")
+    ap.add_argument("--cues", default="none")
+    ap.add_argument("--seeds", default="0")
+    ap.add_argument("--tts", action="store_true")
+    ap.add_argument("--caller-voice", default="serena")
+    ap.add_argument("--native", action="store_true", help="the VLM server parses tool calls itself")
+    ap.add_argument("--out", type=Path)
+    ap.add_argument("--llm-ms", type=int, default=800)
+    ap.add_argument("--look-ms", type=int, default=1000)
+    ap.add_argument("--action-ms", type=int, default=600)
+    ap.add_argument("--max-rounds", type=int, default=40)
+    ap.add_argument("--max-s", type=int, default=240)
+    args = ap.parse_args()
+    kw = dict(x.split("=", 1) for x in args.kw)
+    if args.url:
+        kw["url"] = args.url
+    env_ = cua.get(args.env, **kw)
+    llm = OpenAIChat(LLM_URL, LLM_MODEL, max_tokens=150, temperature=0.7)
+    vlm = ToolChat(VLM_URL, VLM_MODEL, native=args.native, max_tokens=500, temperature=0)
+    tts = OpenAISpeech(TTS_URL, TTS_MODEL, sr=SR) if args.tts else None
+    media = MediaStore(args.out) if args.out else None
+    eps, notes = [], {}
+    for tid in args.ids.split(","):
+        for cue in args.cues.split(","):
+            for seed in (int(s) for s in args.seeds.split(",")):
+                try:
+                    task, res, ep = await run(env_, tid, cue, seed, args, llm, vlm, tts, media)
+                except ValueError as e:  # this task cannot take this cue
+                    print(f"-- {tid} {cue}: {e}")
+                    continue
+                eid = ep["meta"]["episode_id"]
+                eps.append(ep)
+                notes[eid] = note(res)
+                print(f"\n== {eid}: {notes[eid]}")
+                for t in ep["turns"]:
+                    if t["text"]:
+                        print(f"   {t['start_time'] / 1000:6.1f}s {t['role']:5s} {t['text']}")
+                for r in ep["meta"]["agent_rounds"]:
+                    print(f"   {r['t'] / 1000:6.1f}s [{r['kind']}] {r['said']!r} {r['calls']}")
+    if args.out:
+        from interaction_gym.viewer import export_run
+        save(eps, args.out / "episodes.jsonl")
+        (args.out / "notes.json").write_text(json.dumps(notes, indent=1))
+        export_run(eps, args.out, notes=notes, title=f"CUA calls on {env_.name}")
+        print("\nrun:", args.out / "index.html")
+
+
+if __name__ == "__main__":
+    asyncio.run(main())

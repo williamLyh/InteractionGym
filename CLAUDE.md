@@ -33,3 +33,11 @@
 - Clone TTS for the pilot: `examples/servers/cosyvoice3_speech.py` (Fun-CosyVoice3, OpenAI-style `/v1/audio/speech`
   with `ref_audio` / `ref_text`), run on a GPU node and pointed at via `IG_CLONE_URL`. Qwen3-TTS Base (the vLLM-Omni
   default) rated lowest of the open models by ear; Fun-CosyVoice3 and VoxCPM2 rated at the real-same-speaker level.
+
+## CUA benchmarks as duplex calls (`interaction_gym.cua`, 2026-12-17)
+
+- A CUA environment plugs in through one adapter (`cua.adapter.CUAEnv`); the caller, its eyes, the spoken variants
+  (misspoke / withheld / staged) and the scoring are shared. The one requirement: `check(handle, spec)` judges the
+  current state against any config of a task — the caller's eyes are the benchmark's own checker on variants, never
+  an LLM. Adapters with clashing stacks run behind `cua.remote` (HTTP). Status, adapters, gotchas:
+  `docs/notes/CUA_DUPLEX.md`; candidate benchmarks: `docs/notes/CUA_SURVEY.md`.
