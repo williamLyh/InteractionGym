@@ -50,7 +50,7 @@ async def run(env_, tid, cue, seed, args, llm, vlm, tts, media):
     task = cua.make_task(env_, tid.split("+") if "+" in tid else tid, cue, seed)
     spec = AgentSpec(chunk_ms=200, obs=("user.speech", SCREEN, RESULT["agent"]), sr=SR)
     voice = Voice(tts, voice=args.caller_voice) if tts else Voice()
-    user = cua.CUACaller(co.CoSource(llm), voice=voice, timing=TurnTaking(respond_after_ms=600, nudge_after_ms=15000))
+    user = cua.CUACaller(cua.CUASource(llm), voice=voice, timing=TurnTaking(respond_after_ms=600, nudge_after_ms=15000))
     sim = Env({"user": user, "tools": cua.tool_world(env_, latency_ms=args.action_ms)}, spec, max_ms=args.max_s * 1000)
     agent = ScreenToolAgent(spec, vlm, args.llm_ms, args.look_ms, max_rounds=args.max_rounds, tts=tts, keep_results=3)
     try:

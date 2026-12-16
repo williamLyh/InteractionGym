@@ -100,7 +100,7 @@ def cua_caller(ctx, cfg: CuaCallerConfig):
         tt = TurnTaking(**cfg.timing)
     except TypeError as e:
         raise PluginError(f"role/cua_caller: {e}") from None
-    return lambda ep: cua.CUACaller(co.CoSource(llm), voice=voice, timing=tt, notice_ms=cfg.notice_ms, think_ms=cfg.think_ms, idle_ms=cfg.idle_ms)
+    return lambda ep: cua.CUACaller(cua.CUASource(llm), voice=voice, timing=tt, notice_ms=cfg.notice_ms, think_ms=cfg.think_ms, idle_ms=cfg.idle_ms)
 
 
 @plugin("backend", "cua_rule_caller")

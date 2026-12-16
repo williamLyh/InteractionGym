@@ -223,7 +223,7 @@ NAMES = ["Alice", "Alison", "Bob", "Rob", "Carol", "Caroline", "David", "Dave", 
 PERSON_KEYS = {"to", "from", "contact", "contact_name", "recipient", "person", "sender", "assignee", "caller", "name", "first_name",
                "full_name", "user", "username", "attendee", "invitee"}
 PLACE_KEYS = {"city", "address", "location", "place", "destination", "origin", "from_city", "to_city"}
-VAGUE = {"phone": "a number", "person": "someone", "name": "a name I'll give you", "date": "a date", "time": "a time", "number": "a certain number of",
+VAGUE = {"phone": "a number I'll give you", "person": "someone", "name": "a name I'll give you", "date": "a date", "time": "a time", "number": "a certain number of",
          "place": "somewhere", "text": "something"}
 
 

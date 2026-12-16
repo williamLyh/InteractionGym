@@ -82,6 +82,22 @@ class CheckEyes:
                  "what you want now.)")
 
 
+class CUASource(co.CoSource):
+    """``CoSource`` that shows the caller LLM its own first turn as it *meant* it. A person who misspoke a value does
+    not notice until the screen shows it, or the agent reads it back; an LLM that reads its own wrong words next to
+    what it wants corrects itself at once (seen on AndroidWorld, 2026-12-17: seven unprompted corrections)."""
+
+    def messages(self, task, convo, barge_in=False):
+        msgs = super().messages(task, convo, barge_in)
+        said, meant = task.scenario.get("first_turn"), task.scenario.get("first_turn_meant")
+        if said and meant and said != meant:
+            for m in msgs[1:]:
+                if m["role"] == "assistant" and said in m["content"]:
+                    m["content"] = m["content"].replace(said, meant)
+                    break
+        return msgs
+
+
 class CUACaller(oa.AppUser):
     """The caller on any CUA adapter's screen. Staged calls: the next task is asked ``think_ms`` after the screen shows
     the ones asked so far done (and nothing wrong); when all is done they thank and hang up."""

@@ -130,11 +130,12 @@ def make_task(env: CUAEnv, ids: str | list[str], cue: str = "none", seed: int = 
             held = {"step": 0, "slot": i, "kind": s.kind, "value": s.text, "vague": s.vague, "path": list(s.path), "true": true}
             extra = HELD.format(vague_said=repr(s.vague), value=speakable(s.text))
     first = "Hi! " + request(_join([s["said"] for s in steps if s["stage"] == 0]))
+    meant = "Hi! " + request(_join([s["want"] for s in steps if s["stage"] == 0]))  # (what the caller's LLM believes it said)
     what = _join([s["want"] for s in steps]) + extra
     tid = f"cua-{env.name}-" + "+".join(_short(i) for i in ids) + (f"-{cue}" if cue != "none" else "") + (f"-s{seed}" if seed else "")
     return Task(
         id=tid,
-        scenario={"cua": {"env": env.name, "ids": ids, "seed": seed}, "first_turn": first, "mode": "drive", "cue": cue,
+        scenario={"cua": {"env": env.name, "ids": ids, "seed": seed}, "first_turn": first, "first_turn_meant": meant if slip else first, "mode": "drive", "cue": cue,
                   "steps": steps, "slip": slip, "withheld": held,
                   "persona": f"Someone who asked an assistant to use their {env.device} for them, watching on a shared screen.",
                   "instructions": USER.format(device=env.device, what=what, how=HOW["staged" if cue == "staged" else "all"]),

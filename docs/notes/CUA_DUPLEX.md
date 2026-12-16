@@ -40,7 +40,7 @@ Wrong values the agent produces by itself are seen through the decoys (each slot
 |---|---|---|---|---|
 | `toy` | in-process | 3 | all | tests (`tests/test_cua.py`, 11) incl. remote + bundle |
 | `androidworld` | Mac, AVD Pixel 6 API 33 arm64, `remote` :8030 | 116 | none: 116; misspoke: 14; withheld: 16; staged: any pair of different apps | live: slip variant judged by AndroidWorld's own `is_successful` on the emulator (saving the misspoken contact → slip 1, true 0; fixing → true 1); ~0.9 s per check |
-| `osworld` | Isambard, ARM image under qemu+KVM, `remote` :8031 | 368 | none: 368; misspoke: 6; withheld: 6 (most checks compare to a gold *file*: no slot) | VM boot ~25 s on a GH200 node; episode run: see below |
+| `osworld` | Isambard, ARM image under qemu+KVM, `remote` :8031 | 368 | none: 368; misspoke: 6; withheld: 6 (most checks compare to a gold *file*: no slot) | VM boot ~25 s on a GH200 node; live: writing the misspoken `editor.wordWrapColumn` 60 in the guest → slip 1, true 0; 50 → true 1; final check (with postconfig) 1 |
 | `workarena` | — | — | — | not started: needs a ServiceNow developer instance (the user registers it) |
 
 ## Gotchas
@@ -55,3 +55,28 @@ Wrong values the agent produces by itself are seen through the decoys (each slot
   (`check(final=True)`, via `CUABackend.finish`) runs it.
 - A number inside a date, time or path is not a slot (`2023` in `2023-10-30`); misspoken numbers follow speech
   slips (fifty / fifteen, five hundred / five thousand), not ±1 where avoidable.
+
+## First live calls (2026-12-17, Qwen3.8-27B with vision as agent and caller, text voices)
+
+Stack job 9494942 (1 GH200, 1 h 23 min ≈ 1.4 GPU-h): the LLM on the node; OSWorld calls on the node; AndroidWorld
+calls on the Mac through an ssh tunnel (a 366 KB screenshot round trip ≈ 3 s).
+
+| Call | What happened |
+|---|---|
+| AW ContactsAddContact, as written | done in 10 actions, checker pass, caller thanks and hangs up |
+| AW ContactsAddContact, withheld name | agent asked "what name should I use?", caller gave it, checker pass |
+| AW SimpleSmsSend, withheld number | agent asked for the number, sent, checker pass |
+| AW ContactsAddContact, misspoken number | the slip showed on the device (checker) → caller cut in 900 ms later; the agent could not edit the contact (loops in the edit menu): fail |
+| AW contact + timer, misspoken name | the caller corrected from the screen; agent stuck in dialogs: fail |
+| AW contact + timer, staged | contact done → caller asked for the timer 1.5 s after it showed; timer failed |
+| OSWorld VS Code line length (none / misspoke / withheld) | the agent never got the setting written (Qwen3.8-27B on OSWorld): fail; nothing wrong ever showed, so no corrections |
+
+Fixed after these runs: a held-back value was worded by the benchmark's own template as "None" (now always the
+vague phrase); `asked` counted a correction as an answer (now: an agent question before the value is given); the
+caller LLM corrected its own misspoken first turn from its message history without seeing anything (seven times on
+SimpleSmsSend) — `CUASource` now shows it the first turn as it meant it, so it notices only from the screen or when
+the agent reads the value back.
+
+Not yet: voices (TTS failed to share the GPU with the vision LLM at 0.72 utilisation; put TTS on its own GPU), the
+WorkArena adapter (needs a ServiceNow developer instance), hand-made slots for composite values (AndroidWorld calendar
+dates are year/month/day params; OSWorld gold-file tasks), and a stronger agent for meaningful success rates.

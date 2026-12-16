@@ -32,7 +32,7 @@ class CallerLLM:
 
 def run(tk, agent_fn, max_ms=40_000):
     spec = AgentSpec(chunk_ms=200, obs=("user.speech", SCREEN, "tool.result"))
-    user = cua.CUACaller(co.CoSource(CallerLLM()), timing=TurnTaking(respond_after_ms=500))
+    user = cua.CUACaller(cua.CUASource(CallerLLM()), timing=TurnTaking(respond_after_ms=500))
     env = Env({"user": user, "tools": cua.tool_world(ToyPhone(), latency_ms=300)}, spec, max_ms=max_ms)
     agent = agent_fn(spec)
 
@@ -180,7 +180,7 @@ def test_remote_adapter_runs_the_same_call():
     tk = cua.make_task(remote, "alarm", "misspoke", slot=0)
     wrong = tk.scenario["slip"]["done"]
     spec = AgentSpec(chunk_ms=200, obs=("user.speech", SCREEN, "tool.result"))
-    user = cua.CUACaller(co.CoSource(CallerLLM()), timing=TurnTaking(respond_after_ms=500))
+    user = cua.CUACaller(cua.CUASource(CallerLLM()), timing=TurnTaking(respond_after_ms=500))
     env = Env({"user": user, "tools": cua.tool_world(remote, latency_ms=300)}, spec, max_ms=40_000)
     agent = Script(spec, lambda h, t: timed(alarm(wrong), t), lambda h, t: timed(alarm("2026-12-18"), t) if "I meant" in h else [])
 
@@ -203,3 +203,15 @@ def test_bundle_runs_the_toy_phone(tmp_path):
     assert len(eps) == 7 and all(e["eval"]["reward"]["total"] == 1.0 for e in eps)
     staged = next(e for e in eps if e["meta"]["task"]["id"].endswith("-staged"))
     assert any(t["text"].startswith("Great. Next") for t in staged["turns"] if t["role"] == "user")
+
+
+def test_caller_llm_sees_its_first_turn_as_it_meant_it():
+    tk = cua.make_task(ToyPhone(), "message", "misspoke")
+    assert "Rob" in tk.scenario["first_turn"] and "Bob" in tk.scenario["first_turn_meant"]
+    llm = CallerLLM()
+    env = run(tk, lambda spec: Script(spec, lambda h, t: [(t + 500, "say", "Sure, sending it now.")]), max_ms=8_000)
+    src = env.sim.states["user"]  # (the caller's state; its source is the node's)
+    msgs = cua.CUASource(llm).messages(tk, __import__("interaction_gym.user", fromlist=["conversation"]).conversation(
+        list(src["mine"].values()), list(src["agent"].values()), env.t))
+    said = " ".join(m["content"] for m in msgs if m["role"] == "assistant")
+    assert "to Bob" in said and "to Rob" not in said
