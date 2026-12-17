@@ -67,6 +67,7 @@ class CuaToolConfig:
     env_kw: dict = field(default_factory=dict)
     text: bool = True  # pass the screen's text in tool results (else only the picture)
     check_every: int = 1
+    clock: str = "free"  # "lockstep": the machine runs only as long as the simulated time (paused otherwise; cua.backend)
 
 
 @plugin("tool", "cua", config=CuaToolConfig)
@@ -74,7 +75,7 @@ def cua_tool(ctx, cfg: CuaToolConfig):
     """The adapter's machine: its actions as tools, its picture on the shared screen, the checker's verdicts as the view."""
     from ... import cua
 
-    return cua.CUABackend(_adapter(cfg.env, cfg.env_kw), text=cfg.text, check_every=cfg.check_every)
+    return cua.CUABackend(_adapter(cfg.env, cfg.env_kw), text=cfg.text, check_every=cfg.check_every, clock=cfg.clock)
 
 
 @dataclass
@@ -138,7 +139,7 @@ class ScreenToolConfig:
     tts: str | None = None
     voice: str = "aiden"
     language: str = "English"
-    llm_ms: int = 800
+    llm_ms: int | str = 800  # "measured": each round takes as long as it really took
     look_ms: int = 1000
     max_rounds: int = 40
     keep_results: int | None = 3

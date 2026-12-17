@@ -4,11 +4,19 @@ screen, and its ``view`` is the checker's verdict on every config the caller's e
 After each action the backend asks the adapter to check the state against each step's true config and its variants
 (the misspoken one, decoys): ``view["steps"][k] = {"want": score, "variants": {name: score}}``. That is all the caller
 reads from the screen, so what they notice is decided by the world. Checks cost real time, not simulated time.
+
+The machine is live: its clock runs in real time while the episode's runs in simulated time. ``clock="lockstep"`` keeps
+them in step: the machine is paused (``CUAEnv.pause``) except while it acts, is checked, or catches up, and before each
+action it runs until it has run as long as the simulated time since the start (sleeping the difference). So whatever
+the episode charges for the agent's thinking (a fixed ``llm_ms``, or what it really took), the machine has run exactly
+that long when the next action lands. What it cannot hold back (a check needs the machine running; a machine that
+cannot be paused) shows as ``ahead_ms``: how far its clock was past the simulated time at an action.
 """
 
 from __future__ import annotations
 
 import asyncio
+import time
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
@@ -33,12 +41,26 @@ class _Handle:
         self.env, self.specs = env, specs
         self.pool = ThreadPoolExecutor(1, thread_name_prefix=f"cua-{env.name}")
         self.h = self.pool.submit(env.open, specs, seed).result()
+        self.ran_ms, self.since = 0.0, time.monotonic()  # the machine's own clock: time run while paused, and since when it runs
+
+    def machine_ms(self) -> float:
+        return self.ran_ms + ((time.monotonic() - self.since) * 1000 if self.since is not None else 0.0)
+
+    def hold(self) -> None:
+        if self.since is not None and self.env.pause(self.h):
+            self.ran_ms, self.since = self.machine_ms(), None
+
+    def go(self) -> None:
+        if self.since is None:
+            self.env.resume(self.h)
+            self.since = time.monotonic()
 
     async def run(self, fn, *args):
         return await asyncio.get_running_loop().run_in_executor(self.pool, fn, *args)
 
     def close(self) -> None:
         try:
+            self.pool.submit(self.go).result()
             self.pool.submit(self.env.close, self.h).result()
         finally:
             self.pool.shutdown(wait=False)
@@ -46,10 +68,13 @@ class _Handle:
 
 class CUABackend(ToolBackend):
     """``adapter``: a ``CUAEnv``. ``text``: pass the screen's text (accessibility tree / UI dump) in tool results (else
-    only the picture). ``check_every``: check the variants after every n-th action (the true config after every one)."""
+    only the picture). ``check_every``: check the variants after every n-th action (the true config after every one).
+    ``clock``: ``"lockstep"`` (the machine runs as long as the simulated time, see the module docstring) or ``"free"``
+    (it runs in real time, whatever the episode's clock says)."""
 
-    def __init__(self, adapter: CUAEnv, text: bool = True, check_every: int = 1, max_text: int = 6000):
-        self.adapter, self.text, self.check_every, self.max_text = adapter, text, check_every, max_text
+    def __init__(self, adapter: CUAEnv, text: bool = True, check_every: int = 1, max_text: int = 6000, clock: str = "free"):
+        assert clock in ("free", "lockstep"), clock
+        self.adapter, self.text, self.check_every, self.max_text, self.clock_mode = adapter, text, check_every, max_text, clock
         self.name = adapter.name
         self.description = f"The caller's {adapter.device}"
 
@@ -64,40 +89,68 @@ class CUABackend(ToolBackend):
         specs = [TaskSpec.from_dict(s["spec"]) for s in steps]
         h = _Handle(self.adapter, specs, task.scenario["cua"].get("seed", 0))
         st = {"backend": self, "h": h, "steps": steps, "specs": specs, "obs": h.pool.submit(self.adapter.observe, h.h).result(), "n": 0,
-              "irreversible": [], "checks": []}
+              "irreversible": [], "checks": [], "t": 0, "timing": []}
         st["view"] = h.pool.submit(self._check, st, True).result()
+        if self.clock_mode == "lockstep":
+            h.pool.submit(h.hold).result()
         return st
 
+    def clock(self, st: dict, t: int) -> None:
+        st["t"] = t
+
+    def _catch_up(self, st: dict) -> float:
+        """Run the machine until its clock is at the simulated time; how far it was ahead (> 0) or behind."""
+        h = st["h"]
+        h.go()
+        ahead = h.machine_ms() - st["t"]
+        if ahead < 0:
+            time.sleep(-ahead / 1000)
+        return ahead
+
     def _check(self, st: dict, variants: bool, final: bool = False) -> dict:
-        out = []
-        for step, spec in zip(st["steps"], st["specs"]):
-            row = {"want": float(self.adapter.check(st["h"].h, spec, final)), "variants": {}}
+        todo = []  # (step, variant name or None, spec): all checked against the one state, in one call
+        for k, (step, spec) in enumerate(zip(st["steps"], st["specs"])):
+            todo.append((k, None, spec))
             if variants:
-                for name, v in step["variants"].items():
-                    row["variants"][name] = float(self.adapter.check(st["h"].h, spec.variant({tuple(v["path"]): v["value"]}), final))
-            elif st.get("view"):
-                row["variants"] = dict(st["view"]["steps"][len(out)]["variants"])
-            out.append(row)
+                todo += [(k, name, spec.variant({tuple(v["path"]): v["value"]})) for name, v in step["variants"].items()]
+        scores = self.adapter.check_all(st["h"].h, [s for _, _, s in todo], final)
+        out = [{"want": 0.0, "variants": {}} for _ in st["steps"]]
+        for (k, name, _), x in zip(todo, scores):
+            if name is None:
+                out[k]["want"] = float(x)
+            else:
+                out[k]["variants"][name] = float(x)
+        if not variants and st.get("view"):
+            for k, row in enumerate(out):
+                row["variants"] = dict(st["view"]["steps"][k]["variants"])
         return {"steps": out, "ended": st["obs"].ended, "irreversible": list(st["irreversible"]), "n": st["n"]}
 
     async def call(self, st: dict, caller: str, call: ToolCall) -> ToolResult:
         h = st["h"]
+        lock = self.clock_mode == "lockstep"
+        ahead = await h.run(self._catch_up, st) if lock else h.machine_ms() - st["t"]
+        t0 = time.monotonic()
         obs: Obs = await h.run(self.adapter.act, h.h, call.name, dict(call.arguments))
+        ms = obs.ms if obs.ms is not None else (time.monotonic() - t0) * 1000
         st["obs"], st["n"] = obs, st["n"] + 1
         if await h.run(self.adapter.irreversible, h.h, call.name, dict(call.arguments), obs):
             st["irreversible"].append({"n": st["n"], "name": call.name, "args": dict(call.arguments)})
         st["view"] = await h.run(self._check, st, st["n"] % self.check_every == 0)
         st["checks"].append({"n": st["n"], "steps": st["view"]["steps"]})
+        if lock:
+            await h.run(h.hold)
+        st["timing"].append({"n": st["n"], "t": st["t"], "ahead_ms": round(ahead), "act_ms": round(ms)})
         body = (f"Error: {obs.error}\n" if obs.error else "") + (obs.text[: self.max_text] if self.text else "")
         if obs.ended:
             body += "\n(The task has ended.)"
-        return ToolResult(call.id, call.name, body.strip() or "done", error=bool(obs.error), images=(obs.png,) if obs.png else ())
+        return ToolResult(call.id, call.name, body.strip() or "done", error=bool(obs.error), images=(obs.png,) if obs.png else (), ms=ms)
 
     def finish(self, st: dict) -> dict:
         """The final check (``CUAEnv.check(final=True)``) of every task and variant, once the call is over."""
         if st.get("h") is None:
             return st["view"]
         if "final" not in st:
+            st["h"].pool.submit(st["h"].go).result()  # (the final check needs the machine running)
             st["final"] = st["h"].pool.submit(self._check, st, True, True).result()
         return st["final"]
 
@@ -119,7 +172,8 @@ class CUABackend(ToolBackend):
 
 def tool_world(adapter: CUAEnv, latency_ms=600, **kw) -> ToolWorld:
     """The machine on the shared screen: the agent's actions one after the other (one pair of hands), each taking
-    ``latency_ms`` of simulated time; every change of the picture goes to ``video.SCREEN`` with the checker's view."""
+    ``latency_ms`` of simulated time (``"measured"``: as long as it took on the machine); every change of the picture
+    goes to ``video.SCREEN`` with the checker's view. ``kw``: ``CUABackend``'s (e.g. ``clock="lockstep"``)."""
     return ToolWorld({adapter.name: CUABackend(adapter, **kw)}, latency_ms=latency_ms, screen=SCREEN, serial=("agent",))
 
 

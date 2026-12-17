@@ -56,7 +56,7 @@ def fdb3_mock(ctx, kw: dict):
 @dataclass
 class ToolWorldConfig:
     backends: list = field(default_factory=list)  # row ids of tool/* rows
-    latency_ms: int = 0
+    latency_ms: int | str = 0  # "measured": as long as the backend says the call took (ToolResult.ms)
     latency_by_task: str | None = None  # "module:function(task) -> ms | (call) -> ms": the world is then built per episode
     mode: str = "all"  # "all" | "discover"
     callers: tuple[str, ...] = ("agent", "user")

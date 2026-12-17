@@ -51,6 +51,7 @@ class ToolResult:
     content: str  # what the caller reads (JSON text for structured results)
     error: bool = False
     images: tuple = ()  # PNG bytes the result also shows, e.g. a screenshot after a computer-use action
+    ms: float | None = None  # how long the call took, wall clock, when the backend measured it (``latency_ms="measured"``)
 
 
 class ToolBackend:
@@ -84,6 +85,10 @@ class ToolBackend:
     def fork(self, state: Any, n: int) -> list[Any]:
         return [copy.deepcopy(state) for _ in range(n)]
 
+    def clock(self, state: Any, t: int) -> None:
+        """The simulated time now, given at every step before that step's calls: a backend whose world runs in real
+        time (a live machine) keeps it in step. Default: nothing."""
+
     def render(self, state: Any) -> bytes | None:
         """The world's current picture (PNG), for backends that can be seen (e.g. a browser page); None: nothing to show."""
         return None
@@ -113,7 +118,8 @@ DISCOVER_INSTRUCTIONS = (
 
 class ToolWorld(Node):
     """Executes tool calls through one or more backends (services); results arrive after
-    ``latency_ms`` (a number, or a function of the call, e.g. slow search vs. instant lookup).
+    ``latency_ms`` (a number, or a function of the call, e.g. slow search vs. instant lookup, or ``"measured"``: as
+    long as the backend says the call took, ``ToolResult.ms``, in real time).
 
     How the agent learns what it can call (``mode``):
 
@@ -136,7 +142,7 @@ class ToolWorld(Node):
 
     SESSION = "session"
 
-    def __init__(self, backends: ToolBackend | dict[str, ToolBackend], latency_ms: int | Callable[[ToolCall], int] = 0,
+    def __init__(self, backends: ToolBackend | dict[str, ToolBackend], latency_ms: int | str | Callable[[ToolCall], int] = 0,
                  callers=("agent", "user"), mode: str = "all", screen: str | None = None, serial=()):
         if isinstance(backends, ToolBackend):
             backends = {backends.name: backends}
@@ -213,30 +219,44 @@ class ToolWorld(Node):
         out = []
         if self.screen and not state["shown"]:  # the first picture, at the start
             out += self._frames(state, t, self.backends)
+        if inbox:
+            seen = set()
+            for svc, b in self.backends.items():  # (a state shared by several services hears the time once)
+                if id(state["services"][svc]) not in seen:
+                    seen.add(id(state["services"][svc]))
+                    b.clock(state["services"][svc], t)
         for f in inbox:
             caller, call = CALLER[f.stream], f.data
-            lat = self.latency_ms(call) if callable(self.latency_ms) else self.latency_ms
-            if caller in self.serial:  # one pair of hands: this call waits for the caller's previous one
-                lat += max(0, state["free"].get(caller, t) - t)
-                state["free"][caller] = t + lat
+            wait = max(0, state["free"].get(caller, t) - t) if caller in self.serial else 0  # one pair of hands: after the previous call
             if caller == "agent" and self.mode == "discover" and call.name in {m.name for m in META_TOOLS}:
                 res, update = self._meta(state, call)
+                lat = wait + self._latency(call, res)
                 out.append(Frame(RESULT[caller], t + lat, res))
                 if update is not None:
                     out.append(Frame(self.SESSION, t + lat, update))
-                continue
-            if call.name not in self.route[caller]:
-                res = ToolResult(call.id, call.name, f"Error: unknown tool {call.name}", error=True)
-            elif caller == "agent" and self.mode == "discover" and self.route[caller][call.name][0] not in state["loaded"]:
-                svc = self.route[caller][call.name][0]
-                res = ToolResult(call.id, call.name, f"Error: tool {call.name} is not loaded; call load_tools(service={svc!r}) first", error=True)
             else:
-                svc, inner = self.route[caller][call.name]
-                res = await self.backends[svc].call(state["services"][svc], caller, dataclasses.replace(call, name=inner))
-                res = dataclasses.replace(res, name=call.name)
-                out += self._frames(state, t + lat, [svc], f"{caller}: {inner}")
-            out.append(Frame(RESULT[caller], t + lat, res))
+                svc = None
+                if call.name not in self.route[caller]:
+                    res = ToolResult(call.id, call.name, f"Error: unknown tool {call.name}", error=True)
+                elif caller == "agent" and self.mode == "discover" and self.route[caller][call.name][0] not in state["loaded"]:
+                    s = self.route[caller][call.name][0]
+                    res = ToolResult(call.id, call.name, f"Error: tool {call.name} is not loaded; call load_tools(service={s!r}) first", error=True)
+                else:
+                    svc, inner = self.route[caller][call.name]
+                    res = await self.backends[svc].call(state["services"][svc], caller, dataclasses.replace(call, name=inner))
+                    res = dataclasses.replace(res, name=call.name)
+                lat = wait + self._latency(call, res)
+                if svc is not None:
+                    out += self._frames(state, t + lat, [svc], f"{caller}: {inner}")
+                out.append(Frame(RESULT[caller], t + lat, res))
+            if caller in self.serial:
+                state["free"][caller] = t + lat
         return out, None
+
+    def _latency(self, call: ToolCall, res: ToolResult) -> int:
+        if self.latency_ms == "measured":
+            return round(res.ms or 0)
+        return self.latency_ms(call) if callable(self.latency_ms) else self.latency_ms
 
     def _meta(self, state, call: ToolCall):
         name, args = call.name, call.arguments

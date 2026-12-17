@@ -101,7 +101,7 @@ class QemuProvider:
                            "-drive", f"file={ov},if=none,id=d0", "-device", "nvme,drive=d0,serial=osworld",
                            "-netdev", f"user,id=n0,{fwd}", "-device", "virtio-net-pci,netdev=n0", "-device", "virtio-gpu-pci",
                            "-device", "qemu-xhci", "-device", "usb-kbd", "-device", "usb-tablet", "-display", "none",
-                           "-serial", f"file:{self.work / 'serial.log'}"]
+                           "-serial", f"file:{self.work / 'serial.log'}", "-qmp", f"unix:{self.work / 'qmp.sock'},server=on,wait=off"]
         self.proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=open(self.work / "qemu.log", "ab"))
         import requests
         for _ in range(120):  # the in-guest server answers once the desktop is up
@@ -125,6 +125,22 @@ class QemuProvider:
         dst = self.work / "edk2.fd"
         dst.write_bytes(data)
         return str(dst)
+
+    def qmp(self, command: str) -> dict:
+        """One QMP command to the VM (``stop``, ``cont``, ``query-status``)."""
+        with socket.socket(socket.AF_UNIX) as s:
+            s.settimeout(10)
+            s.connect(str(self.work / "qmp.sock"))
+            f = s.makefile("rw")
+            f.readline()  # the greeting
+            for cmd in ("qmp_capabilities", command):
+                f.write(json.dumps({"execute": cmd}) + "\n")
+                f.flush()
+                while True:
+                    r = json.loads(f.readline())
+                    if "return" in r or "error" in r:  # (events in between are skipped)
+                        break
+            return r
 
     def get_ip_address(self, path_to_vm):
         p = self.ports
@@ -190,7 +206,7 @@ class OSWorld(CUAEnv):
     def _desktop(self):
         if self._env is None:
             import desktop_env.desktop_env as de
-            provider = QemuProvider(self.disk, self.qemu, self.work)
+            provider = self._provider = QemuProvider(self.disk, self.qemu, self.work)
             de.create_vm_manager_and_provider = lambda *a, **kw: (_NoManager(), provider)
             self._env = de.DesktopEnv(provider_name="docker", path_to_vm="qemu", action_space="pyautogui", screen_size=self.screen,
                                       headless=True, require_a11y_tree=True, os_type="Ubuntu", cache_dir=str(Path(self.work) / "cache"),
@@ -274,6 +290,17 @@ class OSWorld(CUAEnv):
 
     def irreversible(self, h, name, args, obs):
         return False
+
+    def pause(self, h):
+        """QMP ``stop``: the VM's vCPUs stop. Under KVM on aarch64 QEMU also stops the guest's virtual counter while the
+        VM is stopped (``kvm-adjvtime``, on by default for ``virt``), so the guest's clock holds too."""
+        p = getattr(self, "_provider", None)
+        return p is not None and "return" in p.qmp("stop")
+
+    def resume(self, h):
+        p = getattr(self, "_provider", None)
+        if p is not None:
+            p.qmp("cont")
 
     def close(self, h):
         h["env"].is_environment_used = True  # the next open reverts to a fresh overlay

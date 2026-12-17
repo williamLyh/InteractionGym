@@ -215,3 +215,56 @@ def test_caller_llm_sees_its_first_turn_as_it_meant_it():
         list(src["mine"].values()), list(src["agent"].values()), env.t))
     said = " ".join(m["content"] for m in msgs if m["role"] == "assistant")
     assert "to Bob" in said and "to Rob" not in said
+
+
+class ClockedPhone(ToyPhone):
+    """The toy phone as a live machine: each action takes 50 ms of real time, and pausing it is recorded."""
+
+    def __init__(self):
+        super().__init__()
+        self.log = []
+
+    def act(self, h, name, args):
+        import time
+        time.sleep(0.05)
+        return super().act(h, name, args)
+
+    def pause(self, h):
+        self.log.append("pause")
+        return True
+
+    def resume(self, h):
+        self.log.append("resume")
+
+
+def test_lockstep_machine_runs_as_long_as_the_simulated_time():
+    import time
+    phone = ClockedPhone()
+    tk = cua.make_task(phone, "message")
+    spec = AgentSpec(chunk_ms=200, obs=("user.speech", SCREEN, "tool.result"))
+    user = cua.CUACaller(cua.CUASource(CallerLLM()), timing=TurnTaking(respond_after_ms=500))
+    env = Env({"user": user, "tools": cua.tool_world(phone, latency_ms="measured", clock="lockstep")}, spec, max_ms=20_000)
+    agent = Script(spec, lambda h, t: timed(message("Bob"), t, gap=400))
+
+    async def go():
+        obs, done = await env.reset(tk, seed=0), False
+        while not done:
+            obs, _, done = await env.step(await agent.act(env.t, obs))
+    t0 = time.monotonic()
+    asyncio.run(go())
+    wall = time.monotonic() - t0
+    res = cua.evaluate(env, tk)
+    timing = cua.backend_state(env)["timing"]
+    cua.CUABackend.close(cua.backend_state(env))
+    assert res["success"] and len(timing) == 4, res
+    # the machine was held between actions and caught up before each: never far ahead, and the run took the simulated time
+    assert phone.log[:3] == ["pause", "resume", "pause"] and all(x["ahead_ms"] < 100 for x in timing), (phone.log, timing)
+    assert wall >= timing[-1]["t"] / 1000 - 0.1, (wall, timing)
+    # an action takes as long as it took on the machine
+    assert all(50 <= x["act_ms"] < 500 for x in timing) and res["clock"]["mode"] == "lockstep", timing
+
+
+def test_a_value_counts_as_given_however_it_is_said():
+    from interaction_gym.cua.score import _said
+    assert _said("Fifty.", "50") and _said("one hundred and twenty, please", "120") and not _said("fifteen", "50")
+    assert _said("It's 307-855-2744.", "+13078552744") and not _said("It's 307-855-2774.", "+13078552744")

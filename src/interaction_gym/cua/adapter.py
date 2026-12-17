@@ -44,12 +44,14 @@ from ..tools import ToolSpec
 class Obs:
     """The screen after an action: what the agent reads (``text``: an accessibility tree, a UI dump; may be empty for a
     pixels-only agent), its picture (``png``), whether the environment has ended the episode itself (``ended``, e.g. a
-    submitted form) and the action's error, if any."""
+    submitted form) and the action's error, if any. ``ms``: how long the action took on the machine, wall clock (set by
+the backend, or by ``cua.remote``'s server so that the network is not counted)."""
 
     text: str = ""
     png: bytes | None = None
     ended: bool = False
     error: str = ""
+    ms: float | None = None
 
 
 @dataclass
@@ -140,6 +142,11 @@ class CUAEnv:
 
     # ---- optional
 
+    def check_all(self, h: Any, specs: list[TaskSpec], final: bool = False) -> list[float]:
+        """``check`` of each spec against one and the same state (the backend checks the true config and all its
+        variants after every action). An adapter can share the work: the state is read once, not once per spec."""
+        return [self.check(h, s, final) for s in specs]
+
     def slots(self, spec: TaskSpec) -> list[Slot]:
         """The task's slots. Default: the spec's own, else values of the config the instruction says (``auto_slots``)."""
         return list(spec.slots) if spec.slots is not None else auto_slots(spec)
@@ -153,6 +160,14 @@ class CUAEnv:
         """Whether this action, once done, cannot be undone (a sent message, a payment): a caller who sees a mistake
         only after it is too late. Default: no action is."""
         return False
+
+    def pause(self, h: Any) -> bool:
+        """Stop the machine's clock (the VM / emulator stops running; nothing on it moves) until ``resume``. False: this
+        machine cannot be paused (its clock keeps running; ``CUABackend`` then reports how far it ran ahead)."""
+        return False
+
+    def resume(self, h: Any) -> None:
+        pass
 
 
 # ---------------------------------------------------------------- registry

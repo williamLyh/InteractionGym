@@ -6,6 +6,7 @@ from __future__ import annotations
 import base64
 import json
 import re
+import time
 
 from ..core import AgentSpec, Chunk, Frame, Segment
 from ..tools import CALL, ToolCall, ToolResult
@@ -125,13 +126,14 @@ class ScreenToolAgent:
     the video stream ``screen`` (the newest frame goes with every LLM call; earlier pictures are dropped from the
     history), hears the user's transcript and speaks through a TTS. The other side may act on the same page.
 
-    Rounds, each taking ``llm_ms`` of simulated time: at the end of a user turn; when all tool results are back; and
+    Rounds, each taking ``llm_ms`` of simulated time (``"measured"``: as long as the LLM call, and the TTS of its words,
+    really took — the agent as fast as it is): at the end of a user turn; when all tool results are back; and
     a **glance** when the screen changed without the agent's doing (the other side acted) and it last glanced at least
     ``look_ms`` ago (reply ``SILENT`` to do nothing). A round's tool calls go out when its words start. While the user
     is talking, the agent starts no new round, and stops (or never starts) speaking. ``keep_results``: only the newest
     so many tool results are sent in full (older pages are dropped from the history, like older pictures)."""
 
-    def __init__(self, spec: AgentSpec, llm, llm_ms: int = 800, look_ms: int = 1000, max_rounds: int = 12, tts=None,
+    def __init__(self, spec: AgentSpec, llm, llm_ms: int | str = 800, look_ms: int = 1000, max_rounds: int = 12, tts=None,
                  voice: str = "aiden", language: str = "English", screen: str = SCREEN, wps: float = 2.8, keep_results: int | None = None):
         self.spec, self.llm, self.llm_ms, self.look_ms, self.max_rounds = spec, llm, llm_ms, look_ms, max_rounds
         self.keep_results = keep_results
@@ -188,6 +190,7 @@ class ScreenToolAgent:
         if kind is None:
             return out
         self.rounds += 1
+        t0 = time.monotonic()
         r = await self.llm.complete(self._with_screen(kind), self.tools)
         self.seen_t = self.frame_t
         text = speakable(r["content"] or "")
@@ -197,8 +200,11 @@ class ScreenToolAgent:
         if kind == "glance":
             text = re.sub(rf"\b{SILENT}\b", "", text, flags=re.I).strip()
             self.msgs.append({"role": "user", "content": "(Your screen changed: the caller did something on the page.)"})
-        self.trace.append({"t": t, "kind": kind, "frame_t": self.frame_t, "said": text or None, "calls": [c["name"] for c in r["tool_calls"]]})
-        t_out = t + self.llm_ms
+        audio = await self.tts.synth(text, self.voice, None, language=self.language) if text and self.tts is not None else None
+        took = round((time.monotonic() - t0) * 1000)
+        self.trace.append({"t": t, "kind": kind, "frame_t": self.frame_t, "said": text or None, "calls": [c["name"] for c in r["tool_calls"]],
+                           "ms": took})
+        t_out = t + (took if self.llm_ms == "measured" else self.llm_ms)
         if text:  # say it, then act: a round's calls go out when its words start (after any speech still playing)
             t_out = max(t_out, self.speaking.end if self.speaking is not None else 0)
         msg = {"role": "assistant", "content": r["content"] or ""}
@@ -213,8 +219,7 @@ class ScreenToolAgent:
         self.msgs.append(msg)
         if text:
             self.n += 1
-            if self.tts is not None:
-                audio = await self.tts.synth(text, self.voice, None, language=self.language)
+            if audio is not None:
                 seg = Segment(f"a{self.n}", t_out, audio.dur_ms, audio, text=text)
             else:
                 seg = Segment(f"a{self.n}", t_out, max(400, int(len(text.split()) / self.wps * 1000)), text)

@@ -5,7 +5,8 @@ AndroidWorld pins its own stack (Python 3.11, numpy 1.26), so serve this adapter
 ``remote`` (``cua.remote``)::
 
     emulator -avd AndroidWorldAvd -no-snapshot -grpc 8554 -no-window        # Pixel 6, API 33 (AndroidWorld README)
-    PYTHONPATH=<InteractionGym>/src python -m interaction_gym.cua.remote androidworld --port 8030
+    GRPC_VERBOSITY=ERROR GRPC_ENABLE_FORK_SUPPORT=0 PYTHONPATH=<InteractionGym>/src python -m interaction_gym.cua.remote androidworld --port 8030
+    # (gRPC's fork log lines otherwise reach adb's output and break checkers that parse it)
 
 **Config and variants.** A task's ``params`` are its config; the JSON scalars among them (names, numbers, dates, file
 names) are what the caller can say, misspeak or hold back. Objects in the params (rows of a database, images) stay on
@@ -25,8 +26,11 @@ Setup notes (2026-12, macOS arm64): the AVD has no hardware keys, so AndroidWorl
 from __future__ import annotations
 
 import copy
+import logging
 import os
 import random
+import subprocess
+import time
 from typing import Any
 
 from ...tools import ToolSpec
@@ -80,8 +84,9 @@ class AndroidWorld(CUAEnv):
     instructions_text = ACTIONS
 
     def __init__(self, console_port: int = 5554, adb_path: str | None = None, family: str = "android_world", grpc_port: int = 8554,
-                 width: int | None = 540):
+                 width: int | None = 540, pause_device: bool = False):
         self.console_port, self.grpc_port, self.family, self.width = console_port, grpc_port, family, width
+        self.pause_device = pause_device  # opt-in: see ``pause``
         self.adb_path = adb_path or os.path.expanduser("~/Library/Android/sdk/platform-tools/adb")
         self._env = None
         self._params: dict[tuple, dict] = {}  # (task id, seed) -> the full params (objects included)
@@ -162,15 +167,17 @@ class AndroidWorld(CUAEnv):
             err = ""
         except Exception as e:  # a bad index etc.: the agent reads the error with the screen
             err = f"{type(e).__name__}: {e}"
-        return self._obs(h, err)
+        return self._obs(h, err, stable=True)
 
     def observe(self, h):
         return self._obs(h)
 
-    def _obs(self, h, error: str = "") -> Obs:
+    def _obs(self, h, error: str = "", stable: bool = False) -> Obs:
+        """The screen; after an action, once the UI has settled (``stable``: AndroidWorld's own agents look then), so that
+        the element numbers the agent reads still hold when its next action lands."""
         import cv2
         from android_world.agents import m3a_utils
-        state = h["env"].get_state(wait_to_stabilize=False)
+        state = h["env"].get_state(wait_to_stabilize=stable)
         h["elements"] = state.ui_elements
         size = h["env"].logical_screen_size
         lines = [f"{i}: {_brief(e)}" for i, e in enumerate(state.ui_elements) if m3a_utils.validate_ui_element(e, size)]
@@ -183,14 +190,46 @@ class AndroidWorld(CUAEnv):
     def check(self, h, spec, final=False):
         k = h["ids"].index(spec.id)
         task = h["tasks"][k]
-        if spec.config["params"] == {kk: v for kk, v in task.params.items() if _scalar(v)}:
-            return float(task.is_successful(h["env"]))
-        v = copy.copy(task)
-        v._params = self._real(spec)  # (TaskEval.params is a read-only view of _params)
+        if spec.config["params"] != {kk: v for kk, v in task.params.items() if _scalar(v)}:
+            task = copy.copy(task)
+            task._params = self._real(spec)  # (TaskEval.params is a read-only view of _params)
         try:
-            return float(v.is_successful(h["env"]))
-        except Exception:
+            return float(task.is_successful(h["env"]))
+        except Exception as e:  # a checker that cannot read the state (seen: a log line in adb's output) counts as not done
+            logging.warning("androidworld check %s: %s: %s", spec.id, type(e).__name__, e)
             return 0.0
+
+    def check_all(self, h, specs, final=False):
+        """All the checks after one action read the device once: within the batch, each adb request and the screen
+        state are read the first time and then reused (a check is ~0.9 s of adb, and an action has up to 1 + 4 per slot
+        of them). Checkers' own waits (SMS: ``time.sleep(5)`` for the message to land, per check) are skipped during
+        the call and kept, once per batch, in the final check: 11.3 s -> ~1 s per action on SimpleSmsSend."""
+        import sys
+        import types
+        from android_world.env import adb_utils
+        env, memo = h["env"], {}
+        request, get_state = adb_utils.issue_generic_request, env.get_state
+        # (only the checkers' own ``time``: the process's background threads must keep sleeping)
+        clock = types.SimpleNamespace(**{k: getattr(time, k) for k in dir(time) if not k.startswith("_")})
+        clock.sleep = (lambda s: once(("sleep", s), lambda: time.sleep(s))) if final else (lambda s: None)
+        evals = {n: m for n, m in list(sys.modules.items()) if n.startswith("android_world.task_evals") and getattr(m, "time", None) is time}
+        for m in evals.values():
+            m.time = clock
+
+        def once(key, fn):
+            if key not in memo:
+                memo[key] = fn()
+            return memo[key]
+        adb_utils.issue_generic_request = lambda args, e, *a, **kw: once(("adb", args if isinstance(args, str) else tuple(args)),
+                                                                          lambda: request(args, e, *a, **kw))
+        env.get_state = lambda wait_to_stabilize=False: once(("state", wait_to_stabilize), lambda: get_state(wait_to_stabilize))
+        try:
+            return [self.check(h, sp, final) for sp in specs]
+        finally:
+            for m in evals.values():
+                m.time = time
+            adb_utils.issue_generic_request = request
+            del env.get_state  # (the instance attribute: the class's method again)
 
     @staticmethod
     def _label(h, i) -> str:
@@ -203,6 +242,47 @@ class AndroidWorld(CUAEnv):
     def irreversible(self, h, name, args, obs):
         """A tap on a button labelled send / delete / pay / ... (which cannot be taken back)."""
         return name == "click" and h is not None and any(w in h.get("pressed", "").split() for w in SEND_WORDS)
+
+    def _console(self, cmd: str) -> str:
+        """One command to the emulator's own console (its port, with its auth token): not through ``adb emu``, which
+        refuses a device that adb has marked offline, as it does during a long pause (2026-12-17: a resume through
+        ``adb emu`` failed that way and left the device stopped)."""
+        import socket
+        token = open(os.path.expanduser("~/.emulator_console_auth_token")).read().strip()
+        with socket.create_connection(("127.0.0.1", self.console_port), timeout=10) as s:
+            f = s.makefile("rw")
+
+            def reply() -> str:
+                while True:
+                    line = f.readline()
+                    if not line or line.startswith(("OK", "KO")):
+                        return line.strip()
+            reply()
+            for c in (f"auth {token}", cmd):
+                f.write(c + "\n")
+                f.flush()
+                r = reply()
+            return r
+
+    def pause(self, h):
+        """The emulator's ``avd stop``: the device stops running (nothing on it computes or redraws). Its clock does not
+        stop (measured 2026-12-17, macOS arm64: the guest's uptime advanced 5.1 s over a 5.1 s pause), so what follows
+        the clock (a running timer, a toast's timeout) jumps forward on resume. Off by default (``pause_device``): in
+        live calls (2026-12-17) adb lost the device during a check after many pause / resume cycles, which a bench
+        test of 40 quick cycles and pauses up to 45 s did not reproduce."""
+        return self.pause_device and self._console("avd stop").startswith("OK")
+
+    def resume(self, h):
+        """``avd start``, then wait until adb reaches the device again (~0.06 s after pauses of 3 to 45 s)."""
+        r = self._console("avd start")
+        if not r.startswith("OK") and "already running" not in r:
+            raise RuntimeError(f"emulator resume: {r}")
+        adb = [self.adb_path, "-s", f"emulator-{self.console_port}", "shell", "true"]
+        for _ in range(120):
+            if subprocess.run(adb, capture_output=True, timeout=10).returncode == 0:
+                return
+            time.sleep(0.25)
+        raise RuntimeError("emulator resumed but adb does not reach it")
 
     def close(self, h):
         for t in h["tasks"]:

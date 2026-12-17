@@ -23,8 +23,40 @@ VERIFIER = {
 }
 
 
+_UNITS = {w: i for i, w in enumerate("zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen "
+                                       "fifteen sixteen seventeen eighteen nineteen".split())}
+_TENS = {w: 10 * i for i, w in enumerate("twenty thirty forty fifty sixty seventy eighty ninety".split(), 2)}
+
+
+def _numbers(text: str) -> set[int]:
+    """The whole numbers a text says in words ("fifty", "one hundred and twenty", "two thousand")."""
+    out, cur, total, on = set(), 0, 0, False
+    for w in re.findall(r"[a-z]+", text.lower()) + ["."]:
+        if w in _UNITS or w in _TENS:
+            cur, on = cur + _UNITS.get(w, _TENS.get(w, 0)), True
+        elif w == "hundred" and on:
+            cur *= 100
+        elif w == "thousand" and on:
+            total, cur = total + cur * 1000, 0
+        elif w == "and" and on:
+            continue
+        else:
+            if on:
+                out.add(total + cur)
+            cur, total, on = 0, 0, False
+    return out
+
+
 def _said(text: str, value: str) -> bool:
-    return re.search(r"(?<![\w])" + re.escape(str(value)) + r"(?![\w])", text or "", re.I) is not None
+    """Whether ``text`` says ``value``: as written, as its digits however grouped (a phone number read out with
+    spaces or dashes), or a whole number in words ("Fifty." for 50)."""
+    text, value = text or "", str(value)
+    if re.search(r"(?<![\w])" + re.escape(value) + r"(?![\w])", text, re.I):
+        return True
+    digits = re.sub(r"\D", "", value)
+    if len(digits) >= 7 and re.fullmatch(r"[+\d\s().-]+", value):  # a phone number
+        return digits[-7:] in re.sub(r"\D", "", text)  # (the country / area code may be left out)
+    return value.isdigit() and int(value) in _numbers(text)
 
 
 def evaluate(env, task, node: str = "user", tools: str = "tools") -> dict:
@@ -40,6 +72,11 @@ def evaluate(env, task, node: str = "user", tools: str = "tools") -> dict:
            "withheld": task.scenario.get("withheld"), "corrections": list(c["corrections"]),
            "late_correction": any(x["late"] for x in c["corrections"]), "asks": list(c.get("asks", [])),
            "actions": st["n"], "irreversible": list(st["irreversible"]), "user_llm": list(c.get("raw", []))}
+    timing = st.get("timing") or []
+    if timing:  # how the machine's clock kept to the episode's (``CUABackend`` clock)
+        out["clock"] = {"mode": getattr(st.get("backend"), "clock_mode", None), "act_ms": round(sum(x["act_ms"] for x in timing) / len(timing)),
+                        "max_ahead_ms": max(x["ahead_ms"] for x in timing), "mean_ahead_ms": round(sum(x["ahead_ms"] for x in timing) / len(timing)),
+                        "actions": [[x["t"], x["ahead_ms"], x["act_ms"]] for x in timing]}  # per action: simulated t, ahead, its time
     frames = c["frames"]
     out["first_wrong_t"] = next((f["t"] for f in frames if f["problems"]), None)
     out["all_done_t"] = c.get("all_done_t")

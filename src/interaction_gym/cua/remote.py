@@ -18,6 +18,7 @@ from __future__ import annotations
 import base64
 import json
 import threading
+import time
 import urllib.request
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from typing import Any
@@ -27,11 +28,11 @@ from .adapter import CUAEnv, Obs, Slot, TaskSpec, get, register
 
 
 def _obs_out(o: Obs) -> dict:
-    return {"text": o.text, "png": base64.b64encode(o.png).decode() if o.png else None, "ended": o.ended, "error": o.error}
+    return {"text": o.text, "png": base64.b64encode(o.png).decode() if o.png else None, "ended": o.ended, "error": o.error, "ms": o.ms}
 
 
 def _obs_in(d: dict) -> Obs:
-    return Obs(d.get("text", ""), base64.b64decode(d["png"]) if d.get("png") else None, bool(d.get("ended")), d.get("error", ""))
+    return Obs(d.get("text", ""), base64.b64decode(d["png"]) if d.get("png") else None, bool(d.get("ended")), d.get("error", ""), d.get("ms"))
 
 
 def _changes_in(pairs: list) -> dict:
@@ -66,10 +67,20 @@ class Server:
             self.handles[self.next] = env.open([TaskSpec.from_dict(s) for s in a["specs"]], a.get("seed", 0))
             return self.next
         h = self.handles[a["h"]]
-        if method == "act":
-            return _obs_out(env.act(h, a["name"], a["args"]))
+        if method == "act":  # timed here, so that the network to the episode is not counted
+            t0 = time.monotonic()
+            o = env.act(h, a["name"], a["args"])
+            if o.ms is None:
+                o.ms = (time.monotonic() - t0) * 1000
+            return _obs_out(o)
+        if method == "pause":
+            return bool(env.pause(h))
+        if method == "resume":
+            return env.resume(h)
         if method == "observe":
             return _obs_out(env.observe(h))
+        if method == "check_all":
+            return [float(x) for x in env.check_all(h, [TaskSpec.from_dict(s) for s in a["specs"]], bool(a.get("final")))]
         if method == "check":
             return float(env.check(h, TaskSpec.from_dict(a["spec"]), bool(a.get("final"))))
         if method == "irreversible":
@@ -159,8 +170,17 @@ class RemoteEnv(CUAEnv):
     def check(self, h, spec, final=False):
         return self._call("check", h=h, spec=spec.as_dict(), final=final)
 
+    def check_all(self, h, specs, final=False):
+        return self._call("check_all", h=h, specs=[s.as_dict() for s in specs], final=final)
+
     def irreversible(self, h, name, args, obs):
         return self._call("irreversible", h=h, name=name, args=args, obs=_obs_out(obs)) if h is not None else False
+
+    def pause(self, h):
+        return self._call("pause", h=h)
+
+    def resume(self, h):
+        self._call("resume", h=h)
 
     def close(self, h):
         self._call("close", h=h)
