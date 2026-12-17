@@ -127,7 +127,8 @@ class ScreenToolAgent:
     history), hears the user's transcript and speaks through a TTS. The other side may act on the same page.
 
     Rounds, each taking ``llm_ms`` of simulated time (``"measured"``: as long as the LLM call, and the TTS of its words,
-    really took — the agent as fast as it is): at the end of a user turn; when all tool results are back; and
+    really took — the agent as fast as it is; a ``SILENT`` glance too), during which it starts no other round (what
+    arrives meanwhile waits for the next): at the end of a user turn; when all tool results are back; and
     a **glance** when the screen changed without the agent's doing (the other side acted) and it last glanced at least
     ``look_ms`` ago (reply ``SILENT`` to do nothing). A round's tool calls go out when its words start. While the user
     is talking, the agent starts no new round, and stops (or never starts) speaking. ``keep_results``: only the newest
@@ -145,6 +146,7 @@ class ScreenToolAgent:
         self.frame: VideoFrame | None = None
         self.frame_t, self.seen_t, self.glanced = -1, -1, -10**9
         self.own_t = -1  # the newest frame that came with one of its own results
+        self.ready_t = 0  # the end of its last round: busy thinking until then
         self.trace: list[dict] = []
 
     def describe(self) -> dict:
@@ -175,7 +177,7 @@ class ScreenToolAgent:
                 self.msgs.append({"role": "tool", "tool_call_id": f.data.id, "content": f.data.content})
                 self.pending.discard(f.data.id)
                 results = True
-        if self.pending or self.heard:  # finish the tool round, and let the user finish talking, first
+        if self.pending or self.heard or t < self.ready_t:  # finish the tool round and the last round, and let the user finish talking, first
             return out
         kind = None
         if self.inbox:
@@ -195,7 +197,9 @@ class ScreenToolAgent:
         self.seen_t = self.frame_t
         text = speakable(r["content"] or "")
         if kind == "glance" and (re.search(rf"\b{SILENT}\b", text, re.I) or not text) and not r["tool_calls"]:
-            self.trace.append({"t": t, "kind": kind, "frame_t": self.frame_t, "said": None, "calls": []})
+            took = round((time.monotonic() - t0) * 1000)
+            self.ready_t = t + (took if self.llm_ms == "measured" else self.llm_ms)
+            self.trace.append({"t": t, "kind": kind, "frame_t": self.frame_t, "said": None, "calls": [], "ms": took})
             return out
         if kind == "glance":
             text = re.sub(rf"\b{SILENT}\b", "", text, flags=re.I).strip()
@@ -204,7 +208,7 @@ class ScreenToolAgent:
         took = round((time.monotonic() - t0) * 1000)
         self.trace.append({"t": t, "kind": kind, "frame_t": self.frame_t, "said": text or None, "calls": [c["name"] for c in r["tool_calls"]],
                            "ms": took})
-        t_out = t + (took if self.llm_ms == "measured" else self.llm_ms)
+        t_out = self.ready_t = t + (took if self.llm_ms == "measured" else self.llm_ms)
         if text:  # say it, then act: a round's calls go out when its words start (after any speech still playing)
             t_out = max(t_out, self.speaking.end if self.speaking is not None else 0)
         msg = {"role": "assistant", "content": r["content"] or ""}

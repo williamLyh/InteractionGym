@@ -45,14 +45,18 @@ Wrong values the agent produces by itself are seen through the decoys (each slot
 
 ## Clocks: the live machine vs. the simulated call
 
-The machine is live (its clock runs in real time) while the episode runs in simulated time, so what the agent's
-thinking costs has to be decided, and the machine kept in step with it (2026-12-17):
+The machine is live (its clock runs in real time) while the episode runs in simulated time. IG has two modes, and
+the clock follows them (2026-12-18):
 
-| `examples/cua_demo.py --clock` | Agent round | Action | Machine |
-|---|---|---|---|
-| `realtime` (default, for evaluation) | as long as the LLM call (and TTS) took (`ScreenToolAgent(llm_ms="measured")`) | as long as it took on the machine (`ToolWorld(latency_ms="measured")`, `Obs.ms` timed where the adapter runs) | lockstep |
-| `frozen` (reproducible; RL) | fixed `--llm-ms` | fixed `--action-ms` | lockstep |
-| `free` (the first live calls) | fixed | fixed | runs in real time meanwhile |
+| `examples/cua_demo.py --clock` | Assistant | Agent round | Action | Machine |
+|---|---|---|---|---|
+| `eval` (default) | cannot stop simulated time | as long as the LLM call (and TTS) took (`ScreenToolAgent(llm_ms="measured")`), a `SILENT` glance too; no other round starts meanwhile (what the user says waits for it) | as long as it took on the machine (`ToolWorld(latency_ms="measured")`, `Obs.ms` timed where the adapter runs) | lockstep |
+| `data` (data simulation) | may stop simulated time to generate | fixed `--llm-ms` (0: free) | fixed `--action-ms` | lockstep |
+| `free` (the first live calls; neither mode) | — | fixed | fixed | runs in real time meanwhile |
+
+Only the assistant's compute counts in `eval`: the caller LLM and the checker belong to the simulator, so the
+episode (and a pausable machine) is stopped while they run. A non-streaming cascade speaks only after its whole
+reply is generated; a streaming one would start earlier (not modelled).
 
 Lockstep (`CUABackend(clock="lockstep")`): the machine is paused (`CUAEnv.pause` / `resume`) except while it acts, is
 checked, or catches up; before each action it runs until it has run as long as the simulated time (the backend sleeps
@@ -99,7 +103,7 @@ calls on the Mac through an ssh tunnel (a 366 KB screenshot round trip ≈ 3 s).
 
 ### Real-time clock calls (2026-12-17, job 9509202: 1 GH200, 1 h 25 min ≈ 1.4 GPU-h; no TTS)
 
-`--clock realtime`. Agent rounds took median 3.5–4.9 s (AndroidWorld, through the ssh tunnel; the first round of a
+`--clock realtime` (now `eval`; these runs predate the busy window and charged no time for a `SILENT` glance). Agent rounds took median 3.5–4.9 s (AndroidWorld, through the ssh tunnel; the first round of a
 call up to ~22 s) and 2.1–2.7 s (OSWorld, on the node).
 
 | Call | Result |

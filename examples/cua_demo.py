@@ -8,13 +8,16 @@ the toy phone, AndroidWorld, OSWorld or any adapter served by ``cua.remote``.
     python examples/cua_demo.py ... --tts --out runs/cua_aw          # voices, and a browsable run
 
 The caller runs on ``IG_LLM_*``; the agent on ``IG_VLM_*`` (a model that takes images; tool calls parsed from its text
-unless ``--native``). ``--clock``:
+unless ``--native``). ``--clock``, IG's two modes:
 
-- ``realtime`` (default, for evaluation): the agent's rounds and actions take as long as they really took, and the
-  machine runs only as long as the simulated time (paused while the caller and the checks are computed).
-- ``frozen``: every agent round takes ``--llm-ms`` and every action ``--action-ms`` of simulated time, whatever they
-  took; the machine still runs only as long as the simulated time (reproducible, independent of the agent's speed).
-- ``free``: fixed ``--llm-ms`` / ``--action-ms``, and the machine runs in real time meanwhile (the first live calls).
+- ``eval`` (default): the assistant cannot stop simulated time. Each of its rounds takes as long as it really took
+  (LLM and TTS), it starts no other round meanwhile, and each action takes as long as it took on the machine; the
+  machine runs as long as the simulated time (paused only while the caller and the checks are computed, which belong
+  to the simulator).
+- ``data`` (data simulation): the assistant may stop simulated time to generate what it needs. Every round takes
+  ``--llm-ms`` (0: none) and every action ``--action-ms``, whatever they took; the machine still runs only as long as
+  the simulated time (reproducible, independent of the agent's speed).
+- ``free``: neither; fixed ``--llm-ms`` / ``--action-ms`` while the machine runs in real time (the first live calls).
 """
 
 from __future__ import annotations
@@ -59,7 +62,7 @@ async def run(env_, tid, cue, seed, args, llm, vlm, tts, media):
     spec = AgentSpec(chunk_ms=200, obs=("user.speech", SCREEN, RESULT["agent"]), sr=SR)
     voice = Voice(tts, voice=args.caller_voice) if tts else Voice()
     user = cua.CUACaller(cua.CUASource(llm), voice=voice, timing=TurnTaking(respond_after_ms=600, nudge_after_ms=15000))
-    real = args.clock == "realtime"
+    real = args.clock == "eval"
     world = cua.tool_world(env_, latency_ms="measured" if real else args.action_ms, clock="free" if args.clock == "free" else "lockstep")
     sim = Env({"user": user, "tools": world}, spec, max_ms=args.max_s * 1000)
     agent = ScreenToolAgent(spec, vlm, "measured" if real else args.llm_ms, args.look_ms, max_rounds=args.max_rounds, tts=tts, keep_results=3)
@@ -90,7 +93,7 @@ async def main():
     ap.add_argument("--caller-voice", default="serena")
     ap.add_argument("--native", action="store_true", help="the VLM server parses tool calls itself")
     ap.add_argument("--out", type=Path)
-    ap.add_argument("--clock", choices=("realtime", "frozen", "free"), default="realtime")
+    ap.add_argument("--clock", choices=("eval", "data", "free"), default="eval")
     ap.add_argument("--llm-ms", type=int, default=800)
     ap.add_argument("--look-ms", type=int, default=1000)
     ap.add_argument("--action-ms", type=int, default=600)

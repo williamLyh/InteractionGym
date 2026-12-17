@@ -261,3 +261,31 @@ def test_screen_tool_agent_glances_at_the_callers_typing():
     assert res["success"] and res["waited"] and not res["agent_typed_secret"], res
     glances = [m for m in vlm.calls if "did not do it" in m[-1]["content"][-1]["text"]]
     assert glances and all(sum(isinstance(x["content"], list) for x in m) == 1 for m in vlm.calls)  # one picture per call
+
+
+def test_screen_tool_agent_is_busy_while_it_thinks():
+    """Measured rounds (IG's eval mode): what the user says while the agent is still thinking waits for that round."""
+    import asyncio
+    import time
+    from interaction_gym.agents.watcher import ScreenToolAgent
+    from interaction_gym.core import AgentSpec, Chunk, Frame
+
+    class SlowLLM:
+        def __init__(self):
+            self.calls = 0
+
+        async def complete(self, msgs, tools, **kw):
+            self.calls += 1
+            time.sleep(0.3)
+            return {"content": "Sure.", "tool_calls": []}
+
+    llm = SlowLLM()
+    agent = ScreenToolAgent(AgentSpec(), llm, llm_ms="measured")
+    said = lambda i, t: [Frame("user.speech", t, Chunk(f"u{i}", t, 200, None, text="hello", first=True, last=True))]
+    out = asyncio.run(agent.act(0, said(0, 0)))
+    t_out = out[-1].t
+    assert llm.calls == 1 and 300 <= t_out < 1000, t_out
+    out = asyncio.run(agent.act(200, said(1, 200)))  # still thinking: heard (its queued reply is cut), not answered
+    assert llm.calls == 1 and all(not f.data.text for f in out), out
+    out = asyncio.run(agent.act(t_out, []))
+    assert llm.calls == 2 and out[-1].t >= t_out + 300
