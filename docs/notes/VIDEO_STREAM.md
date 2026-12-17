@@ -1,0 +1,44 @@
+# Video streams in IG, starting from GUI tasks
+
+Goal (2026-12-18): the agent may also see a video stream (optional), at its own rate (MiniCPM-o: 1 frame/s), and
+the first worlds that show one are GUI screens: phones and web pages, from the CUA adapters (`CUA_DUPLEX.md`) and
+the co-browsing worlds.
+
+## What there was
+
+- `video.VideoFrame` on a named stream (`user.screen`), **variable frame rate**: a frame holds until the next, and a
+  rendered world sends one only when its picture changes (`ToolWorld(screen=...)` after each action).
+- The cascaded `ScreenToolAgent` got every change on its `obs` and sent the newest picture with each LLM call.
+- The duplex adapter (`agents.vllm_omni`) could only attach one fixed JPEG to every audio append (`video_frame`, for
+  models that require video): the omni models never saw the world.
+
+## Step 1 (done): the agent's own rate — `AgentSpec(video=..., fps=...)`
+
+- The env samples the stream at `1000 / fps` ms of simulated time from t=0 and delivers, at each sampling time, the
+  frame shown then (sample and hold). Without `video` the agent sees no video; a stream listed in `obs` instead still
+  arrives once per change (the old behaviour).
+- `role/controlled` takes `video` / `fps`; a duplex preset brings its own `fps` (`DUPLEX_MODELS`: MiniCPM-o, Gander 1).
+- `ScreenToolAgent` reads `spec.video` and counts a frame as new only when the picture changed.
+- `examples/cua_demo.py --fps 1`.
+- Sampling is in simulated time in both modes (`ig-eval` / data simulation): in eval mode an agent that is slow to
+  think still misses what showed and went between its rounds.
+
+## Next steps
+
+| Step | What | Notes |
+|---|---|---|
+| 2 | Omni models see the stream: `vllm_omni` sends the sampled frame with the append of its unit (JPEG; the model's resolution) | the server already takes `video_frames` per append; MiniCPM-o cannot call tools in a duplex session, so its GUI task is **guide**: the caller operates the phone (scripted from the benchmark's solution, or an LLM), the assistant watches and talks it through, notices a wrong step |
+| 3 | Video beyond "after each action": frames captured at the sampling times on a live machine (lockstep keeps it at the simulated time), so loading, transitions and scrolling show; the caller's touches (Android "show touches", a pointer) | capture cost per frame on AW/OSWorld to be measured |
+| 4 | Visual cues: events on screen the agent should act on or ignore — incoming SMS / notification banners (`adb emu sms send`, `notify-send`), dialogs; positive vs distractor (as DuplexWorld-Omni) | the onset time is known exactly (injected, or from the checker), no annotation |
+| 5 | Scoring a visual event: the response window per event (Missed / Early / On-time / Late, latency from onset — DIVE's WRR) next to the checker | the CUA slip already gives an onset: when the misspoken value shows on the screen |
+| 6 | Fair cascade baselines: a frame at the end of each user turn and on glances (DuplexWorld-Omni's cascade) vs the sampled stream | |
+
+## Related work
+
+- DIVE (arXiv 2610.28405): pre-recorded egocentric video replayed in real time; each event has a Speak/Silent label
+  and a window; WRR = share on time. No actions, no GUI. MiniCPM-o 4.5: WRR 14.95%, latency 3.1 s.
+- DuplexWorld-Omni (arXiv 2612.14354): live worlds (incl. an OSWorld-derived Ubuntu VM seen only as video), not paused
+  while the model acts; tool calls; 3 visual + audio cues per task; agents act on only 17.7% of positive visual cues.
+  Gemini Live gets 1 frame/s; cascades get a recent image at the end of each user turn.
+- FocusGUI (arXiv 2610.26203): offline omni GUI steps on phones (OmniGUI); targets are a median 0.87% of the screen —
+  resolution matters for a 1 fps omni model.

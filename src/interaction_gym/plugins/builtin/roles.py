@@ -27,6 +27,8 @@ class ControlledConfig:
     audio: str | None = None  # e.g. "user.audio": a microphone frame every step
     sr: int = 16000
     preset: str | None = None  # a duplex model's name (agents.vllm_omni.DUPLEX_MODELS): its chunk_ms, audio on
+    video: str | None = None  # e.g. "user.screen": that video stream, sampled at ``fps`` (optional; core.AgentSpec)
+    fps: float | None = None  # frames per second of simulated time; default: the preset's, else 1
     # how this role's reactions to each other role's turns are graded (eval.Standard fields: mid_ms, width_ms,
     # early_floor, respond_within_ms), by speaker role with "*" the default; None: the assistant standard for everyone
     standards: dict | None = None
@@ -46,9 +48,9 @@ def controlled(ctx, cfg: ControlledConfig) -> Controlled:
         from ...agents.vllm_omni import duplex_spec
 
         spec = duplex_spec(cfg.preset, cfg.sr, cfg.audio or "user.audio")
-        spec = AgentSpec(spec.chunk_ms, tuple(cfg.obs), out, spec.audio, cfg.sr)
+        spec = AgentSpec(spec.chunk_ms, tuple(cfg.obs), out, spec.audio, cfg.sr, cfg.video, cfg.fps or spec.fps)
     else:
-        spec = AgentSpec(cfg.chunk_ms, tuple(cfg.obs), out, cfg.audio, cfg.sr)
+        spec = AgentSpec(cfg.chunk_ms, tuple(cfg.obs), out, cfg.audio, cfg.sr, cfg.video, cfg.fps or 1.0)
     extra = {}
     if cfg.standards:
         from ...eval import Standard

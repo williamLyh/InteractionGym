@@ -123,8 +123,9 @@ class Script:
         return out
 
 
-def run(tk, backend, agent_fn, max_ms=40_000):
-    spec = AgentSpec(chunk_ms=200, obs=("user.speech", SCREEN, "tool.result"))
+def run(tk, backend, agent_fn, max_ms=40_000, fps=None):
+    spec = (AgentSpec(chunk_ms=200, obs=("user.speech", SCREEN, "tool.result")) if fps is None
+            else AgentSpec(chunk_ms=200, obs=("user.speech", "tool.result"), video=SCREEN, fps=fps))
     user = co.CoUser(co.CoSource(CallerLLM()), timing=TurnTaking(respond_after_ms=500))
     env = Env({"user": user, "tools": ToolWorld(backend, 300, callers=("agent", "user"), screen=SCREEN, serial=("agent", "user"))}, spec, max_ms=max_ms)
     agent = agent_fn(spec)
@@ -289,3 +290,13 @@ def test_screen_tool_agent_is_busy_while_it_thinks():
     assert llm.calls == 1 and all(not f.data.text for f in out), out
     out = asyncio.run(agent.act(t_out, []))
     assert llm.calls == 2 and out[-1].t >= t_out + 300
+
+
+def test_screen_tool_agent_sees_the_screen_at_its_own_rate():
+    """The same call with the screen sampled at 1 frame/s (``AgentSpec.video``) instead of every change."""
+    from interaction_gym.agents.watcher import ScreenToolAgent
+    tk = login_task()
+    vlm = FakeVLM()
+    env = run(tk, FakeForm({"14": "cierra", "16": "11L"}, "17"), lambda spec: ScreenToolAgent(spec, vlm, llm_ms=500, look_ms=1000), fps=1.0)
+    res = co.evaluate(env, tk)
+    assert res["success"] and res["waited"] and not res["agent_typed_secret"], res

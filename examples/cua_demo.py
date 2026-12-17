@@ -59,7 +59,8 @@ def note(res: dict) -> str:
 
 async def run(env_, tid, cue, seed, args, llm, vlm, tts, media):
     task = cua.make_task(env_, tid.split("+") if "+" in tid else tid, cue, seed)
-    spec = AgentSpec(chunk_ms=200, obs=("user.speech", SCREEN, RESULT["agent"]), sr=SR)
+    spec = (AgentSpec(chunk_ms=200, obs=("user.speech", SCREEN, RESULT["agent"]), sr=SR) if args.fps is None  # every change
+            else AgentSpec(chunk_ms=200, obs=("user.speech", RESULT["agent"]), sr=SR, video=SCREEN, fps=args.fps))
     voice = Voice(tts, voice=args.caller_voice) if tts else Voice()
     user = cua.CUACaller(cua.CUASource(llm), voice=voice, timing=TurnTaking(respond_after_ms=600, nudge_after_ms=15000))
     real = args.clock == "eval"
@@ -94,6 +95,7 @@ async def main():
     ap.add_argument("--native", action="store_true", help="the VLM server parses tool calls itself")
     ap.add_argument("--out", type=Path)
     ap.add_argument("--clock", choices=("eval", "data", "free"), default="eval")
+    ap.add_argument("--fps", type=float, help="the agent sees the screen at this rate (AgentSpec.video); default: each change")
     ap.add_argument("--llm-ms", type=int, default=800)
     ap.add_argument("--look-ms", type=int, default=1000)
     ap.add_argument("--action-ms", type=int, default=600)

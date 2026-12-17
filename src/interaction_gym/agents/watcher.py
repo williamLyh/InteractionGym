@@ -123,7 +123,7 @@ NOW = "(The image above is your screen now.)"
 
 class ScreenToolAgent:
     """A tool-using vision LLM on a shared screen: it operates the page with the session's tools, sees the page as
-    the video stream ``screen`` (the newest frame goes with every LLM call; earlier pictures are dropped from the
+    the video stream ``screen`` (or ``spec.video``, sampled at the agent's ``fps``; the newest frame goes with every LLM call; earlier pictures are dropped from the
     history), hears the user's transcript and speaks through a TTS. The other side may act on the same page.
 
     Rounds, each taking ``llm_ms`` of simulated time (``"measured"``: as long as the LLM call, and the TTS of its words,
@@ -161,7 +161,9 @@ class ScreenToolAgent:
             if f.stream == "session":
                 self.tools = [s.openai() for s in f.data.tools]
                 self.msgs = [{"role": "system", "content": f.data.instructions}]
-            elif f.stream == self.screen and isinstance(f.data, VideoFrame):
+            elif f.stream in (self.screen, self.spec.video) and isinstance(f.data, VideoFrame):
+                if self.frame is not None and f.data.png == self.frame.png:  # sampled at its rate: the same picture again
+                    continue
                 self.frame, self.frame_t = f.data, f.t
                 if f.data.note.startswith("agent:"):
                     self.own_t = f.t

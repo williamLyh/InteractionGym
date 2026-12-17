@@ -156,3 +156,31 @@ def test_env_step_latency_and_fork_isolation():
         assert len(a.log) > len(b.log) == len(env.log)
 
     run(main())
+
+
+def test_agent_sees_video_at_its_own_rate():
+    """``AgentSpec.video``: one frame per 1/fps s of simulated time, the one shown then; nothing without it."""
+    from interaction_gym.video import VideoFrame
+
+    class Screen(Node):
+        def init_state(self, task, rng):
+            return {}
+
+        async def step(self, state, t, inbox):  # pictures at 0, 300 and 2500 ms (variable rate)
+            return [Frame("user.screen", at, VideoFrame(bytes([i]))) for i, at in enumerate((0, 300, 2500))] if t == 0 else [], None
+
+    def seen(spec):
+        env = Env({"screen": Screen()}, spec, max_ms=4000)
+
+        async def go():
+            got = list(await env.reset(Task("v"), seed=0))
+            while env.t < 4000:
+                obs, _, _ = await env.step([])
+                got += obs
+            return [(f.t, f.data.png[0]) for f in got if f.stream == "user.screen"]
+        return asyncio.run(go())
+
+    assert seen(AgentSpec(chunk_ms=200, video="user.screen", fps=1)) == [(0, 0), (1000, 1), (2000, 1), (3000, 2), (4000, 2)]
+    assert seen(AgentSpec(chunk_ms=200, video="user.screen", fps=4))[:3] == [(0, 0), (250, 0), (500, 1)]
+    assert seen(AgentSpec(chunk_ms=200)) == []
+    assert seen(AgentSpec(chunk_ms=200, obs=("user.screen",))) == [(0, 0), (300, 1), (2500, 2)]

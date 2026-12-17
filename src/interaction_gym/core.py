@@ -280,6 +280,11 @@ class AgentSpec:
     audio frame on that stream: the audio segments on ``obs`` streams playing in the
     window, mixed with the env's background tracks — like a real microphone, which
     never goes silent.
+
+    With ``video`` set (e.g. ``"user.screen"``), the agent sees that video stream at its own rate: every
+    ``1000 / fps`` ms of simulated time (from t=0) it gets the frame shown at that moment (``video.VideoFrame``s are
+    variable-rate: a frame holds until the next), like a model that takes one frame per second (MiniCPM-o: 1). Without
+    it the agent sees no video, unless the stream is among ``obs`` (then each frame arrives once, when it changes).
     """
 
     chunk_ms: int = 200
@@ -287,6 +292,8 @@ class AgentSpec:
     out: str = "policy.speech"
     audio: str | None = None
     sr: int = 16000
+    video: str | None = None
+    fps: float = 1.0
 
 
 @dataclass(frozen=True)
@@ -529,7 +536,9 @@ class Env:
         background: list[Background] = (),
         acoustics: dict | None = None,
     ):
-        self.nodes = {**nodes, self.POLICY: _PolicyPort(tuple(agent.obs) + (SESSION,))}
+        assert agent.video is None or agent.fps > 0, agent
+        video = (agent.video,) if agent.video and agent.video not in agent.obs else ()
+        self.nodes = {**nodes, self.POLICY: _PolicyPort(tuple(agent.obs) + video + (SESSION,))}
         self.agent = agent
         # mixed into the microphone at the agent's rate; nodes may add their own per episode (``background``, at reset)
         self.fixed_background = [self._at_rate(bg) for bg in background]
@@ -567,6 +576,8 @@ class Env:
         if self.peek:
             return raw
         out = [f for f in raw if not isinstance(f.data, Segment)]
+        if self.agent.video:
+            out = [f for f in out if f.stream != self.agent.video or f.stream in self.agent.obs] + self._sampled(st, raw, t)
         if self.agent.audio and t > st["t_prev"]:
             mic = _mix(self, st["segs"].values(), st["t_prev"], t)
             out.append(Frame(self.agent.audio, st["t_prev"], mic, dur=t - st["t_prev"], src=self.POLICY))
@@ -582,6 +593,20 @@ class Env:
                 st["said"].pop(key, None)
         st["t_prev"] = t
         return sorted(out, key=lambda f: f.t)
+
+    def _sampled(self, st: dict, raw: list[Frame], t: int) -> list[Frame]:
+        """The video stream at the agent's rate: at each sampling time up to ``t``, the frame shown then."""
+        new = sorted((f for f in raw if f.stream == self.agent.video), key=lambda f: f.t)
+        held, tick, out = st.get("shown"), st.get("tick", 0), []
+        period = 1000 / self.agent.fps
+        while round(tick) <= t:
+            while new and new[0].t <= round(tick):
+                held = new.pop(0)
+            if held is not None:
+                out.append(Frame(self.agent.video, round(tick), held.data, src=self.POLICY))
+            tick += period
+        st["shown"], st["tick"] = new[-1] if new else held, tick
+        return out
 
     def _assemble(self, action: list[Frame]) -> list[Frame]:
         """Turn streamed output chunks into growing segments."""
