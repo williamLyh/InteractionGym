@@ -77,6 +77,11 @@ class Server:
             return bool(env.pause(h))
         if method == "resume":
             return env.resume(h)
+        if method == "snapshot":
+            png = env.snapshot(h)
+            return base64.b64encode(png).decode() if png else None
+        if method == "notify":
+            return bool(env.notify(h, a["sender"], a["number"], a["text"]))
         if method == "observe":
             return _obs_out(env.observe(h))
         if method == "check_all":
@@ -181,6 +186,13 @@ class RemoteEnv(CUAEnv):
 
     def resume(self, h):
         self._call("resume", h=h)
+
+    def snapshot(self, h):
+        b = self._call("snapshot", h=h)
+        return base64.b64decode(b) if b else None
+
+    def notify(self, h, sender, number, text):
+        return self._call("notify", h=h, sender=sender, number=number, text=text)
 
     def close(self, h):
         self._call("close", h=h)

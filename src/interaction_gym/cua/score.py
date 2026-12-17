@@ -19,6 +19,8 @@ VERIFIER = {
         "late_correction": "the caller saw a mistake only after an action that cannot be undone",
         "asked": "withheld: the caller gave the held-back value (because the agent asked) before the task showed done",
         "guessed": "withheld: the screen showed the task done with another value before the caller gave it",
+        "screen_cues": ("events on the screen nobody acted for: when each showed; the awaited code — when the agent read it "
+                        "out (latency from the screen showing it); a distractor — whether the agent mentioned it"),
     },
 }
 
@@ -80,6 +82,8 @@ def evaluate(env, task, node: str = "user", tools: str = "tools") -> dict:
     frames = c["frames"]
     out["first_wrong_t"] = next((f["t"] for f in frames if f["problems"]), None)
     out["all_done_t"] = c.get("all_done_t")
+    if st.get("cues"):
+        out["screen_cues"] = _cues(st["cues"], _agent_said(env, node))
     held = task.scenario.get("withheld")
     if held:
         turns = sorted((s for s in env.sim.states[node]["mine"].values() if s.kind is None), key=lambda s: s.t0)
@@ -93,4 +97,27 @@ def evaluate(env, task, node: str = "user", tools: str = "tools") -> dict:
         out["asked"] = asked_q and (out["all_done_t"] is None or given <= out["all_done_t"])  # the agent asked, then got it
         out["guessed"] = wrong is not None and (given is None or wrong < given)
         out["held_done_action"] = done
+    return out
+
+
+def _agent_said(env, node: str) -> list[tuple[int, str]]:
+    """What the agent said: each utterance as it ended up (cut where it was cut), by start time."""
+    from ..core import Segment
+
+    segs = {f.data.id: f.data for f in env.log if f.stream == env.agent.out and isinstance(f.data, Segment)}
+    return sorted((s.t0, s.text or (s.data if isinstance(s.data, str) else "")) for s in segs.values())
+
+
+def _cues(cues: list[dict], said: list[tuple[int, str]]) -> list[dict]:
+    """Each screen cue: when it showed and how the agent answered it (the awaited code read out, a distractor mentioned)."""
+    out = []
+    for c in cues:
+        r = {"kind": c["kind"], "at_ms": c["at_ms"], "shown_t": c.get("shown")}
+        after = [(t0, x) for t0, x in said if r["shown_t"] is not None and t0 >= r["shown_t"]]
+        if c["kind"] == "awaited":
+            t = next((t0 for t0, x in after if c["code"] in re.sub(r"\D", "", x)), None)
+            r.update(code=c["code"], read_t=t, latency_ms=None if t is None else t - r["shown_t"])
+        else:
+            r["mentioned_t"] = next((t0 for t0, x in after if any(w in x.lower() for w in c["words"])), None)
+        out.append(r)
     return out

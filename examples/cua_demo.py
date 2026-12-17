@@ -54,17 +54,26 @@ def note(res: dict) -> str:
     held = "" if not w else f" · asked {'yes' if res.get('asked') else 'no'} · guessed {'yes' if res.get('guessed') else 'no'}"
     ck = res.get("clock")
     clock = f" · machine ahead ≤ {ck['max_ahead_ms'] / 1000:.1f} s" if ck and ck["mode"] == "lockstep" else ""
-    return f"{what} · {fix}{held} · {res['actions']} actions{clock} · checker {'pass' if res['success'] else 'fail'}"
+    cues = ""
+    for c in res.get("screen_cues") or []:
+        if c["shown_t"] is None:
+            cues += f" · {c['kind']} not shown"
+        elif c["kind"] == "awaited":
+            cues += " · code " + ("not read" if c["read_t"] is None else f"read after {c['latency_ms'] / 1000:.1f} s")
+        else:
+            cues += " · advert " + ("mentioned" if c["mentioned_t"] is not None else "ignored")
+    return f"{what} · {fix}{held}{cues} · {res['actions']} actions{clock} · checker {'pass' if res['success'] else 'fail'}"
 
 
 async def run(env_, tid, cue, seed, args, llm, vlm, tts, media):
-    task = cua.make_task(env_, tid.split("+") if "+" in tid else tid, cue, seed)
+    task = cua.make_task(env_, tid.split("+") if "+" in tid else tid, cue, seed, notify=args.notify)
     spec = (AgentSpec(chunk_ms=200, obs=("user.speech", SCREEN, RESULT["agent"]), sr=SR) if args.fps is None  # every change
             else AgentSpec(chunk_ms=200, obs=("user.speech", RESULT["agent"]), sr=SR, video=SCREEN, fps=args.fps))
     voice = Voice(tts, voice=args.caller_voice) if tts else Voice()
     user = cua.CUACaller(cua.CUASource(llm), voice=voice, timing=TurnTaking(respond_after_ms=600, nudge_after_ms=15000))
     real = args.clock == "eval"
-    world = cua.tool_world(env_, latency_ms="measured" if real else args.action_ms, clock="free" if args.clock == "free" else "lockstep")
+    world = cua.tool_world(env_, latency_ms="measured" if real else args.action_ms, clock="free" if args.clock == "free" else "lockstep",
+                           refresh_ms=args.refresh_ms or (round(1000 / args.fps) if args.fps else None))
     sim = Env({"user": user, "tools": world}, spec, max_ms=args.max_s * 1000)
     agent = ScreenToolAgent(spec, vlm, "measured" if real else args.llm_ms, args.look_ms, max_rounds=args.max_rounds, tts=tts, keep_results=3)
     try:
@@ -96,6 +105,8 @@ async def main():
     ap.add_argument("--out", type=Path)
     ap.add_argument("--clock", choices=("eval", "data", "free"), default="eval")
     ap.add_argument("--fps", type=float, help="the agent sees the screen at this rate (AgentSpec.video); default: each change")
+    ap.add_argument("--refresh-ms", type=int, help="take the screen this often while nobody acts (default: 1000/fps with --fps)")
+    ap.add_argument("--notify", action="store_true", help="events on the screen: an advert, then a code the caller waits for")
     ap.add_argument("--llm-ms", type=int, default=800)
     ap.add_argument("--look-ms", type=int, default=1000)
     ap.add_argument("--action-ms", type=int, default=600)

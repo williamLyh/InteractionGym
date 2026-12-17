@@ -29,6 +29,7 @@ import copy
 import logging
 import os
 import random
+import re
 import subprocess
 import time
 from typing import Any
@@ -263,6 +264,23 @@ class AndroidWorld(CUAEnv):
                 f.flush()
                 r = reply()
             return r
+
+    def snapshot(self, h):
+        """The screen alone: the element numbers stay those of the last action's screen (AndroidWorld's screenshot
+        through gRPC, ~0.1 s; ``adb screencap`` took 0.4-0.9 s)."""
+        import cv2
+        img = cv2.cvtColor(h["env"].get_state(wait_to_stabilize=False).pixels, cv2.COLOR_RGB2BGR)
+        if self.width and img.shape[1] > self.width:
+            img = cv2.resize(img, (self.width, round(img.shape[0] * self.width / img.shape[1])), interpolation=cv2.INTER_AREA)
+        ok, buf = cv2.imencode(".png", img)
+        return buf.tobytes() if ok else None
+
+    def notify(self, h, sender, number, text):
+        """An SMS from ``number`` arrives (the emulator console's ``sms send``): Android shows it as a heads-up banner
+        (measured 2026-12-18, AVD API 33: from ~1.2 s to ~6.5 s after the send, the number as its title, the text
+        below; a code also as a copy chip), then in the shade, and it lands in the messages app (a task that reads the
+        inbox sees it too)."""
+        return self._console(f"sms send {re.sub(r'[^0-9+]', '', number)} {text}").startswith("OK")
 
     def pause(self, h):
         """The emulator's ``avd stop``: the device stops running (nothing on it computes or redraws). Its clock does not

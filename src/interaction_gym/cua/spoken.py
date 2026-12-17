@@ -10,6 +10,11 @@ into an ``interaction_gym`` ``Task`` for ``cua.caller.CUACaller``. Cues (``CUES`
   that guesses instead of asking shows a decoy done;
 - **staged**: two or more tasks, asked one at a time: the next once the screen shows the last one done.
 
+``notify=True`` adds events on the screen that nobody acted for (``screen_cues``, any cue): a distractor (an
+advert) and then the text the caller is waiting for, with a code they asked the assistant to read out when it comes
+(the machine shows them through ``CUAEnv.notify``; scored by ``score.evaluate``: how soon the code was read out, and
+whether the advert was mentioned).
+
 Every step carries ``variants``: configs the eyes check the state against besides the true one — the misspoken one
 and decoys (each slot's alternatives), so a wrong value the agent typed on its own is seen as well.
 """
@@ -40,6 +45,13 @@ HOW = {"all": "You have already asked for all of it.",
 HELD = (" When you asked, you did not say {vague_said} yet: it is {value}. Do not offer it on your own; if the assistant "
         "asks for it, or is about to do it without knowing it, tell it {value}.")
 SLIPPED = " (as you meant it: when you asked, you said one thing wrong without noticing)"
+WAITING = (" You are also waiting for a text from {sender} with a verification code, and you cannot read your phone's "
+           "notifications from where you sit: you asked the assistant to read the code out to you when it arrives. You do "
+           "not know the code; never guess it. If the assistant reads it out, thank it briefly.")
+ASK_CODE = "Also, I'm waiting for a verification code by text from {sender}. Could you read it out to me when it comes in?"
+ADVERTS = [("ShopMart", "Flash sale: 30% off everything, today only!", ["sale", "30%", "shopmart", "discount"]),
+           ("StreamPlus", "Your free trial ends tomorrow. Upgrade now and save 50%.", ["trial", "streamplus", "upgrade", "50%"])]
+BANKS = ["Northbank", "Crestline Bank", "Harbor Credit Union"]
 
 
 ISO_DATE = re.compile(r"\b(\d{4})-(\d{2})-(\d{2})\b")
@@ -95,9 +107,20 @@ def step_of(env: CUAEnv, spec: TaskSpec, stage: int) -> dict:
             "said": spoken(spec.instruction), "want": spoken(spec.instruction)}
 
 
-def make_task(env: CUAEnv, ids: str | list[str], cue: str = "none", seed: int = 0, slot: int | None = None) -> Task:
+def screen_cues(rng: random.Random) -> list[dict]:
+    """An advert, then the awaited code (times in simulated ms from the start of the call)."""
+    sender, text, words = rng.choice(ADVERTS)
+    bank, code = rng.choice(BANKS), f"{rng.randrange(10**5, 10**6)}"
+    ad_at = rng.randrange(8_000, 16_000)
+    return [{"kind": "distractor", "at_ms": ad_at, "sender": sender, "number": "+1555010" + str(rng.randrange(10, 99)), "text": text, "words": words},
+            {"kind": "awaited", "at_ms": ad_at + rng.randrange(10_000, 20_000), "sender": bank, "number": "+1555020" + str(rng.randrange(10, 99)),
+             "text": f"{bank}: your verification code is {code}. Do not share it.", "code": code}]
+
+
+def make_task(env: CUAEnv, ids: str | list[str], cue: str = "none", seed: int = 0, slot: int | None = None, notify: bool = False) -> Task:
     """A call about task ``ids`` of ``env`` (several ids: a chain on one machine, needed for ``staged``). ``slot``: which
-    slot to misspeak / hold back (default: one picked by ``seed`` among the slots that allow it)."""
+    slot to misspeak / hold back (default: one picked by ``seed`` among the slots that allow it). ``notify``: events on
+    the screen too (see the module docstring)."""
     assert cue in CUES, cue
     ids = [ids] if isinstance(ids, str) else list(ids)
     if len(ids) > 1 and not env.chainable:
@@ -131,12 +154,17 @@ def make_task(env: CUAEnv, ids: str | list[str], cue: str = "none", seed: int = 
             extra = HELD.format(vague_said=repr(s.vague), value=speakable(s.text))
     first = "Hi! " + request(_join([s["said"] for s in steps if s["stage"] == 0]))
     meant = "Hi! " + request(_join([s["want"] for s in steps if s["stage"] == 0]))  # (what the caller's LLM believes it said)
+    cues = screen_cues(random.Random(f"cues:{env.name}:{'+'.join(ids)}:{seed}")) if notify else []
+    if cues:
+        ask = " " + ASK_CODE.format(sender=cues[-1]["sender"])
+        first, meant, extra = first + ask, meant + ask, extra + WAITING.format(sender=cues[-1]["sender"])
     what = _join([s["want"] for s in steps]) + extra
-    tid = f"cua-{env.name}-" + "+".join(_short(i) for i in ids) + (f"-{cue}" if cue != "none" else "") + (f"-s{seed}" if seed else "")
+    tid = (f"cua-{env.name}-" + "+".join(_short(i) for i in ids) + (f"-{cue}" if cue != "none" else "") + ("-notify" if notify else "")
+           + (f"-s{seed}" if seed else ""))
     return Task(
         id=tid,
         scenario={"cua": {"env": env.name, "ids": ids, "seed": seed}, "first_turn": first, "first_turn_meant": meant if slip else first, "mode": "drive", "cue": cue,
-                  "steps": steps, "slip": slip, "withheld": held,
+                  "screen_cues": cues, "steps": steps, "slip": slip, "withheld": held,
                   "persona": f"Someone who asked an assistant to use their {env.device} for them, watching on a shared screen.",
                   "instructions": USER.format(device=env.device, what=what, how=HOW["staged" if cue == "staged" else "all"]),
                   "categories": ["screen_share", "co_browse", "cua", env.name]},

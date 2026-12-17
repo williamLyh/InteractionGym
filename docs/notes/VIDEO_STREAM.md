@@ -23,6 +23,23 @@ the co-browsing worlds.
 - Sampling is in simulated time in both modes (`ig-eval` / data simulation): in eval mode an agent that is slow to
   think still misses what showed and went between its rounds.
 
+## Steps 3–5 (done for the cascade, 2026-12-18): the screen moves on its own, events on it, scored
+
+The agent is a cascade simulating an omni model (the user's call: Gander delegates tool calls to a separate
+runtime; DuplexWorld-Omni scored it 0.6% that way). Backbone for the live runs: Qwen4-35B-A3B (FP8, vision + tool
+calls).
+
+- `ToolWorld(refresh_ms=...)` + `ToolBackend.refresh` / `next_event`: the screen is taken again while nobody acts (not
+  while a call runs: its picture shows when it ends), until `quiet_ms` without activity; scheduled events wake it.
+- `CUAEnv.snapshot` (picture only: the element numbers the agent's actions refer to stay those of its last action)
+  and `CUAEnv.notify` (a message arrives). AndroidWorld: gRPC screenshot ~0.07 s; `sms send` on the emulator console
+  shows a heads-up banner from ~1.2 s to ~6.5 s after it (AVD API 33), then it sits in the shade.
+- `make_task(..., notify=True)` / `cua_demo --notify`: an advert (distractor) 8–16 s in, then 10–20 s later the text
+  with a verification code the caller asked the assistant to read out when it comes. The caller stays on the line
+  for it (`CUACaller(wait_ms=30000)`). `evaluate()["screen_cues"]`: when each showed, when the code was read out
+  (latency), whether the advert was mentioned.
+- A cue due while an action runs arrives when the action ends (actions run on the machine when they start).
+
 ## Next steps
 
 | Step | What | Notes |

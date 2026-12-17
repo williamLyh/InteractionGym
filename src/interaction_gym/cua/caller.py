@@ -9,6 +9,8 @@ Bob, where you want Alice". Nothing is judged by the LLM, which only words the t
 
 from __future__ import annotations
 
+import re
+
 from ..integrations import cobrowse as co
 from ..integrations import openapps as oa
 
@@ -98,17 +100,51 @@ class CUASource(co.CoSource):
         return msgs
 
 
+STILL_WAITING = ("(What you asked for is done on the shared screen, but nobody has read the verification code out to you "
+                 "yet: you stay on the line and wait for it.)")
+
+
 class CUACaller(oa.AppUser):
     """The caller on any CUA adapter's screen. Staged calls: the next task is asked ``think_ms`` after the screen shows
-    the ones asked so far done (and nothing wrong); when all is done they thank and hang up."""
+    the ones asked so far done (and nothing wrong); when all is done they thank and hang up — but a caller waiting for
+    a code on the screen (``screen_cues``) stays on the line until the agent has read it out, or ``wait_ms`` after it
+    arrived."""
 
     eyes = CheckEyes
+
+    def __init__(self, *args, wait_ms: int = 30_000, **kw):
+        super().__init__(*args, **kw)
+        self.wait_ms = wait_ms
 
     def init_state(self, task, rng):
         st = super().init_state(task, rng)
         for k, s in enumerate(st["co"]["steps"]):
             s["stage_index"] = k
+        awaited = [c for c in task.scenario.get("screen_cues") or [] if c["kind"] == "awaited"]
+        st["co"]["awaited"] = {"code": awaited[0]["code"], "until": awaited[0]["at_ms"] + self.wait_ms, "heard_t": None} if awaited else None
         return st
+
+    @staticmethod
+    def _waiting(c, t) -> bool:
+        a = c.get("awaited")
+        return a is not None and a["heard_t"] is None and t < a["until"]
+
+    def _see(self, c, t, view):
+        super()._see(c, t, view)
+        if c["all_done_t"] is not None and self._waiting(c, t):
+            c["extra"] = "\n\n" + STILL_WAITING
+
+    async def _notice(self, st, t):
+        c, a = st["co"], st["co"].get("awaited")
+        if a is not None and a["heard_t"] is None:
+            said = next((x for x in st["agent"].values() if x.t0 <= t and a["code"] in re.sub(r"\D", "", x.text or "")), None)
+            if said is not None:
+                a["heard_t"] = said.t0
+                if c["all_done_t"] is not None:
+                    c["extra"], c["next_at"] = "\n\n" + oa.ALL_DONE, t + self.idle_ms
+        if c["all_done_t"] is not None and self._waiting(c, t) and (c["next_at"] is None or c["next_at"] < a["until"]):
+            c["next_at"] = a["until"]  # (hang up when the wait is over, unless the code comes first)
+        return await super()._notice(st, t)
 
 
 class RuleCaller:

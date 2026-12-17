@@ -56,7 +56,12 @@ class ToyPhone(CUAEnv):
 
     FIELDS = {"contacts": ("name", "phone"), "messages": ("to", "text"), "clock": ("time", "date")}
 
+    def notify(self, h, sender, number, text):
+        h["banner"] = f"{sender}: {text}"  # a notification banner, until the next action
+        return True
+
     def act(self, h, name, args):
+        h.pop("banner", None)
         if name == "open_app":
             if args.get("app") not in self.FIELDS:
                 return self._obs(h, f"no app {args.get('app')!r}")
@@ -85,6 +90,8 @@ class ToyPhone(CUAEnv):
 
     def _obs(self, h, error=""):
         text = f"app: {h['app']}; fields: {h['fields']}; contacts: {[c['name'] for c in h['contacts']]}; sent: {len(h['sent'])}"
+        if h.get("banner"):
+            text += f"; notification: {h['banner']}"
         return Obs(text, png(repr(sorted(h.items())).encode()), False, error)
 
     def check(self, h, spec, final=False):

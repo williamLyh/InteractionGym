@@ -161,6 +161,17 @@ class CUAEnv:
         only after it is too late. Default: no action is."""
         return False
 
+    def snapshot(self, h: Any) -> bytes | None:
+        """The screen's picture now, for a look between actions (``CUABackend.refresh``): only the picture, leaving
+        what the agent's actions refer to (element numbers) as the last action left it. Default: ``observe``'s."""
+        return self.observe(h).png
+
+    def notify(self, h: Any, sender: str, number: str, text: str) -> bool:
+        """Make a message arrive on the machine now (``sender`` by name, ``number`` for a phone), so it shows as a
+        notification: an event on the screen nobody acted for (``CUABackend`` fires the task's ``screen_cues``). False:
+        this machine cannot."""
+        return False
+
     def pause(self, h: Any) -> bool:
         """Stop the machine's clock (the VM / emulator stops running; nothing on it moves) until ``resume``. False: this
         machine cannot be paused (its clock keeps running; ``CUABackend`` then reports how far it ran ahead)."""

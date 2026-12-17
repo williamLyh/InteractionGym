@@ -268,3 +268,54 @@ def test_a_value_counts_as_given_however_it_is_said():
     from interaction_gym.cua.score import _said
     assert _said("Fifty.", "50") and _said("one hundred and twenty, please", "120") and not _said("fifteen", "50")
     assert _said("It's 307-855-2744.", "+13078552744") and not _said("It's 307-855-2774.", "+13078552744")
+
+
+class CodeReader:
+    """A scripted agent that also watches the screen at its own rate (``AgentSpec.video``) and reads out a code that
+    shows in a notification (it reads the banner off the toy phone itself: its picture is only a colour)."""
+
+    def __init__(self, spec, env_ref):
+        self.inner = Script(spec, lambda h, t: timed(message("Bob"), t, gap=400))
+        self.spec, self.env_ref, self.done, self.n = spec, env_ref, False, 0
+
+    async def act(self, t, obs):
+        import re
+        from interaction_gym import Frame, Segment
+        from interaction_gym.video import VideoFrame
+        out = await self.inner.act(t, obs)
+        for f in obs:
+            if f.stream == SCREEN and isinstance(f.data, VideoFrame) and not self.done:
+                m = re.search(r"verification code is (\d+)", cua.backend_state(self.env_ref[0])["h"].h.get("banner") or "")
+                if m:
+                    self.done, self.n = True, self.n + 1
+                    text = f"Your code just came in: it's {m.group(1)}."
+                    out.append(Frame(self.spec.out, t + 300, Segment(f"r{self.n}", t + 300, 2000, text, text=text)))
+        return out
+
+
+def test_screen_cues_show_on_their_own_and_are_scored():
+    tk = cua.make_task(ToyPhone(), "message", notify=True)
+    cues = tk.scenario["screen_cues"]
+    assert [c["kind"] for c in cues] == ["distractor", "awaited"] and "verification code" in tk.scenario["first_turn"]
+    spec = AgentSpec(chunk_ms=200, obs=("user.speech", "tool.result"), video=SCREEN, fps=1)
+    user = cua.CUACaller(cua.CUASource(CallerLLM()), timing=TurnTaking(respond_after_ms=500))
+    env = Env({"user": user, "tools": cua.tool_world(ToyPhone(), refresh_ms=500)}, spec, max_ms=90_000)
+    ref = [env]
+    agent = CodeReader(spec, ref)
+
+    async def go():
+        obs, done = await env.reset(tk, seed=0), False
+        while not done:
+            obs, _, done = await env.step(await agent.act(env.t, obs))
+    asyncio.run(go())
+    res = cua.evaluate(env, tk)
+    sc = {c["kind"]: c for c in res["screen_cues"]}
+    assert res["success"] and not env.truncated, res
+    # each cue arrived when due, or on the first refresh after an action that was still running then
+    assert all(0 <= c["shown_t"] - c["at_ms"] < 2000 for c in sc.values()), sc
+    # the agent saw it at its next frame (1 fps) and read the code out; the advert was not mentioned
+    aw = sc["awaited"]
+    assert aw["read_t"] is not None and 0 < aw["latency_ms"] <= 1000 + 200 + 300, aw
+    assert sc["distractor"]["mentioned_t"] is None
+    # the caller stayed on the line for the code, and hung up after it was read
+    assert env.t > aw["read_t"] and env.t < cues[-1]["at_ms"] + 30_000, (env.t, aw)

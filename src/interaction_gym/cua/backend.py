@@ -89,7 +89,8 @@ class CUABackend(ToolBackend):
         specs = [TaskSpec.from_dict(s["spec"]) for s in steps]
         h = _Handle(self.adapter, specs, task.scenario["cua"].get("seed", 0))
         st = {"backend": self, "h": h, "steps": steps, "specs": specs, "obs": h.pool.submit(self.adapter.observe, h.h).result(), "n": 0,
-              "irreversible": [], "checks": [], "t": 0, "timing": []}
+              "irreversible": [], "checks": [], "t": 0, "timing": [],
+              "cues": [dict(c) for c in task.scenario.get("screen_cues") or []]}  # shown: when it was on the screen (None: could not)
         st["view"] = h.pool.submit(self._check, st, True).result()
         if self.clock_mode == "lockstep":
             h.pool.submit(h.hold).result()
@@ -145,6 +146,26 @@ class CUABackend(ToolBackend):
             body += "\n(The task has ended.)"
         return ToolResult(call.id, call.name, body.strip() or "done", error=bool(obs.error), images=(obs.png,) if obs.png else (), ms=ms)
 
+    async def refresh(self, st: dict, t: int) -> None:
+        """The machine at time ``t`` with nobody acting: the task's screen cues that are due arrive, and the screen is
+        taken again (``ToolWorld(refresh_ms=...)``). A cue due while an action runs arrives once it is over (the action
+        is done on the machine when it starts, its picture shown when it ends): ``shown`` is when it really did."""
+        h, lock = st["h"], self.clock_mode == "lockstep"
+        st["t"] = t
+        if lock:
+            await h.run(self._catch_up, st)
+        for c in st["cues"]:
+            if "shown" not in c and c["at_ms"] <= t:
+                c["shown"] = t if await h.run(self.adapter.notify, h.h, c["sender"], c.get("number", ""), c["text"]) else None
+        png = await h.run(self.adapter.snapshot, h.h)
+        if png is not None:  # (the text, and what the agent's actions refer to, stay the last action's)
+            st["obs"] = Obs(st["obs"].text, png, st["obs"].ended, st["obs"].error, st["obs"].ms)
+        if lock:
+            await h.run(h.hold)
+
+    def next_event(self, st: dict) -> int | None:
+        return min((c["at_ms"] for c in st["cues"] if "shown" not in c), default=None)
+
     def finish(self, st: dict) -> dict:
         """The final check (``CUAEnv.check(final=True)``) of every task and variant, once the call is over."""
         if st.get("h") is None:
@@ -170,11 +191,14 @@ class CUABackend(ToolBackend):
             st["h"] = None
 
 
-def tool_world(adapter: CUAEnv, latency_ms=600, **kw) -> ToolWorld:
+def tool_world(adapter: CUAEnv, latency_ms=600, refresh_ms: int | None = None, **kw) -> ToolWorld:
     """The machine on the shared screen: the agent's actions one after the other (one pair of hands), each taking
     ``latency_ms`` of simulated time (``"measured"``: as long as it took on the machine); every change of the picture
-    goes to ``video.SCREEN`` with the checker's view. ``kw``: ``CUABackend``'s (e.g. ``clock="lockstep"``)."""
-    return ToolWorld({adapter.name: CUABackend(adapter, **kw)}, latency_ms=latency_ms, screen=SCREEN, serial=("agent",))
+    goes to ``video.SCREEN`` with the checker's view; ``refresh_ms``: the screen is also taken that often while nobody
+    acts (and when a screen cue is due), so what happens on its own shows. ``kw``: ``CUABackend``'s (e.g.
+    ``clock="lockstep"``)."""
+    return ToolWorld({adapter.name: CUABackend(adapter, **kw)}, latency_ms=latency_ms, screen=SCREEN, serial=("agent",),
+                     refresh_ms=refresh_ms)
 
 
 def backend_state(env, node: str = "tools") -> dict:

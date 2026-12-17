@@ -62,6 +62,7 @@ class ToolWorldConfig:
     callers: tuple[str, ...] = ("agent", "user")
     screen: str | None = None
     serial: tuple[str, ...] = ()
+    refresh_ms: int | None = None  # also re-render the screen this often while nobody acts (ToolWorld)
 
 
 @plugin("node", "tool_world", config=ToolWorldConfig, refs=("backends[]",))
@@ -74,7 +75,8 @@ def tool_world(ctx, cfg: ToolWorldConfig):
     backends = backends if len(backends) > 1 else next(iter(backends.values()))
 
     def make(latency):
-        return ToolWorld(backends, latency, callers=tuple(cfg.callers), mode=cfg.mode, screen=cfg.screen, serial=cfg.serial)
+        return ToolWorld(backends, latency, callers=tuple(cfg.callers), mode=cfg.mode, screen=cfg.screen, serial=cfg.serial,
+                         refresh_ms=cfg.refresh_ms)
 
     if cfg.latency_by_task is None:
         return make(cfg.latency_ms)
