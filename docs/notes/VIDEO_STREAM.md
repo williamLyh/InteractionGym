@@ -40,6 +40,25 @@ calls).
   (latency), whether the advert was mentioned.
 - A cue due while an action runs arrives when the action ends (actions run on the machine when they start).
 
+### First live runs (2026-12-18): AndroidWorld, Qwen4-35B-A3B as agent and caller
+
+`cua_demo --env remote --native --clock eval --fps 1 --notify`, Qwen4-35B-A3B-FP8 on one GH200 (vLLM `qwen4` image,
+thinking off, qwen4 tool parser; native tool calls work). 6 calls, all pass the checker, the advert never mentioned:
+
+| Task | Spoken | Code read after | Actions | Notes |
+|---|---|---|---|---|
+| ContactsAddContact | as written | 39.0 s | 10 | |
+| ContactsAddContact | name withheld | 33.5 s | 13 | saved without asking for the name; the caller saw it on screen and gave it |
+| ContactsAddContact | number misspoken | 5.6 s | 19 | 1 correction by the caller |
+| SimpleSmsSend | as written | 12.1 s | 22 | |
+| SimpleSmsSend | number withheld | 7.2 s | 12 | asked for it |
+| SimpleSmsSend | number misspoken | 10.1 s | 27 | 2 corrections |
+
+The banner (on screen ~5 s) is caught only when the agent is free; while it is busy with the task it misses it and
+finds the code later in Messages (30–55 s; the smoke run also had to make Messages the default SMS app first). So
+in eval mode the latency measures the agent's busy windows, as intended. Still open: "machine ahead" up to 20 s.
+Cost: 0.40 GPU-h (24 min job incl. 170 s start) + a 59 min CPU download job.
+
 ## Next steps
 
 | Step | What | Notes |
