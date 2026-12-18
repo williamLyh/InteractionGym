@@ -37,6 +37,7 @@ class CuaTasksConfig:
     env_kw: dict = field(default_factory=dict)
     skip_unfit: bool = True  # leave out (id, cue) pairs the task cannot take (no slot to misspeak, ...)
     notify: bool = False  # events on the screen too: an advert, then a code the caller waits for (cua.spoken)
+    caller: bool = False  # a persona per task (cua.spoken.CALLERS): voice, profile, surroundings
 
 
 @plugin("task", "cua", config=CuaTasksConfig)
@@ -53,7 +54,7 @@ def cua_tasks(ctx, cfg: CuaTasksConfig) -> list:
                 continue
             for seed in cfg.seeds:
                 try:
-                    out.append(cua.make_task(env, i, cue, seed, notify=cfg.notify))
+                    out.append(cua.make_task(env, i, cue, seed, notify=cfg.notify, caller=cfg.caller))
                 except ValueError:
                     if not cfg.skip_unfit:
                         raise

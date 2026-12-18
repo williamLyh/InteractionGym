@@ -117,10 +117,31 @@ def screen_cues(rng: random.Random) -> list[dict]:
              "text": f"{bank}: your verification code is {code}. Do not share it.", "code": code}]
 
 
-def make_task(env: CUAEnv, ids: str | list[str], cue: str = "none", seed: int = 0, slot: int | None = None, notify: bool = False) -> Task:
+# Who calls (``make_task(caller=True)``): the persona's voice (a Qwen3-TTS CustomVoice preset for the first turn, which
+# later turns are cloned from; never ``aiden``, the assistant's), age, way of speaking and surroundings (the background
+# track and noise events, ``soundscape``).
+CALLERS = [
+    {"name": "Maria Lopez", "gender": "female", "age": 41, "language": "en", "voice": "serena", "surroundings": "home",
+     "speaking_style": "warm and a bit chatty, thinks aloud", "traits": "friendly, patient"},
+    {"name": "James Carter", "gender": "male", "age": 58, "language": "en", "voice": "ryan", "surroundings": "car",
+     "speaking_style": "slow and careful, on hands-free while driving", "traits": "methodical, repeats numbers back"},
+    {"name": "Priya Nair", "gender": "female", "age": 29, "language": "en", "voice": "vivian", "surroundings": "cafe",
+     "speaking_style": "quick and to the point, a little impatient", "traits": "busy, multitasking"},
+    {"name": "Tom Becker", "gender": "male", "age": 35, "language": "en", "voice": "ryan", "surroundings": "office",
+     "speaking_style": "relaxed and casual", "traits": "easy-going"},
+    {"name": "Grace Kim", "gender": "female", "age": 67, "language": "en", "voice": "serena", "surroundings": "quiet",
+     "speaking_style": "polite and unhurried", "traits": "careful, not very used to phones"},
+    {"name": "Daniel Okafor", "gender": "male", "age": 24, "language": "en", "voice": "ryan", "surroundings": "street",
+     "speaking_style": "fast and informal", "traits": "walking outside, distracted"},
+]
+
+
+def make_task(env: CUAEnv, ids: str | list[str], cue: str = "none", seed: int = 0, slot: int | None = None, notify: bool = False,
+              caller: bool | dict = False) -> Task:
     """A call about task ``ids`` of ``env`` (several ids: a chain on one machine, needed for ``staged``). ``slot``: which
     slot to misspeak / hold back (default: one picked by ``seed`` among the slots that allow it). ``notify``: events on
-    the screen too (see the module docstring)."""
+    the screen too (see the module docstring). ``caller``: True — a persona from ``CALLERS`` picked by the task and
+    seed (its voice, profile and surroundings go into the scenario); a dict — that persona."""
     assert cue in CUES, cue
     ids = [ids] if isinstance(ids, str) else list(ids)
     if len(ids) > 1 and not env.chainable:
@@ -161,9 +182,11 @@ def make_task(env: CUAEnv, ids: str | list[str], cue: str = "none", seed: int = 
     what = _join([s["want"] for s in steps]) + extra
     tid = (f"cua-{env.name}-" + "+".join(_short(i) for i in ids) + (f"-{cue}" if cue != "none" else "") + ("-notify" if notify else "")
            + (f"-s{seed}" if seed else ""))
+    who = (caller if isinstance(caller, dict) else random.Random(f"caller:{tid}").choice(CALLERS)) if caller else None
+    persona = {"profile": {k: v for k, v in who.items() if k != "voice"}, "voice": who["voice"]} if who else {}
     return Task(
         id=tid,
-        scenario={"cua": {"env": env.name, "ids": ids, "seed": seed}, "first_turn": first, "first_turn_meant": meant if slip else first, "mode": "drive", "cue": cue,
+        scenario={**persona, "cua": {"env": env.name, "ids": ids, "seed": seed}, "first_turn": first, "first_turn_meant": meant if slip else first, "mode": "drive", "cue": cue,
                   "screen_cues": cues, "steps": steps, "slip": slip, "withheld": held,
                   "persona": f"Someone who asked an assistant to use their {env.device} for them, watching on a shared screen.",
                   "instructions": USER.format(device=env.device, what=what, how=HOW["staged" if cue == "staged" else "all"]),

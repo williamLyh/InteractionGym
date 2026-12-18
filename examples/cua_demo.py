@@ -6,6 +6,8 @@ the toy phone, AndroidWorld, OSWorld or any adapter served by ``cua.remote``.
     # an adapter in its own environment (see cua/adapters/androidworld.py, osworld.py):
     python examples/cua_demo.py --env remote --url http://127.0.0.1:8030 --ids ContactsAddContact --cues none,misspoke,withheld
     python examples/cua_demo.py ... --tts --out runs/cua_aw          # voices, and a browsable run
+    python examples/cua_demo.py ... --voices --fps 1 --clock data --out runs/cua_aw   # IG's realistic caller (persona voice,
+    # clones, surroundings, backchannels), a steady assistant voice, the screen streamed at 1 frame/s
 
 The caller runs on ``IG_LLM_*``; the agent on ``IG_VLM_*`` (a model that takes images; tool calls parsed from its text
 unless ``--native``). ``--clock``, IG's two modes:
@@ -30,18 +32,21 @@ from pathlib import Path
 from interaction_gym import AgentSpec, Env, cua
 from interaction_gym.agents.cascaded import ToolChat
 from interaction_gym.agents.watcher import ScreenToolAgent
-from interaction_gym.clients import OpenAIChat, OpenAISpeech
+from interaction_gym.agents.speech import SteadySpeech
+from interaction_gym.clients import CloneWithFallback, OpenAIChat, OpenAISpeech
 from interaction_gym.envvars import getenv
 from interaction_gym.integrations import cobrowse as co
 from interaction_gym.media import MediaStore
 from interaction_gym.tools import RESULT
 from interaction_gym.traj import episode, save
-from interaction_gym.user import TurnTaking, Voice
+from interaction_gym.soundscape import Soundscape
+from interaction_gym.user import PERSONA, LLMListener, ResponseDelay, TurnTaking, Voice
 from interaction_gym.video import SCREEN
 
 LLM_URL, LLM_MODEL = getenv("IG_LLM_URL", "http://localhost:8000/v1"), getenv("IG_LLM_MODEL", "Qwen3.8-27B")
 VLM_URL, VLM_MODEL = getenv("IG_VLM_URL", LLM_URL), getenv("IG_VLM_MODEL", LLM_MODEL)
 TTS_URL, TTS_MODEL = getenv("IG_TTS_URL", "http://localhost:8001/v1"), getenv("IG_TTS_MODEL", "Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice")
+CLONE_URL, CLONE_MODEL = getenv("IG_CLONE_URL", "http://localhost:8007/v1"), getenv("IG_CLONE_MODEL", "cosyvoice3")  # Fun-CosyVoice3
 SR = 24000
 
 
@@ -66,16 +71,25 @@ def note(res: dict) -> str:
 
 
 async def run(env_, tid, cue, seed, args, llm, vlm, tts, media):
-    task = cua.make_task(env_, tid.split("+") if "+" in tid else tid, cue, seed, notify=args.notify)
+    task = cua.make_task(env_, tid.split("+") if "+" in tid else tid, cue, seed, notify=args.notify, caller=args.voices)
     spec = (AgentSpec(chunk_ms=200, obs=("user.speech", SCREEN, RESULT["agent"]), sr=SR) if args.fps is None  # every change
             else AgentSpec(chunk_ms=200, obs=("user.speech", RESULT["agent"]), sr=SR, video=SCREEN, fps=args.fps))
-    voice = Voice(tts, voice=args.caller_voice) if tts else Voice()
-    user = cua.CUACaller(cua.CUASource(llm), voice=voice, timing=TurnTaking(respond_after_ms=600, nudge_after_ms=15000))
+    if args.voices:  # IG's caller: a persona's preset voice for the first turn, every later turn cloned from it (Fun-CosyVoice3),
+        # a content-aware reply gap, the persona's surroundings and events, backchannels decided by the LLM
+        clone = CloneWithFallback(OpenAISpeech(CLONE_URL, CLONE_MODEL, sr=SR), tts, task.scenario.get("voice", args.caller_voice))
+        user = cua.CUACaller(cua.CUASource(llm), voice=Voice(tts, clone=clone),
+                             timing=TurnTaking(response_delay=ResponseDelay(), nudge_after_ms=15000),
+                             behaviors=PERSONA, listener=LLMListener(llm), soundscape=Soundscape(bank=getenv("IG_SOUNDBANK", "synthetic")))
+    else:
+        voice = Voice(tts, voice=args.caller_voice) if tts else Voice()
+        user = cua.CUACaller(cua.CUASource(llm), voice=voice, timing=TurnTaking(respond_after_ms=600, nudge_after_ms=15000))
     real = args.clock == "eval"
     world = cua.tool_world(env_, latency_ms="measured" if real else args.action_ms, clock="free" if args.clock == "free" else "lockstep",
                            refresh_ms=args.refresh_ms or (round(1000 / args.fps) if args.fps else None))
     sim = Env({"user": user, "tools": world}, spec, max_ms=args.max_s * 1000)
-    agent = ScreenToolAgent(spec, vlm, "measured" if real else args.llm_ms, args.look_ms, max_rounds=args.max_rounds, tts=tts, keep_results=3)
+    agent_tts = SteadySpeech(tts, seed=seed) if args.voices else tts  # one steady preset voice for the assistant
+    agent = ScreenToolAgent(spec, vlm, "measured" if real else args.llm_ms, args.look_ms, max_rounds=args.max_rounds, tts=agent_tts,
+                            voice=args.agent_voice, keep_results=3, max_frames=args.max_frames)
     try:
         obs, done = await sim.reset(task, seed=0), False
         while not done:
@@ -101,6 +115,10 @@ async def main():
     ap.add_argument("--seeds", default="0")
     ap.add_argument("--tts", action="store_true")
     ap.add_argument("--caller-voice", default="serena")
+    ap.add_argument("--voices", action="store_true", help="IG's realistic caller (persona voice + clones, surroundings, backchannels) "
+                    "and a steady assistant voice; needs the TTS (IG_TTS_URL) and clone (IG_CLONE_URL) servers")
+    ap.add_argument("--agent-voice", default="aiden")
+    ap.add_argument("--max-frames", type=int, default=6, help="frames per agent call (the stream since its last call)")
     ap.add_argument("--native", action="store_true", help="the VLM server parses tool calls itself")
     ap.add_argument("--out", type=Path)
     ap.add_argument("--clock", choices=("eval", "data", "free"), default="eval")
@@ -119,7 +137,7 @@ async def main():
     env_ = cua.get(args.env, **kw)
     llm = OpenAIChat(LLM_URL, LLM_MODEL, max_tokens=150, temperature=0.7)
     vlm = ToolChat(VLM_URL, VLM_MODEL, native=args.native, max_tokens=500, temperature=0)
-    tts = OpenAISpeech(TTS_URL, TTS_MODEL, sr=SR) if args.tts else None
+    tts = OpenAISpeech(TTS_URL, TTS_MODEL, sr=SR) if args.tts or args.voices else None
     media = MediaStore(args.out) if args.out else None
     eps, notes = [], {}
     for tid in args.ids.split(","):

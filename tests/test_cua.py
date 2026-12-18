@@ -319,3 +319,13 @@ def test_screen_cues_show_on_their_own_and_are_scored():
     assert sc["distractor"]["mentioned_t"] is None
     # the caller stayed on the line for the code, and hung up after it was read
     assert env.t > aw["read_t"] and env.t < cues[-1]["at_ms"] + 30_000, (env.t, aw)
+
+
+def test_make_task_gives_the_caller_a_persona():
+    from interaction_gym.cua.spoken import CALLERS
+    env = cua.get("toy")
+    t = cua.make_task(env, "message", caller=True)
+    assert t.scenario["voice"] in {c["voice"] for c in CALLERS} and t.scenario["voice"] != "aiden"
+    assert t.scenario["profile"]["surroundings"] and "voice" not in t.scenario["profile"]
+    assert t.scenario == cua.make_task(env, "message", caller=True).scenario  # the same persona for the same call
+    assert "profile" not in cua.make_task(env, "message").scenario

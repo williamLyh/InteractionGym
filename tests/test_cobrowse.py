@@ -242,7 +242,8 @@ class FakeVLM:
         import base64
         self.calls.append(msgs)
         last = msgs[-1]["content"]
-        img = json.loads(base64.b64decode(last[0]["image_url"]["url"].split(",", 1)[1]))[0]
+        newest = [x for x in last if x.get("type") == "image_url"][-1]  # several frames when the stream moved on meanwhile
+        img = json.loads(base64.b64decode(newest["image_url"]["url"].split(",", 1)[1]))[0]
         note = last[-1]["text"]
         if "log me in" in note:
             return {"content": "Typing your username.", "tool_calls": [{"name": "fill", "arguments": {"bid": "14", "value": "cierra"}}]}
@@ -290,6 +291,53 @@ def test_screen_tool_agent_is_busy_while_it_thinks():
     assert llm.calls == 1 and all(not f.data.text for f in out), out
     out = asyncio.run(agent.act(t_out, []))
     assert llm.calls == 2 and out[-1].t >= t_out + 300
+
+
+def test_screen_tool_agent_gets_the_stream_it_missed_while_busy():
+    """Frames that arrive while the agent thinks are buffered like audio and all go with its next call, oldest first."""
+    import time
+    from interaction_gym.agents.watcher import ScreenToolAgent
+    from interaction_gym.video import VideoFrame
+
+    class Slow:
+        def __init__(self):
+            self.calls = []
+
+        async def complete(self, msgs, tools, **kw):
+            self.calls.append(msgs[-1]["content"])
+            time.sleep(0.05)
+            return {"content": "SILENT", "tool_calls": []}
+
+    llm = Slow()
+    agent = ScreenToolAgent(AgentSpec(video=SCREEN, fps=1.0), llm, llm_ms=2500, look_ms=1000)
+    shot = lambda t, what: [Frame(SCREEN, t, VideoFrame(what.encode(), note="on its own"))]
+    asyncio.run(agent.act(0, shot(0, "home")))  # a glance at the first frame: busy until 2500
+    asyncio.run(agent.act(1000, shot(1000, "banner: code 216247")))  # shows and goes while it thinks
+    asyncio.run(agent.act(2000, shot(2000, "home")))
+    asyncio.run(agent.act(3000, shot(3000, "home again")))
+    assert len(llm.calls) == 2
+    labels = [x["text"] for x in llm.calls[1] if x.get("type") == "text" and x["text"].startswith("[screen at")]
+    assert labels == ["[screen at 1.0 s]", "[screen at 2.0 s]", "[screen at 3.0 s]"], labels
+    assert agent.trace[1]["frames"] == [1000, 2000, 3000]
+
+
+def test_screen_tool_agent_ignores_sounds_without_words():
+    """A noise from the caller's side (no words) neither cuts the agent's speech nor stops it from acting again."""
+    from interaction_gym.agents.watcher import ScreenToolAgent
+
+    class Talky:
+        async def complete(self, msgs, tools, **kw):
+            return {"content": "Your code is 216247.", "tool_calls": []}
+
+    agent = ScreenToolAgent(AgentSpec(), Talky(), llm_ms=100)
+    words = lambda i, t: [Frame("user.speech", t, Chunk(i, t, 200, None, text="read it out", first=True, last=True))]
+    noise = lambda i, t: [Frame("user.speech", t, Chunk(i, t, 900, None, text="", first=True, last=True))]
+    out = asyncio.run(agent.act(0, words("u0", 0)))
+    seg = out[-1].data
+    assert asyncio.run(agent.act(seg.t0 + 200, noise("s1", seg.t0 + 200))) == []  # not cut
+    assert not agent.heard
+    out = asyncio.run(agent.act(seg.end + 100, words("u1", seg.end + 100)))
+    assert out and "216247" in out[-1].data.data  # it answers the next words
 
 
 def test_screen_tool_agent_sees_the_screen_at_its_own_rate():

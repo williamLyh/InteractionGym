@@ -57,13 +57,17 @@ class ScreenWatchAgent:
             elif f.stream == self.screen and isinstance(f.data, VideoFrame):
                 self.frame, self.frame_t = f.data, f.t
             elif isinstance(f.data, Chunk):
-                if self.speaking is not None and t < self.speaking.end:  # the user is talking: stop, or never start
-                    at = max(t, self.speaking.t0)
-                    out.append(Frame(self.spec.out, at, self.speaking.cut(at)))
-                    self.speaking = None
-                self.heard[f.data.id] = self.heard.get(f.data.id, "") + f.data.text
-                if f.data.last and self.heard[f.data.id].strip():
-                    self.inbox.append(self.heard.pop(f.data.id).strip())
+                # it reads the user's words: a sound without words (a noise, a cough) neither stops it nor holds it up
+                if f.data.text.strip() or f.data.id in self.heard:
+                    if self.speaking is not None and t < self.speaking.end:  # the user is talking: stop, or never start
+                        at = max(t, self.speaking.t0)
+                        out.append(Frame(self.spec.out, at, self.speaking.cut(at)))
+                        self.speaking = None
+                    self.heard[f.data.id] = self.heard.get(f.data.id, "") + f.data.text
+                if f.data.last and f.data.id in self.heard:
+                    said = self.heard.pop(f.data.id).strip()
+                    if said:
+                        self.inbox.append(said)
         if self.heard or (self.speaking is not None and t < self.speaking.end):
             return out
         if self.inbox:
@@ -119,12 +123,21 @@ class ScreenWatchAgent:
 GLANCE = ("(Your screen has changed and you did not do it: the image above is what it shows now. If you need to act or "
           "say something now, do; otherwise reply with exactly " + SILENT + ".)")
 NOW = "(The image above is your screen now.)"
+STREAM = "(The images above are your screen as it streamed in since you last looked, oldest first; the last one is now.)"
+GLANCE_STREAM = ("(Your screen has changed and you did not do it. If you need to act or say something now, do; otherwise reply "
+                 "with exactly " + SILENT + ".)")
 
 
 class ScreenToolAgent:
     """A tool-using vision LLM on a shared screen: it operates the page with the session's tools, sees the page as
-    the video stream ``screen`` (or ``spec.video``, sampled at the agent's ``fps``; the newest frame goes with every LLM call; earlier pictures are dropped from the
-    history), hears the user's transcript and speaks through a TTS. The other side may act on the same page.
+    the video stream ``screen`` (or ``spec.video``, sampled at the agent's ``fps``), hears the user's transcript and speaks
+    through a TTS. The other side may act on the same page.
+
+    The stream comes in like audio: every distinct frame since the agent's last round is buffered (also while it is
+    busy thinking) and goes with its next LLM call, oldest first, each with its time — so a banner that showed and went
+    while it thought is still seen, late, as a streaming omni model would ingest it. ``max_frames`` caps a call's
+    pictures (the newest are kept; the server's ``--limit-mm-per-prompt`` must allow as many); earlier calls' pictures
+    are dropped from the history.
 
     Rounds, each taking ``llm_ms`` of simulated time (``"measured"``: as long as the LLM call, and the TTS of its words,
     really took — the agent as fast as it is; a ``SILENT`` glance too), during which it starts no other round (what
@@ -135,8 +148,11 @@ class ScreenToolAgent:
     so many tool results are sent in full (older pages are dropped from the history, like older pictures)."""
 
     def __init__(self, spec: AgentSpec, llm, llm_ms: int | str = 800, look_ms: int = 1000, max_rounds: int = 12, tts=None,
-                 voice: str = "aiden", language: str = "English", screen: str = SCREEN, wps: float = 2.8, keep_results: int | None = None):
+                 voice: str = "aiden", language: str = "English", screen: str = SCREEN, wps: float = 2.8, keep_results: int | None = None,
+                 max_frames: int = 6):
         self.spec, self.llm, self.llm_ms, self.look_ms, self.max_rounds = spec, llm, llm_ms, look_ms, max_rounds
+        self.max_frames = max_frames
+        self.unseen: list[tuple[int, VideoFrame]] = []  # distinct frames since the last round, buffered like audio
         self.keep_results = keep_results
         self.tts, self.voice, self.language, self.screen, self.wps = tts, voice, language, screen, wps
         self.msgs, self.tools, self.pending, self.n, self.rounds = [], [], set(), 0, 0
@@ -152,7 +168,9 @@ class ScreenToolAgent:
     def describe(self) -> dict:
         return {"name": "vision LLM + tools on a shared screen" + (" (TTS out)" if self.tts else " (text)"), "kind": "cascaded" if self.tts else "text",
                 "model": getattr(self.llm, "model", None), "hears": "the user's transcript (no ASR)",
-                "sees": f"{self.screen} (newest frame with each call; a glance when the other side changes it, at most one per {self.look_ms} ms)",
+                "sees": f"{self.spec.video or self.screen} ({f'{self.spec.fps:g} frames/s, ' if self.spec.video else ''}every distinct frame since its last call, "
+                f"at most {self.max_frames}; a glance when the other side changes it, at most one per {self.look_ms} ms)",
+                "video": {"stream": self.spec.video or self.screen, "fps": self.spec.fps if self.spec.video else None, "max_frames": self.max_frames},
                 "acts": "the session's tools", "llm_ms": self.llm_ms, "tts": getattr(self.tts, "model", None), "voice": self.voice if self.tts else None}
 
     async def act(self, t: int, obs: list[Frame]) -> list[Frame]:
@@ -165,16 +183,21 @@ class ScreenToolAgent:
                 if self.frame is not None and f.data.png == self.frame.png:  # sampled at its rate: the same picture again
                     continue
                 self.frame, self.frame_t = f.data, f.t
+                self.unseen.append((f.t, f.data))
                 if f.data.note.startswith("agent:"):
                     self.own_t = f.t
             elif isinstance(f.data, Chunk):
-                if self.speaking is not None and t < self.speaking.end:  # the user is talking: stop, or never start
-                    at = max(t, self.speaking.t0)
-                    out.append(Frame(self.spec.out, at, self.speaking.cut(at)))
-                    self.speaking = None
-                self.heard[f.data.id] = self.heard.get(f.data.id, "") + f.data.text
-                if f.data.last and self.heard[f.data.id].strip():
-                    self.inbox.append(self.heard.pop(f.data.id).strip())
+                # it reads the user's words: a sound without words (a noise, a cough) neither stops it nor holds it up
+                if f.data.text.strip() or f.data.id in self.heard:
+                    if self.speaking is not None and t < self.speaking.end:  # the user is talking: stop, or never start
+                        at = max(t, self.speaking.t0)
+                        out.append(Frame(self.spec.out, at, self.speaking.cut(at)))
+                        self.speaking = None
+                    self.heard[f.data.id] = self.heard.get(f.data.id, "") + f.data.text
+                if f.data.last and f.data.id in self.heard:
+                    said = self.heard.pop(f.data.id).strip()
+                    if said:
+                        self.inbox.append(said)
             elif isinstance(f.data, ToolResult) and f.data.id in self.pending:
                 self.msgs.append({"role": "tool", "tool_call_id": f.data.id, "content": f.data.content})
                 self.pending.discard(f.data.id)
@@ -195,20 +218,22 @@ class ScreenToolAgent:
             return out
         self.rounds += 1
         t0 = time.monotonic()
-        r = await self.llm.complete(self._with_screen(kind), self.tools)
+        frames = self._take(t)
+        r = await self.llm.complete(self._with_screen(kind, frames), self.tools)
         self.seen_t = self.frame_t
+        shown = [ft for ft, _ in frames]
         text = speakable(r["content"] or "")
         if kind == "glance" and (re.search(rf"\b{SILENT}\b", text, re.I) or not text) and not r["tool_calls"]:
             took = round((time.monotonic() - t0) * 1000)
             self.ready_t = t + (took if self.llm_ms == "measured" else self.llm_ms)
-            self.trace.append({"t": t, "kind": kind, "frame_t": self.frame_t, "said": None, "calls": [], "ms": took})
+            self.trace.append({"t": t, "kind": kind, "frame_t": self.frame_t, "frames": shown, "said": None, "calls": [], "ms": took})
             return out
         if kind == "glance":
             text = re.sub(rf"\b{SILENT}\b", "", text, flags=re.I).strip()
             self.msgs.append({"role": "user", "content": "(Your screen changed: the caller did something on the page.)"})
         audio = await self.tts.synth(text, self.voice, None, language=self.language) if text and self.tts is not None else None
         took = round((time.monotonic() - t0) * 1000)
-        self.trace.append({"t": t, "kind": kind, "frame_t": self.frame_t, "said": text or None, "calls": [c["name"] for c in r["tool_calls"]],
+        self.trace.append({"t": t, "kind": kind, "frame_t": self.frame_t, "frames": shown, "said": text or None, "calls": [c["name"] for c in r["tool_calls"]],
                            "ms": took})
         t_out = self.ready_t = t + (took if self.llm_ms == "measured" else self.llm_ms)
         if text:  # say it, then act: a round's calls go out when its words start (after any speech still playing)
@@ -233,20 +258,29 @@ class ScreenToolAgent:
             out.append(Frame(self.spec.out, t_out, seg))
         return out
 
-    def _with_screen(self, kind: str) -> list[dict]:
-        """The history for this call, with the newest picture of the screen (and, for a glance, its question) last."""
+    def _take(self, t: int) -> list[tuple[int, VideoFrame]]:
+        """The frames for this call: those buffered since the last one (the newest ``max_frames``), or, with nothing new,
+        the current picture."""
+        frames = self.unseen[-self.max_frames:] if self.unseen else ([(self.frame_t, self.frame)] if self.frame is not None else [])
+        self.unseen = []
+        return frames
+
+    def _with_screen(self, kind: str, frames: list[tuple[int, VideoFrame]]) -> list[dict]:
+        """The history for this call, with the frames since the last call (and, for a glance, its question) last."""
         msgs = list(self.msgs)
         if self.keep_results is not None:
             old = [k for k, m in enumerate(msgs) if m["role"] == "tool"][: -self.keep_results or None]
             for k in old:
                 msgs[k] = {**msgs[k], "content": "(an earlier page; dropped: see the newest result)"}
-        if self.frame is None:
+        if not frames:
             return msgs
-        note = GLANCE if kind == "glance" else NOW
-        parts = [_image(self.frame.png), {"type": "text", "text": note}]
-        if msgs[-1]["role"] == "user" and isinstance(msgs[-1]["content"], str):  # the user's words, with the picture
-            parts = [_image(self.frame.png), {"type": "text", "text": msgs[-1]["content"] + "\n\n" + note}]
-            msgs[-1] = {"role": "user", "content": parts}
+        if len(frames) > 1:
+            parts = [p for ft, fr in frames for p in ({"type": "text", "text": f"[screen at {ft / 1000:.1f} s]"}, _image(fr.png))]
+            note = STREAM + (" " + GLANCE_STREAM if kind == "glance" else "")
         else:
-            msgs.append({"role": "user", "content": parts})
+            parts, note = [_image(frames[0][1].png)], GLANCE if kind == "glance" else NOW
+        if msgs and msgs[-1]["role"] == "user" and isinstance(msgs[-1]["content"], str):  # the user's words, with the pictures
+            msgs[-1] = {"role": "user", "content": parts + [{"type": "text", "text": msgs[-1]["content"] + "\n\n" + note}]}
+        else:
+            msgs.append({"role": "user", "content": parts + [{"type": "text", "text": note}]})
         return msgs

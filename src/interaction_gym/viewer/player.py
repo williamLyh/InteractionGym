@@ -139,13 +139,15 @@ def episode_view(ep: dict, root: Path, media_dir: Path, note: str | None, speak:
         s = spec.get((c["kind"], c["at_ms"]), {})
         cues.append({**c, "sender": s.get("sender", ""), "text": s.get("text", "")})
     rounds = [{"t": r["t"], "ms": r.get("ms") or 0, "kind": r["kind"], "frame_t": r.get("frame_t"),
+               "frames": r.get("frames") if r.get("frames") is not None else ([r["frame_t"]] if r.get("frame_t") is not None else []),
                "said": r.get("said") or "", "calls": r.get("calls") or []} for r in m.get("agent_rounds") or []]
+    video = (m.get("agent") or {}).get("video") or {}
     audio_name = hashlib.sha1(eid.encode()).hexdigest()[:12] + ".mp3"
     audio = _audio(ep, root, media_dir / audio_name, speak, tmp)
     clock = cua.get("clock") or {}
     return {"id": eid, "note": note or "", "dur": m["duration_ms"], "end": m.get("end_reason"),
             "goal": m.get("goal") or "", "agent": (m.get("agent") or {}).get("model") or (m.get("agent") or {}).get("name", ""),
-            "fps": (m.get("controlled") or {}).get("fps") if isinstance(m.get("controlled"), dict) else None,
+            "fps": video.get("fps"), "stream": bool(video),
             "success": cua.get("success"), "clock": {"mode": clock.get("mode"), "max_ahead_ms": clock.get("max_ahead_ms")},
             "turns": turns, "calls": calls, "frames": frames, "cues": cues, "rounds": rounds,
             "audio": audio_name, "audio_kind": audio["kind"], "peaks": audio["peaks"], "peak_ms": PEAK_MS}

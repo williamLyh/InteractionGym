@@ -97,6 +97,9 @@ button.ctl.primary { background: var(--agent); color: #08201d; border-color: var
 .bar.tool { background: color-mix(in srgb, var(--tool) 75%, transparent); }
 .bar.tool.error { background: var(--err); }
 .tick { position: absolute; top: 6px; bottom: 6px; width: 2px; border-radius: 1px; }
+.tick.feedtick { background: var(--line); width: 1px; }
+.fed { position: absolute; top: 8px; width: 7px; height: 10px; margin-left: -3px; border-radius: 2px; background: var(--think); }
+.link { position: absolute; top: 12px; height: 2px; background: color-mix(in srgb, var(--think) 45%, transparent); }
 .tick.own { background: var(--frame-own); } .tick.act { background: var(--frame-act); }
 .flag { position: absolute; top: 3px; bottom: 3px; border-left: 2px solid; padding-left: 4px; font-size: 11px; white-space: nowrap; display: flex; align-items: center; }
 .flag.ad { border-color: var(--ad); color: var(--ad); } .flag.code { border-color: var(--code); color: var(--code); }
@@ -125,6 +128,12 @@ canvas.wave { display: block; width: 100%; height: 100%; }
 .foot { font-size: 12px; color: var(--faint); }
 kbd { font: 11px var(--mono); border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 4px; padding: 0 4px; color: var(--muted); }
 
+body.rec .eps, body.rec .log, body.rec .foot, body.rec .rec-hide, body.rec .zoom, body.rec .rates, body.rec #play { display: none !important; }
+body.rec .wrap { max-width: none; padding-block: 18px; }
+body.rec .phone { height: 560px; }
+body.rec .phone.small { height: 400px; }
+body.rec .note { display: none; }
+
 @media (max-width: 980px) {
   .stage { grid-template-columns: auto minmax(0, 1fr); }
   .now { grid-column: 1 / -1; }
@@ -152,7 +161,7 @@ kbd { font: 11px var(--mono); border: 1px solid var(--line); border-bottom-width
       <div class="phone" id="phone"><img id="scr" alt="屏幕"><span class="tag" id="scrtag"></span><div class="flash" id="flash"></div></div>
     </div>
     <div class="screen">
-      <span class="lbl">助手正在看的帧</span>
+      <span class="lbl" id="alabel">助手正在看的帧</span>
       <div class="phone small" id="aphone"><img id="ascr" alt="助手看到的帧"><span class="tag" id="ascrtag"></span></div>
       <div class="cap" id="acap"></div>
     </div>
@@ -181,12 +190,12 @@ kbd { font: 11px var(--mono); border: 1px solid var(--line); border-bottom-width
     </div>
     <div class="legend">
       <span><i style="background:var(--frame-act)"></i>画面：助手动作后</span><span><i style="background:var(--frame-own)"></i>画面：自己变化</span>
-      <span><i style="background:var(--think)"></i>思考（深）回复 /（浅）只看不说</span><span><i style="background:var(--tool)"></i>工具：调用 → 返回</span>
+      <span><i style="background:var(--think)"></i>思考（深）回复 /（浅）只看不说；助手视频流里的方块 = 送进某一轮的帧（连线到那一轮）</span><span><i style="background:var(--tool)"></i>工具：调用 → 返回</span>
       <span><i style="background:var(--code)"></i>验证码：出现 → 读出</span><span><i style="background:var(--ad)"></i>广告（干扰）</span>
     </div>
   </section>
 
-  <div class="lbl">事件记录 · 点击跳转</div>
+  <div class="lbl rec-hide">事件记录 · 点击跳转</div>
   <div class="log"><table><tbody id="log"></tbody></table></div>
 
   <div class="foot"><kbd>空格</kbd> 播放/暂停 · <kbd>←</kbd><kbd>→</kbd> ±1 s（<kbd>Shift</kbd> ±5 s）· <kbd>[</kbd><kbd>]</kbd> 上/下一通 · 时间轴上点击或拖动定位，<kbd>Ctrl</kbd>/<kbd>⌘</kbd>+滚轮缩放</div>
@@ -202,13 +211,13 @@ const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&': '&amp;', '<': '&
 const sec = ms => (ms / 1000).toFixed(1);
 const args = a => Object.entries(a || {}).map(([k, v]) => `${k}=${JSON.stringify(v)}`).join(', ');
 const LANES = [
-  {k: 'axis', name: '', h: 22}, {k: 'frames', name: '画面', h: 26}, {k: 'cues', name: '屏幕事件', h: 26},
+  {k: 'axis', name: '', h: 22}, {k: 'frames', name: '画面', h: 26}, {k: 'feed', name: '助手视频流', h: 26}, {k: 'cues', name: '屏幕事件', h: 26},
   {k: 'user', name: '来电者', h: 30}, {k: 'agent', name: '助手 说', h: 30}, {k: 'think', name: '助手 思考', h: 26},
   {k: 'tool', name: '工具', h: 30}, {k: 'wave', name: '音频', h: 40}];
 const CUE_NAME = {awaited: '验证码', distractor: '广告'};
 const AUDIO_NOTE = {say: '音频：预览配音（macOS say，按每句时长对齐），不是仿真中的音频——这批是纯文本级联', none: '这一通没有音频', sim: '', mixed: '音频：部分为预览配音'};
 
-let ep = null, t = 0, playing = false, rate = 1, zoom = 1, lastWall = 0, logRows = [];
+let ep = null, t = 0, playing = false, recording = false, rate = 1, zoom = 1, lastWall = 0, logRows = [];
 const au = $('au');
 
 // ---------- episode ----------
@@ -255,6 +264,9 @@ function buildTimeline() {
       for (let s = 0; s <= ep.dur; s += step) h += `<i style="left:${x(s)}px"></i><span style="left:${Math.max(14, x(s))}px">${s / 1000}s</span>`;
     } else if (l.k === 'frames') {
       ep.frames.forEach((f, i) => h += `<div class="tick ${f.note.startsWith('agent') ? 'act' : 'own'}" style="left:${x(f.t)}px" data-tip="f${i}"></div>`);
+    } else if (l.k === 'feed') {
+      if (ep.fps) for (let s = 0; s <= ep.dur; s += 1000 / ep.fps) h += `<div class="tick feedtick" style="left:${x(s)}px"></div>`;
+      ep.rounds.forEach((r, i) => r.frames.forEach(ft => h += `<div class="fed" style="left:${x(ft)}px" data-tip="r${i}"></div><div class="link" style="left:${x(ft)}px;width:${Math.max(0, x(r.t) - x(ft))}px"></div>`));
     } else if (l.k === 'cues') {
       ep.cues.forEach((q, i) => {
         const k = q.kind === 'awaited' ? 'code' : 'ad', end = q.read_t ?? q.mentioned_t;
@@ -289,7 +301,7 @@ function tipText(key) {
     case 'f': { const f = ep.frames[i]; return `${sec(f.t)} s · 画面${f.note ? ' · ' + f.note.replace('on its own', '自己变化') : ''}`; }
     case 'q': { const q = ep.cues[i]; return `${CUE_NAME[q.kind]} · ${q.sender}\n“${q.text}”\n出现 ${sec(q.shown_t)} s` + (q.read_t != null ? `\n读出 ${sec(q.read_t)} s（延迟 ${sec(q.latency_ms)} s）` : q.kind === 'awaited' ? '\n没有读出' : q.mentioned_t != null ? `\n被提到 ${sec(q.mentioned_t)} s` : '\n没有被提到（正确）'); }
     case 't': { const u = ep.turns[i]; return `${u.role === 'user' ? '来电者' : '助手'} · ${sec(u.s)}–${sec(u.e)} s\n${u.text}${u.unsaid ? `\n✂ 被打断，没说出：${u.unsaid}` : ''}`; }
-    case 'r': { const r = ep.rounds[i]; return `思考 ${sec(r.t)} s · ${r.ms} ms · ${r.kind}\n看的是 ${sec(r.frame_t)} s 的画面${r.said ? `\n→ 说：${r.said}` : ''}${r.calls.length ? `\n→ 调用：${r.calls.join(', ')}` : ''}${!r.said && !r.calls.length ? '\n→ 不说话' : ''}`; }
+    case 'r': { const r = ep.rounds[i]; return `思考 ${sec(r.t)} s · ${r.ms} ms · ${r.kind}\n看的帧：${r.frames.length ? r.frames.map(sec).join(', ') + ' s' : '—'}${r.said ? `\n→ 说：${r.said}` : ''}${r.calls.length ? `\n→ 调用：${r.calls.join(', ')}` : ''}${!r.said && !r.calls.length ? '\n→ 不说话' : ''}`; }
     case 'c': { const c = ep.calls[i]; return `${c.name}(${args(c.args)})\n${sec(c.s)} → ${c.e != null ? sec(c.e) : '…'} s${c.e != null ? `（${c.e - c.s} ms）` : ''}\n${c.error ? '✗ ' : ''}${c.result}`; }
   }
   return '';
@@ -332,7 +344,19 @@ function render() {
   const fi = lastAt(ep.frames, 't', t), f = ep.frames[Math.max(0, fi)];
   if (f) { const src = MEDIA + f.img; if (!$('scr').src.endsWith(f.img)) $('scr').src = src; $('scrtag').textContent = `${sec(f.t)} s${f.note ? ' · ' + f.note.replace('on its own', '自己变化') : ''}`; }
   const ri = lastAt(ep.rounds, 't', t), r = ep.rounds[ri];
-  if (r && r.frame_t != null) {
+  if (ep.fps) {
+    // the agent's own stream: the screen sampled at its rate, held; each sample is buffered until its next round
+    const per = 1000 / ep.fps, tick = Math.floor(t / per) * per;
+    const sf = ep.frames[Math.max(0, lastAt(ep.frames, 't', tick))];
+    if (sf && !$('ascr').src.endsWith(sf.img)) $('ascr').src = MEDIA + sf.img;
+    const into = ep.rounds.findIndex(q => q.t >= tick && q.frames.some(ft => ft <= tick + 1 && ft > tick - per));
+    const thinking = r && t < r.t + r.ms;
+    $('ascrtag').textContent = `${sec(tick)} s 的采样`;
+    $('alabel').textContent = `助手的视频流 · ${ep.fps} 帧/秒`;
+    $('acap').innerHTML = (into >= 0 && ep.rounds[into].t <= t ? `这一帧已送入第 ${into + 1} 轮（${sec(ep.rounds[into].t)} s）`
+      : thinking ? `助手在思考（第 ${ri + 1} 轮，用的是到 ${sec(r.t)} s 为止的帧）· 新帧先缓冲，下一轮一起看`
+      : '等下一轮：画面没变化的帧不重复送') + (r ? `<br>上一轮送入 ${r.frames.length} 帧${r.frames.length ? `（${r.frames.map(sec).join(', ')} s）` : ''}` : '');
+  } else if (r && r.frame_t != null) {
     const af = ep.frames[Math.max(0, lastAt(ep.frames, 't', r.frame_t))];
     if (af && !$('ascr').src.endsWith(af.img)) $('ascr').src = MEDIA + af.img;
     $('ascrtag').textContent = `${sec(r.frame_t)} s 的帧`;
@@ -373,7 +397,7 @@ function render() {
 function renderHead() {
   const hx = x(t), sc = $('scroller'), head = $('head');
   if (head) head.style.left = hx + 'px';
-  if (playing && (hx < sc.scrollLeft + 20 || hx > sc.scrollLeft + sc.clientWidth - 40)) sc.scrollLeft = hx - sc.clientWidth * 0.2;
+  if ((playing || recording) && (hx < sc.scrollLeft + 20 || hx > sc.scrollLeft + sc.clientWidth - 40)) sc.scrollLeft = hx - sc.clientWidth * 0.2;
 }
 
 // ---------- event log ----------
@@ -446,4 +470,14 @@ $('eps').onclick = ev => { const b = ev.target.closest('.ep'); if (b) select(+b.
 let start = 0;
 try { const id = localStorage.getItem('ig-player-ep'); const j = DATA.episodes.findIndex(e => e.id === id); if (j >= 0) start = j; } catch (e) {}
 select(start);
+
+// for viewer/record.py: drive the page frame by frame
+window.__player = {
+  episodes: DATA.episodes.map(e => ({id: e.id, dur: e.dur, audio: MEDIA + e.audio})),
+  record(i) { recording = true; document.body.classList.add('rec'); select(i); buildTimeline(); },
+  async at(ms) {
+    seek(ms);
+    await Promise.all(['scr', 'ascr'].map(id => $(id).src ? $(id).decode().catch(() => {}) : null));
+  },
+};
 </script>
