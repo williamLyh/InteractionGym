@@ -74,11 +74,21 @@ def spoken(text: str) -> str:
     return t[:1].lower() + t[1:] if t[:2] != t[:2].upper() else t
 
 
+_ASKED = re.compile(r"^\s*(?:(?:can|could|would|will) you(?: please)?(?: help me)?(?: to)?|please(?: help me)?(?: to)?|help me(?: to)?)\s+", re.I)
+
+
+def bare(said: str) -> str:
+    """The request without its own asking words: a benchmark instruction that is already a question ("Can you make
+    Bing ...?", "Please help me set ...") reads "Could you can you ..." once put in "Could you ...?"."""
+    s = _ASKED.sub("", said.strip(), count=1)
+    return s[:1].lower() + s[1:] if s[:1].isupper() and not s[:2].isupper() else s
+
+
 def request(said: str) -> str:
     """"Could you ...?" around the first sentence of what the caller asks; further sentences follow as they are
     ("Could you create a new contact for Ana? Their number is ...")."""
-    parts = re.split(r"(?<=[a-z0-9'\")])\.\s+(?=[A-Z])", said, maxsplit=1)
-    head = "Could you " + parts[0].rstrip(".") + "?"
+    parts = re.split(r"(?<=[a-z0-9'\")])[.?]\s+(?=[A-Z])", bare(said), maxsplit=1)
+    head = "Could you " + parts[0].rstrip(".?") + "?"
     return head + (" " + parts[1].rstrip(".") + "." if len(parts) > 1 else "")
 
 

@@ -104,6 +104,10 @@ STILL_WAITING = ("(What you asked for is done on the shared screen, but nobody h
                  "yet: you stay on the line and wait for it.)")
 
 
+_STOP = {"could", "would", "please", "help", "thanks", "thank", "also", "that", "this", "with", "from", "have", "your",
+         "make", "want", "like", "just", "about", "there", "their", "they", "them", "then", "next", "great", "okay"}
+
+
 class CUACaller(oa.AppUser):
     """The caller on any CUA adapter's screen. Staged calls: the next task is asked ``think_ms`` after the screen shows
     the ones asked so far done (and nothing wrong); when all is done they thank and hang up — but a caller waiting for
@@ -134,7 +138,33 @@ class CUACaller(oa.AppUser):
         if c["all_done_t"] is not None and self._waiting(c, t):
             c["extra"] = "\n\n" + STILL_WAITING
 
+    @staticmethod
+    def _content(text: str) -> set[str]:
+        return {w for w in re.findall(r"[a-z0-9']+", (text or "").lower()) if len(w) > 3 and w not in _STOP}
+
+    def _asked_already(self, st) -> None:
+        """A caller LLM that sees the screen may ask for the next step in its own words before the scripted ask: a line
+        of its own that carries most of a pending step's content words counts as asking it (no second ask)."""
+        c = st["co"]
+        pending = [s for s in c["steps"] if not s["asked"]]
+        if not pending:
+            return
+        nxt = min(s["stage"] for s in pending)
+        for seg in st["mine"].values():
+            if seg.kind is not None or seg.id in c.setdefault("read_ids", set()):
+                continue
+            c["read_ids"].add(seg.id)
+            words = self._content(seg.text)
+            for s in pending:
+                want = self._content(s.get("said") or s.get("want"))
+                if s["stage"] == nxt and want and len(words & want) >= max(2, 0.6 * len(want)):
+                    s["asked"] = True
+                    c["asks"].append({"t": seg.t0, "stage": nxt, "barge_in": False, "said": seg.text, "own_words": True})
+        if all(s["asked"] for s in c["steps"]) and c.get("next_at") is not None and c.get("all_done_t") is None:
+            c["next_at"] = None
+
     async def _notice(self, st, t):
+        self._asked_already(st)
         c, a = st["co"], st["co"].get("awaited")
         if a is not None and a["heard_t"] is None:
             said = next((x for x in st["agent"].values() if x.t0 <= t and a["code"] in re.sub(r"\D", "", x.text or "")), None)
