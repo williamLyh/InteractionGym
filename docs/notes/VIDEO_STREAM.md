@@ -145,3 +145,22 @@ round 3 (no early start) median +291 ms (never before the end); early start medi
 before the end, earliest −9.7 s). First words: median +1170 ms after the end (min +291; the gap is a floor, the
 reply usually waits for its actions). No caller paused mid-sentence in this batch, so `--hold-unfinished` was not
 exercised (the smoke call before it had one: the agent asked "What would you like me to enable?" into the pause).
+
+## Planned caller timing (2026-12-19, jobs 9596924 ep3, 9599322 ep4, 9602006 os_e0df rerun)
+
+Review of group B found the caller cutting in by accident, a duplicated request (a scripted line next to the caller
+LLM's own), hang-ups right after a question, and the agent's early start dead after the first turn (`early_n` was
+never reset). Now:
+- `AppUser(plan=...)`: when each next request comes is drawn per stage at setup and recorded (`asks[].plan/how`):
+  after the report, cut into the report on hearing it (`over_ms`, sooner on a short report), or while the agent still
+  works (`working_ms`). Every next request is worded by the caller LLM (`ASK_NEXT`), a retry then the scripted line
+  if it will not. The caller takes the agent's word `trust_ms` after a report when the checker lags (Chrome and VLC
+  write settings late), and waits for an answer to its own last line before asking the next thing.
+- Check-lag wording to the caller only within `lag_ms` of the agent's first report on that step; otherwise "not done
+  yet", and the caller says so before ending the call (without it a lowercase "jan" rename was accepted).
+- Agent: EARLY moves on any clear first step (nothing irreversible), answers questions, reports when done.
+- ep4 (6 calls): 5/6 pass; 4 planned cut-ins happened as planned (Chrome, VS Code, os ×2); first action before the
+  caller's end in 12/12 turns (median −3.0 s). The failing os_e0df passed after the last two caller fixes.
+  Board: https://claude.ai/artifact/CrHqcmtagBhBLRkhEE889K. GPU ≈ 1.75 h over the 7 jobs; API ≈ $2.
+- Open: VLC's clock still runs up to ~39 s ahead (settings dialog); the caller hangs up without words in some calls
+  (an empty final turn); the "working" plan mostly degrades to a cut-in on the report because reports come early.
