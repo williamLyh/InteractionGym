@@ -78,3 +78,10 @@ Cost: 0.40 GPU-h (24 min job incl. 170 s start) + a 59 min CPU download job.
   Gemini Live gets 1 frame/s; cascades get a recent image at the end of each user turn.
 - FocusGUI (arXiv 2610.26203): offline omni GUI steps on phones (OmniGUI); targets are a median 0.87% of the screen —
   resolution matters for a 1 fps omni model.
+
+## Replay page
+
+`python -m interaction_gym.viewer.player RUN_DIR` writes `RUN_DIR/player.html` + `player_media/`: the shared screen
+as video (and the frame the agent's current round is working from, with its lag), the call as one audio track, the
+agent's thinking rounds, tool calls and screen cues on one scrubbable timeline. Text-only runs get a preview voice
+from macOS `say` fitted to each turn's slot (labelled on the page; it is not the simulated audio). Needs ffmpeg.
