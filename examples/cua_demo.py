@@ -154,7 +154,9 @@ async def run(env_, tid, cue, seed, args, llm, vlm, tts, media):
             obs, _, done = await sim.step(acts)
             if any(isinstance(f.data, Chunk) and f.data.text.strip() for f in obs):
                 last = sim.t
-            if args.idle_end_s and not done and sim.t - last >= args.idle_end_s * 1000 and sim.t > args.idle_end_s * 1000:
+            co_ = sim.sim.states["user"].get("co") or {}
+            waiting = any(not s.get("asked", True) for s in co_.get("steps", [])) and sim.t - last < 30_000  # (a request still to come)
+            if args.idle_end_s and not done and not waiting and sim.t - last >= args.idle_end_s * 1000 and sim.t > args.idle_end_s * 1000:
                 idle = sim.t  # both quiet this long: the call is over (done, or given up on)
                 break
             if (args.bye_end_s is not None and not done and sim.sim.states["user"]["done"] and sim.t - last >= args.bye_end_s * 1000

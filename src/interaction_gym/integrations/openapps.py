@@ -618,9 +618,10 @@ class AppUser(co.CoUser):
 
     eyes = AppEyes
 
-    def __init__(self, source: co.CoSource, *args, think_ms: int = 1500, idle_ms: int = 6000, plan: dict | None = None, **kw):
+    def __init__(self, source: co.CoSource, *args, think_ms: int = 1500, idle_ms: int = 6000, plan: dict | None = None,
+                 trust_ms: int = 3000, **kw):
         super().__init__(source, *args, **kw)
-        self.think_ms, self.idle_ms, self.plan = think_ms, idle_ms, plan
+        self.think_ms, self.idle_ms, self.plan, self.trust_ms = think_ms, idle_ms, plan, trust_ms
 
     def init_state(self, task, rng):
         st = super().init_state(task, rng)
@@ -673,11 +674,20 @@ class AppUser(co.CoUser):
         c["note"], c["extra"], c["next_at"], c["shown_t"], c["work_at"] = None, "", None, None, None
         c["ask_end"] = seg.end
 
-    def _schedule(self, st) -> None:
-        """A "working" plan's time: ``ms`` after the caller's last request (the first turn, for the second)."""
+    def _schedule(self, st, t) -> None:
+        """A "working" plan's time: ``ms`` after the caller's last request (the first turn, for the second). Any plan:
+        the agent has said something since that request and the screen has not shown the step done ``trust_ms`` after
+        it ended (a checker can lag, e.g. settings written to disk late), the caller takes its word and goes on."""
         c = st["co"]
         nxt = [s["stage"] for s in c["steps"] if not s["asked"]]
-        if not nxt or c["note"] is not None or c.get("work_for") == min(nxt) or c["plans"][min(nxt)]["mode"] != "working":
+        if not nxt or c["note"] is not None:
+            return
+        if c["shown_t"] is None and c["next_at"] is None:
+            since = max((a["t"] for a in c["asks"]), default=0)
+            said = [a for a in st["agent"].values() if a.t0 > since and a.end <= t]
+            if said:
+                c["next_at"] = max(a.end for a in said) + self.trust_ms
+        if c.get("work_for") == min(nxt) or c["plans"][min(nxt)]["mode"] != "working":
             return
         end = c.get("ask_end")
         if end is None:
@@ -733,7 +743,7 @@ class AppUser(co.CoUser):
         c = st["co"]
         if self.plan:
             self._took(st)
-            self._schedule(st)
+            self._schedule(st, t)
         if frames or c["notice_at"] is not None or c["next_at"] is None:
             return frames, min((w for w in (wake, c["next_at"]) if w is not None), default=None)
         if t < c["next_at"]:
@@ -778,9 +788,14 @@ class AppUser(co.CoUser):
         plan = c["plans"][stage]
         since = max((a["t"] for a in c["asks"]), default=0)
         report = agent if agent is not None and agent.t0 > since else None
-        if c["shown_t"] is None:  # not done yet: only a "working" plan gets here, at its time
-            c["work_at"] = None
-            return await self._ask(st, t, "working", now=True, talking=talking)
+        if c["shown_t"] is None:  # not shown done: a "working" plan at its time, or the agent's word taken for it
+            if c["work_at"] is not None and t >= c["work_at"]:
+                c["work_at"] = None
+                return await self._ask(st, t, "working", now=True, talking=talking)
+            if talking:
+                c["next_at"] = agent.end + self.trust_ms
+                return [], c["next_at"]
+            return await self._ask(st, t, "after+trusted report", now=True)
         mode = "over" if plan["mode"] == "working" else plan["mode"]
         if mode == "over":
             if report is not None and talking:

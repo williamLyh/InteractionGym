@@ -159,11 +159,13 @@ class AskingLLM(CallerLLM):
         return await super().chat(msgs, **kw)
 
 
-def planned(mode, ms=(300, 300)):
+def planned(mode, ms=(300, 300), early_report=False):
     tk = cua.make_task(ToyPhone(), ["add_contact", "alarm"], "staged")
 
     def first(heard, t):
         calls = timed(contact(), t)
+        if early_report:  # (says it is done before the save: the screen shows it only 8 s later)
+            return calls[:-1] + [(calls[-2][0] + 800, "say", "Done, Alice is in."), (calls[-2][0] + 9000, *calls[-1][1:])]
         return calls + [(calls[-1][0] + 800, "say", "Done, I've added Alice Smith with her number, so she's in your contacts now.")]
 
     def later(heard, t):
@@ -231,6 +233,13 @@ def test_a_request_the_llm_will_not_word_is_said_as_scripted():
     a = res["asks"]
     assert len(a) == 1 and a[0]["how"].endswith("+scripted") and "alarm" in a[0]["said"], a
     assert res["success"], res
+
+
+def test_the_callers_takes_the_agents_word_when_the_screen_lags():
+    env, tk = planned("after", early_report=True)
+    a = cua.evaluate(env, tk)["asks"]
+    report = min(env.sim.states["user"]["agent"].values(), key=lambda s: s.t0)
+    assert len(a) == 1 and a[0]["how"] == "after+trusted report" and a[0]["t"] >= report.end + 3000, a
 
 
 def test_caller_waits_for_the_answer_before_hanging_up():
