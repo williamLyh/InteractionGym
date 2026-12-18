@@ -33,7 +33,7 @@ from pathlib import Path
 from interaction_gym import AgentSpec, Env, cua
 from interaction_gym.agents.cascaded import ToolChat
 from interaction_gym.agents.watcher import ScreenToolAgent
-from interaction_gym.agents.speech import SteadySpeech
+from interaction_gym.agents.speech import SteadySpeech, Tempo
 from interaction_gym.clients import CloneWithFallback, OpenAIChat, OpenAISpeech
 from interaction_gym.envvars import getenv
 from interaction_gym.integrations import cobrowse as co
@@ -78,7 +78,8 @@ async def run(env_, tid, cue, seed, args, llm, vlm, tts, media):
     if args.voices:  # IG's caller: a persona's preset voice for the first turn, every later turn cloned from it (Fun-CosyVoice3),
         # a content-aware reply gap, the persona's surroundings and events, backchannels decided by the LLM
         clone = CloneWithFallback(OpenAISpeech(CLONE_URL, CLONE_MODEL, sr=SR), tts, task.scenario.get("voice", args.caller_voice))
-        user = cua.CUACaller(cua.CUASource(llm), voice=Voice(tts, clone=clone),
+        first = Tempo(tts, args.speech_rate) if args.speech_rate != 1 else tts  # (later turns are cloned from it: they keep its pace)
+        user = cua.CUACaller(cua.CUASource(llm), voice=Voice(first, clone=clone),
                              timing=TurnTaking(response_delay=ResponseDelay(), nudge_after_ms=15000),
                              behaviors=PERSONA, listener=LLMListener(llm), soundscape=Soundscape(bank=getenv("IG_SOUNDBANK", "synthetic")))
     else:
@@ -86,9 +87,10 @@ async def run(env_, tid, cue, seed, args, llm, vlm, tts, media):
         user = cua.CUACaller(cua.CUASource(llm), voice=voice, timing=TurnTaking(respond_after_ms=600, nudge_after_ms=15000))
     real = args.clock == "eval"
     world = cua.tool_world(env_, latency_ms="measured" if real else args.action_ms, clock="free" if args.clock == "free" else "lockstep",
-                           refresh_ms=args.refresh_ms or (round(1000 / args.fps) if args.fps else None))
+                           refresh_ms=args.refresh_ms or (round(1000 / args.fps) if args.fps else None), check_ms=args.check_ms)
     sim = Env({"user": user, "tools": world}, spec, max_ms=args.max_s * 1000)
-    agent_tts = SteadySpeech(tts, seed=seed) if args.voices else tts  # one steady preset voice for the assistant
+    agent_tts = (SteadySpeech(Tempo(tts, args.speech_rate) if args.speech_rate != 1 else tts, seed=seed)  # one steady preset voice
+                 if args.voices else tts)
     agent = ScreenToolAgent(spec, vlm, "measured" if real else args.llm_ms, args.look_ms, max_rounds=args.max_rounds, tts=agent_tts,
                             voice=args.agent_voice, keep_results=3, max_frames=args.max_frames, quiet=not args.narrate)
     try:
@@ -119,6 +121,8 @@ async def main():
     ap.add_argument("--voices", action="store_true", help="IG's realistic caller (persona voice + clones, surroundings, backchannels) "
                     "and a steady assistant voice; needs the TTS (IG_TTS_URL) and clone (IG_CLONE_URL) servers")
     ap.add_argument("--agent-voice", default="aiden")
+    ap.add_argument("--speech-rate", type=float, default=1.0, help="say every line this much faster (pitch kept), caller and assistant")
+    ap.add_argument("--check-ms", type=int, help="check the machine at most this often (simulated ms); default: after every action")
     ap.add_argument("--narrate", action="store_true", help="say the words that come with tool calls too (default: only what is for the caller)")
     ap.add_argument("--max-frames", type=int, default=6, help="frames per agent call (the stream since its last call)")
     ap.add_argument("--native", action="store_true", help="the VLM server parses tool calls itself")

@@ -72,11 +72,15 @@ class CUABackend(ToolBackend):
     """``adapter``: a ``CUAEnv``. ``text``: pass the screen's text (accessibility tree / UI dump) in tool results (else
     only the picture). ``check_every``: check the variants after every n-th action (the true config after every one).
     ``clock``: ``"lockstep"`` (the machine runs as long as the simulated time, see the module docstring) or ``"free"``
-    (it runs in real time, whatever the episode's clock says)."""
+    (it runs in real time, whatever the episode's clock says). ``check_ms``: check at most this often in simulated time
+    (an action within it leaves the check for the next refresh): checks need the machine running, so with actions every
+    few hundred ms a check per action would run the machine well ahead of the simulated time."""
 
-    def __init__(self, adapter: CUAEnv, text: bool = True, check_every: int = 1, max_text: int = 6000, clock: str = "free"):
+    def __init__(self, adapter: CUAEnv, text: bool = True, check_every: int = 1, max_text: int = 6000, clock: str = "free",
+                 check_ms: int | None = None):
         assert clock in ("free", "lockstep"), clock
         self.adapter, self.text, self.check_every, self.max_text, self.clock_mode = adapter, text, check_every, max_text, clock
+        self.check_ms = check_ms
         self.name = adapter.name
         self.description = f"The caller's {adapter.device}"
 
@@ -110,6 +114,11 @@ class CUABackend(ToolBackend):
             time.sleep(-ahead / 1000)
         return ahead
 
+    def _check_now(self, st: dict) -> None:
+        st["view"] = self._check(st, st["n"] % self.check_every == 0)
+        st["checks"].append({"n": st["n"], "steps": st["view"]["steps"]})
+        st["checked_t"], st["unchecked"] = st["t"], False
+
     def _check(self, st: dict, variants: bool, final: bool = False) -> dict:
         todo = []  # (step, variant name or None, spec): all checked against the one state, in one call
         for k, (step, spec) in enumerate(zip(st["steps"], st["specs"])):
@@ -138,8 +147,10 @@ class CUABackend(ToolBackend):
         st["obs"], st["n"] = obs, st["n"] + 1
         if await h.run(self.adapter.irreversible, h.h, call.name, dict(call.arguments), obs):
             st["irreversible"].append({"n": st["n"], "name": call.name, "args": dict(call.arguments)})
-        st["view"] = await h.run(self._check, st, st["n"] % self.check_every == 0)
-        st["checks"].append({"n": st["n"], "steps": st["view"]["steps"]})
+        if self.check_ms is None or st["t"] - st.get("checked_t", -10**9) >= self.check_ms:
+            await h.run(self._check_now, st)
+        else:
+            st["unchecked"] = True  # (done at the next refresh that is due)
         if lock:
             await h.run(h.hold)
         st["timing"].append({"n": st["n"], "t": st["t"], "ahead_ms": round(ahead), "act_ms": round(ms)})
@@ -159,6 +170,8 @@ class CUABackend(ToolBackend):
         for c in st["cues"]:
             if "shown" not in c and c["at_ms"] <= t:
                 c["shown"] = t if await h.run(self.adapter.notify, h.h, c["sender"], c.get("number", ""), c["text"]) else None
+        if st.get("unchecked") and (self.check_ms is None or t - st.get("checked_t", -10**9) >= self.check_ms):
+            await h.run(self._check_now, st)
         png = await h.run(self.adapter.snapshot, h.h)
         if png is not None:  # (the text, and what the agent's actions refer to, stay the last action's)
             st["obs"] = Obs(st["obs"].text, png, st["obs"].ended, st["obs"].error, st["obs"].ms)

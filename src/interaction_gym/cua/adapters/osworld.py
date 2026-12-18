@@ -132,15 +132,23 @@ class QemuProvider:
         dst.write_bytes(data)
         return str(dst)
 
-    def qmp(self, command: str) -> dict:
-        """One QMP command to the VM (``stop``, ``cont``, ``query-status``)."""
+    def screendump(self) -> bytes | None:
+        """The VM's display as PNG, taken by QEMU from the host side (QMP ``screendump``): no guest code runs, so it
+        works while the VM is paused and costs it no time."""
+        path = self.work / "screen.png"
+        path.unlink(missing_ok=True)
+        r = self.qmp("screendump", filename=str(path), format="png")
+        return path.read_bytes() if "return" in r and path.exists() else None
+
+    def qmp(self, command: str, **arguments) -> dict:
+        """One QMP command to the VM (``stop``, ``cont``, ``query-status``, ``screendump``)."""
         with socket.socket(socket.AF_UNIX) as s:
             s.settimeout(10)
             s.connect(str(self.work / "qmp.sock"))
             f = s.makefile("rw")
             f.readline()  # the greeting
-            for cmd in ("qmp_capabilities", command):
-                f.write(json.dumps({"execute": cmd}) + "\n")
+            for cmd, args in (("qmp_capabilities", {}), (command, arguments)):
+                f.write(json.dumps({"execute": cmd, **({"arguments": args} if args else {})}) + "\n")
                 f.flush()
                 while True:
                     r = json.loads(f.readline())
@@ -178,6 +186,11 @@ class _NoManager:
         return lambda *a, **kw: None
 
 
+FAST = (" Actions return as soon as they are done, without a picture: you watch the screen as a video, a new frame every "
+        "fraction of a second. read_screen() returns the table of elements on the screen now (tag, name, text, position, "
+        "size), when you need exact positions.")
+READ_SCREEN = ToolSpec("read_screen", "The elements on the screen now, with their positions.", {"type": "object", "properties": {}})
+
 ACTIONS_1000 = ("Actions (coordinates on a 0-1000 scale of the screen: (0, 0) top left, (1000, 1000) bottom right; the element "
                 "table uses the same scale): click(x, y), double_click(x, y), right_click(x, y), move(x, y), drag(x1, y1, x2, y2), "
                 "type(text), key(keys) with keys like 'ctrl+s' or 'enter', scroll(x, y, clicks) (negative: down), wait(), and fail() "
@@ -190,7 +203,8 @@ class OSWorld(CUAEnv):
     instructions_text = ACTIONS
 
     def __init__(self, osworld_dir: str = "~/cua/OSWorld", disk: str = "", qemu: str = "", test_file: str = "test_all.json",
-                 screen: tuple = (1920, 1080), max_rows: int = 120, work: str = "/tmp/osworld_qemu", coords: str = "pixels"):
+                 screen: tuple = (1920, 1080), max_rows: int = 120, work: str = "/tmp/osworld_qemu", coords: str = "pixels",
+                 fast: bool = False):
         """``coords="norm1000"``: the agent's coordinates (and the element table's) are on a 0-1000 scale of the screen,
         the convention Qwen-VL models are trained on (2026-12-18: Qwen4 clicked on that scale whatever it was told —
         57 of 62 clicks fell outside the 1280x800 screen); the adapter converts them to pixels. The VM's screen is
@@ -199,6 +213,13 @@ class OSWorld(CUAEnv):
         self.coords = coords
         if coords == "norm1000":
             self.instructions_text = ACTIONS_1000
+        # ``fast``: an action only does what it says (OSWorld's own step also waits 1 s and fetches the screenshot and the
+        # accessibility tree: ~2.5 s an action); its result is "done", the picture comes from the VM's display (QMP
+        # screendump), and the element table is read on request (``read_screen``) — for an agent that watches the screen
+        # as a stream and acts in 200 ms steps
+        self.fast = bool(fast) and str(fast).lower() not in ("0", "false", "no")
+        if self.fast:
+            self.instructions_text = self.instructions_text + FAST
         self.dir = Path(os.path.expanduser(osworld_dir))
         self.disk, self.qemu, self.test_file, self.screen, self.max_rows, self.work = disk, qemu, test_file, tuple(screen), max_rows, work
         self._env = None
@@ -240,7 +261,7 @@ class OSWorld(CUAEnv):
         return {"env": env, "spec": spec, "task": task, "obs": obs}
 
     def tools(self):
-        return list(TOOLS)
+        return list(TOOLS) + ([READ_SCREEN] if self.fast else [])
 
     @staticmethod
     def _args(a: dict) -> dict:
@@ -293,7 +314,46 @@ class OSWorld(CUAEnv):
             return f"import pyautogui; pyautogui.moveTo({int(a['x'])}, {int(a['y'])}); pyautogui.scroll({int(a['clicks'])})"
         return None
 
+    def _shot(self, h) -> bytes | None:
+        """The screen now: QEMU's screendump when the VM is ours, else the guest's screenshot."""
+        p = getattr(self, "_provider", None)
+        png = None
+        if p is not None:
+            try:
+                png = p.screendump()
+            except Exception:  # noqa: BLE001
+                png = None
+        if not _whole_png(png):
+            png = h["env"].controller.get_screenshot()
+        if _whole_png(png):
+            h["png"] = png
+            return png
+        return h.get("png")
+
+    def _act_fast(self, h, name, args) -> Obs:
+        env = h["env"]
+        try:
+            if name == "fail":
+                h["obs"], *_ = env.step("FAIL", pause=0)
+                return self._obs(h, ended=True)
+            if name == "read_screen":
+                tree = env.controller.get_accessibility_tree()
+                scale = self._size(h) if self.coords == "norm1000" else None
+                return Obs(self._table(tree, scale) or "(no elements)", self._shot(h), False, "")
+            if name != "wait":
+                cmd = self._command(name, args, self._size(h) if self.coords == "norm1000" else None)
+                if cmd is None:
+                    return Obs("", self._shot(h), False, f"unknown action {name}")
+                r = env.controller.execute_python_command(cmd)
+                if isinstance(r, dict) and r.get("status") == "error":
+                    return Obs("", self._shot(h), False, str(r.get("message") or r.get("error") or "failed")[:300])
+            return Obs("done", self._shot(h), False, "")
+        except Exception as e:  # noqa: BLE001
+            return Obs("", h.get("png"), False, f"{type(e).__name__}: {e}")
+
     def act(self, h, name, args):
+        if self.fast:
+            return self._act_fast(h, name, args)
         env = h["env"]
         try:
             if name == "wait":
@@ -366,13 +426,10 @@ class OSWorld(CUAEnv):
         return False
 
     def snapshot(self, h):
-        """The screen only (the in-guest server's screenshot): the element table the agent's coordinates come from stays
-        the last action's."""
-        png = h["env"].controller.get_screenshot()
-        if not _whole_png(png):
-            return None  # (the backend keeps the last picture)
-        h["png"] = png
-        return png
+        """The screen only (QEMU's screendump, else the in-guest server's screenshot): the element table the agent's
+        coordinates come from stays the last action's."""
+        png = self._shot(h)
+        return png if _whole_png(png) else None
 
     def notify(self, h, sender, number, text):
         """A desktop notification (``notify-send`` as the desktop user; the in-guest server runs with its display and

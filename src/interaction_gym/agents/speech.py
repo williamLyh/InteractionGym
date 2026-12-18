@@ -74,3 +74,56 @@ class SteadySpeech:
         self.log["squeezed"] += 1
         own = max(300, max(pace(ra, rt)["pauses_ms"], default=0))
         return squeeze_pauses(audio, own, text)
+
+
+def tempo(audio, rate: float, frame_ms: int = 40, search_ms: int = 10):
+    """``audio`` played ``rate`` times as fast with its pitch kept (WSOLA: overlap-added frames taken from the input at
+    ``rate`` times the output hop, each shifted within ``search_ms`` to the best-matching waveform, so the joins do not
+    beat). For speech at 1.05-1.3x."""
+    import numpy as np
+    from array import array
+
+    from ..audio import Audio
+    if abs(rate - 1.0) < 1e-3 or len(audio.samples) == 0:
+        return audio
+    x = np.frombuffer(audio.samples.tobytes(), dtype=np.int16).astype(np.float32)
+    n = max(64, round(audio.sr * frame_ms / 1000)) // 2 * 2
+    hop, search = n // 2, round(audio.sr * search_ms / 1000)
+    win = np.hanning(n).astype(np.float32)
+    out_len = int(len(x) / rate) + n
+    y, norm = np.zeros(out_len + n, np.float32), np.zeros(out_len + n, np.float32)
+    prev = None  # the natural continuation of the last frame taken
+    for k in range(0, out_len, hop):
+        centre = int(k * rate)
+        if centre + n > len(x):
+            break
+        best = centre
+        if prev is not None:
+            lo, hi = max(0, centre - search), min(len(x) - n, centre + search)
+            seg = x[lo:hi + n]
+            if hi > lo:
+                corr = np.correlate(seg, prev, mode="valid")
+                best = lo + int(np.argmax(corr))
+        y[k:k + n] += x[best:best + n] * win
+        norm[k:k + n] += win
+        prev = x[best + hop:best + hop + n] if best + hop + n <= len(x) else None
+    y = y[:k] / np.maximum(norm[:k], 1e-3)
+    return Audio(array("h", np.clip(y, -32768, 32767).astype(np.int16).tobytes()), audio.sr)
+
+
+class Tempo:
+    """A TTS whose every line is said ``rate`` times as fast (``tempo``, pitch kept). Wrap the voice the pace comes
+    from: the caller's preset first turn (later turns are cloned from it and copy its pace) and the assistant's voice."""
+
+    def __init__(self, tts, rate: float = 1.15):
+        self.tts, self.rate = tts, rate
+        self.model = getattr(tts, "model", type(tts).__name__)
+        self.sr = getattr(tts, "sr", 24_000)
+        self.clones = getattr(tts, "clones", False)
+
+    async def synth(self, *a, **kw):
+        return tempo(await self.tts.synth(*a, **kw), self.rate)
+
+    def describe(self) -> dict:
+        d = self.tts.describe() if hasattr(self.tts, "describe") else {"tts": self.model}
+        return {**d, "tempo": self.rate}
