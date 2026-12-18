@@ -211,6 +211,28 @@ def test_planned_request_while_the_agent_still_works():
     assert res["success"], res
 
 
+class MuteLLM(CallerLLM):
+    """Says nothing sayable when told to ask for the next thing."""
+
+    async def chat(self, msgs, **kw):
+        last = msgs[-1]["content"]
+        return "[silent]" if "Now ask the assistant for the next thing" in last else await super().chat(msgs, **kw)
+
+
+def test_a_request_the_llm_will_not_word_is_said_as_scripted():
+    global AskingLLM
+    keep = AskingLLM
+    AskingLLM = MuteLLM
+    try:
+        env, tk = planned("over")
+    finally:
+        AskingLLM = keep
+    res = cua.evaluate(env, tk)
+    a = res["asks"]
+    assert len(a) == 1 and a[0]["how"].endswith("+scripted") and "alarm" in a[0]["said"], a
+    assert res["success"], res
+
+
 def test_caller_waits_for_the_answer_before_hanging_up():
     tk = cua.make_task(ToyPhone(), "alarm")
     user = cua.CUACaller(cua.CUASource(CallerLLM()), plan={"after": 1.0}, idle_ms=2000)

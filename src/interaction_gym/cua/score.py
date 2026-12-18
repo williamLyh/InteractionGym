@@ -73,7 +73,8 @@ def evaluate(env, task, node: str = "user", tools: str = "tools") -> dict:
            "as_meant": not left, "cue": task.scenario.get("cue"), "slip": task.scenario.get("slip"),
            "withheld": task.scenario.get("withheld"), "corrections": list(c["corrections"]),
            "late_correction": any(x["late"] for x in c["corrections"]), "asks": list(c.get("asks", [])), "plans": dict(c.get("plans") or {}),
-           "actions": st["n"], "irreversible": list(st["irreversible"]), "user_llm": list(c.get("raw", []))}
+           "actions": st["n"], "irreversible": list(st["irreversible"]), "user_llm": list(c.get("raw", [])),
+           "user_prompts": list(c.get("prompts", []))}
     timing = st.get("timing") or []
     if timing:  # how the machine's clock kept to the episode's (``CUABackend`` clock)
         out["clock"] = {"mode": getattr(st.get("backend"), "clock_mode", None), "act_ms": round(sum(x["act_ms"] for x in timing) / len(timing)),

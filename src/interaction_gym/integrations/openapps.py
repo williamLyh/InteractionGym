@@ -694,13 +694,27 @@ class AppUser(co.CoUser):
         c = st["co"]
         stage = min(s["stage"] for s in c["steps"] if not s["asked"])
         said = _join([s["said"] for s in c["steps"] if s["stage"] == stage and s["said"]])
-        c["note"] = {"stage": stage, "t": t, "how": how}
+        prev = c["note"] if c["note"] is not None and c["note"]["stage"] == stage else {}
+        c["note"] = {"stage": stage, "t": prev.get("t", t), "how": how, "tries": prev.get("tries", 0)}
         c["extra"] = "\n\n" + ASK_NEXT.format(said=said)
         if not now:
             c["next_at"] = t + self.idle_ms  # (their reply did not come: they say it anyway)
             return [], c["next_at"]
         c["next_at"] = None
         frames, wake = await self._speak(st, t, t, barge_in=talking, intent="other")
+        self._took(st)
+        if c["note"] is None:
+            return frames, wake
+        # nothing sayable came back: once more shortly, then the request as scripted (a call must not stall on it)
+        c["note"]["tries"] = c["note"].get("tries", 0) + 1
+        if c["note"]["tries"] < 2:
+            c["next_at"] = t + 1000
+            return frames, c["next_at"]
+        from ..cua.spoken import request
+        c["extra"] = ""
+        frames, wake = await self._speak(st, t, t, UserTurn(request(said)),
+                                         barge_in=talking, intent="other")
+        c["note"]["how"] = how + "+scripted"
         self._took(st)
         return frames, wake
 
@@ -758,7 +772,8 @@ class AppUser(co.CoUser):
         """The next request, at the time its plan says (see the class docstring)."""
         c = st["co"]
         if c["note"] is not None:  # told to ask, and no reply came: they say it now
-            return await self._ask(st, t, c["note"]["how"] + "+unprompted", now=True, talking=talking)
+            how = c["note"]["how"]
+            return await self._ask(st, t, how if how.endswith("+unprompted") else how + "+unprompted", now=True, talking=talking)
         stage = min(s["stage"] for s in c["steps"] if not s["asked"])
         plan = c["plans"][stage]
         since = max((a["t"] for a in c["asks"]), default=0)

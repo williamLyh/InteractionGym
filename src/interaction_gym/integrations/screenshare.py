@@ -243,6 +243,9 @@ class _Tap:
         hands = _HANDS.get(None)
         if hands is not None:
             hands["raw"].append(raw or "")
+            last = msgs[-1]["content"] if msgs else ""
+            last = last if isinstance(last, str) else " ".join(x.get("text", "") for x in last if isinstance(x, dict))
+            hands.setdefault("prompts", []).append(last[-1200:])  # (the end of what it was asked: notes go last)
         return raw
 
 

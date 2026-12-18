@@ -167,7 +167,7 @@ async def run(env_, tid, cue, seed, args, llm, vlm, tts, media):
             cua.CUABackend.close(cua.backend_state(sim))
     parts = {"as_meant": float(res["as_meant"]), "late_correction": float(res["late_correction"])}
     ep = episode(sim, task.id, media=media, agent=agent, verifier=cua.VERIFIER, reward={"total": float(res["success"]), "parts": parts},
-                 meta={"coords": getattr(env_, "coords", "pixels"), "ended_idle_ms": idle, "benchmark": f"cua.{env_.name}.{tid}", "goal": task.scenario["steps"][0]["want"], "cua": {k: v for k, v in res.items() if k != "user_llm"},
+                 meta={"coords": getattr(env_, "coords", "pixels"), "ended_idle_ms": idle, "benchmark": f"cua.{env_.name}.{tid}", "goal": task.scenario["steps"][0]["want"], "cua": res,
                        "agent_rounds": agent.trace})
     return task, res, ep
 
@@ -225,7 +225,7 @@ async def main():
     if args.url:
         kw["url"] = args.url
     env_ = cua.get(args.env, **kw)
-    llm = OpenAIChat(LLM_URL, LLM_MODEL, max_tokens=150, temperature=0.7, **({"reasoning_effort": args.user_effort} if args.user_effort else {}))
+    llm = OpenAIChat(LLM_URL, LLM_MODEL, max_tokens=600 if args.user_effort else 150, temperature=0.7, **({"reasoning_effort": args.user_effort} if args.user_effort else {}))
     vlm = (ToolChat(VLM_URL, VLM_MODEL, native=True, responses=True, effort=args.vlm_effort, cache=True,  # e.g. gpt-6.1-terra
                     max_calls=args.max_agent_calls) if args.vlm_responses
            else ToolChat(VLM_URL, VLM_MODEL, native=args.native, max_tokens=500, temperature=0))
