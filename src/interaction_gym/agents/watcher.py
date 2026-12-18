@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import base64
 import json
+import random
 import re
 import time
 
@@ -24,6 +25,12 @@ NARRATION = re.compile(r"^\s*(?:ok(?:ay)?,?\s+|now,?\s+|next,?\s+|first,?\s+|the
 
 
 FILLER = re.compile(r"^\s*(?:great|good|perfect|excellent|ok(?:ay)?|alright|done|nice|got it|sure)\s*[.!]*\s*$", re.I)
+
+
+def _asr(text: str) -> str:
+    """Words as a streaming ASR gives them: lower case, no punctuation (the transcript's full stops would tell where a
+    sentence ends, which an agent listening to a voice has to work out)."""
+    return re.sub(r"[^\w\s'+%-]", " ", text.lower())
 
 
 def quiet(text: str) -> str:
@@ -85,11 +92,15 @@ class ScreenWatchAgent:
                         at = max(t, self.speaking.t0)
                         out.append(Frame(self.spec.out, at, self.speaking.cut(at)))
                         self.speaking = None
-                    self.heard[f.data.id] = self.heard.get(f.data.id, "") + f.data.text
+                    self.heard[f.data.id] = self.heard.get(f.data.id, "") + (_asr(f.data.text) if self.asr_like else f.data.text)
                 if f.data.last and f.data.id in self.heard:
-                    said = self.heard.pop(f.data.id).strip()
+                    said = re.sub(r"\s+", " ", self.heard.pop(f.data.id)).strip()
                     if said:
-                        self.inbox.append(said)
+                        self.inbox.append(("(the caller finished:) " + said) if f.data.id in self.early_acted else said)
+                        end = f.data.t0 + f.data.dur
+                        if self.endpoint_ms:  # the agent may speak only an endpointing gap after the user stops
+                            mu, sd, lo = (tuple(self.endpoint_ms) + (150,))[:3]
+                            self.speak_after = max(self.speak_after, end + max(lo, round(self.rng.gauss(mu, sd))))
         if self.heard or (self.speaking is not None and t < self.speaking.end):
             return out
         if self.inbox:
@@ -145,6 +156,8 @@ class ScreenWatchAgent:
 GLANCE = ("(Your screen has changed and you did not do it: the image above is what it shows now. If you need to act or "
           "say something now, do; otherwise reply with exactly " + SILENT + ".)")
 NOW = "(The image above is your screen now.)"
+EARLY = ("(The caller is still speaking. So far you have heard: \"{heard}\". If this is already a request you can start "
+         "on, start now with tools only and say nothing: you will hear the rest of it. If it is not complete yet, call no tool.)")
 STREAM = "(The images above are your screen as it streamed in since you last looked, oldest first; the last one is now.)"
 GLANCE_STREAM = ("(Your screen has changed and you did not do it. If you need to act or say something now, do; otherwise reply "
                  "with exactly " + SILENT + ".)")
@@ -175,9 +188,17 @@ class ScreenToolAgent:
 
     def __init__(self, spec: AgentSpec, llm, llm_ms: int | str = 800, look_ms: int = 1000, max_rounds: int = 12, tts=None,
                  voice: str = "aiden", language: str = "English", screen: str = SCREEN, wps: float = 2.8, keep_results: int | None = None,
-                 max_frames: int = 6, quiet: bool = False):
+                 max_frames: int = 6, quiet: bool = False, early: bool = False, early_words: int = 3, early_ms: int = 400,
+                 endpoint_ms: tuple | None = None, asr_like: bool = False, seed: int = 0):
         self.spec, self.llm, self.llm_ms, self.look_ms, self.max_rounds = spec, llm, llm_ms, look_ms, max_rounds
         self.quiet = quiet
+        # semantic endpointing: while the user talks, act on what has been heard once it is a request (tools only, silent)
+        self.early, self.early_words, self.early_ms = early, early_words, early_ms
+        self.early_t, self.early_n, self.early_acted = -10**9, 0, set()
+        # speaking after the user: not at once but after an endpointing gap drawn per user turn (mean, sd, min) in ms
+        self.endpoint_ms, self.speak_after = endpoint_ms, 0
+        self.rng = random.Random(seed)
+        self.asr_like = asr_like  # the words as a streaming ASR gives them: lower case, no punctuation
         self.max_frames = max_frames
         self.unseen: list[tuple[int, VideoFrame]] = []  # distinct frames since the last round, buffered like audio
         self.keep_results = keep_results
@@ -220,15 +241,21 @@ class ScreenToolAgent:
                         at = max(t, self.speaking.t0)
                         out.append(Frame(self.spec.out, at, self.speaking.cut(at)))
                         self.speaking = None
-                    self.heard[f.data.id] = self.heard.get(f.data.id, "") + f.data.text
+                    self.heard[f.data.id] = self.heard.get(f.data.id, "") + (_asr(f.data.text) if self.asr_like else f.data.text)
                 if f.data.last and f.data.id in self.heard:
-                    said = self.heard.pop(f.data.id).strip()
+                    said = re.sub(r"\s+", " ", self.heard.pop(f.data.id)).strip()
                     if said:
-                        self.inbox.append(said)
+                        self.inbox.append(("(the caller finished:) " + said) if f.data.id in self.early_acted else said)
+                        end = f.data.t0 + f.data.dur
+                        if self.endpoint_ms:  # the agent may speak only an endpointing gap after the user stops
+                            mu, sd, lo = (tuple(self.endpoint_ms) + (150,))[:3]
+                            self.speak_after = max(self.speak_after, end + max(lo, round(self.rng.gauss(mu, sd))))
             elif isinstance(f.data, ToolResult) and f.data.id in self.pending:
                 self.msgs.append({"role": "tool", "tool_call_id": f.data.id, "content": f.data.content})
                 self.pending.discard(f.data.id)
                 results = True
+        if self.early and self.heard and not self.pending and t >= self.ready_t:
+            return out + await self._early(t, results)
         if self.pending or self.heard or t < self.ready_t:  # finish the tool round and the last round, and let the user finish talking, first
             return out
         kind = None
@@ -267,7 +294,7 @@ class ScreenToolAgent:
         t_act = self.ready_t = t + (took if self.llm_ms == "measured" else self.llm_ms)
         # speech and actions are separate channels: the calls go out as soon as the round is thought out, whether or not
         # it is still speaking; its words follow any speech still playing
-        t_out = max(t_act, self.speaking.end if text and self.speaking is not None else 0)
+        t_out = max(t_act, self.speaking.end if text and self.speaking is not None else 0, self.speak_after if text else 0)
         msg = {"role": "assistant", "content": r["content"] or ""}
         if r["tool_calls"]:
             msg["tool_calls"] = []
@@ -286,6 +313,43 @@ class ScreenToolAgent:
                 seg = Segment(f"a{self.n}", t_out, max(400, int(len(text.split()) / self.wps * 1000)), text)
             self.speaking = seg
             out.append(Frame(self.spec.out, t_out, seg))
+        return out
+
+    async def _early(self, t: int, results: bool) -> list[Frame]:
+        """While the user is still talking: once enough new words came (or its own early calls' results), ask the model
+        whether what has been heard is already a request to start on — tool calls only, nothing said."""
+        heard = re.sub(r"\s+", " ", " ".join(self.heard.values())).strip()
+        n = len(heard.split())
+        if not results and (n - self.early_n < self.early_words or t - self.early_t < self.early_ms):
+            return []
+        self.early_t, self.early_n = t, n
+        t0 = time.monotonic()
+        frames = self._take(t)
+        msgs = self._with_screen("early", frames)
+        note = EARLY.format(heard=heard)
+        last = msgs[-1] if msgs else {"role": None}
+        if last["role"] == "user" and isinstance(last["content"], list):
+            end = last["content"][-1]
+            msgs[-1] = {"role": "user", "content": last["content"][:-1] + [{"type": "text", "text": end["text"] + "\n\n" + note}]}
+        else:
+            msgs.append({"role": "user", "content": note})
+        r = await self.llm.complete(msgs, self.tools)
+        took = round((time.monotonic() - t0) * 1000)
+        t_act = self.ready_t = t + (took if self.llm_ms == "measured" else self.llm_ms)
+        self.trace.append({"t": t, "kind": "early", "frame_t": self.frame_t, "frames": [ft for ft, _ in frames], "said": None,
+                           "calls": [c["name"] for c in r["tool_calls"]], "ms": took, "heard": heard})
+        if not r["tool_calls"]:
+            return []
+        self.early_acted |= set(self.heard)
+        self.msgs.append({"role": "user", "content": f"(the caller is still speaking; heard so far:) {heard}"})
+        out, msg = [], {"role": "assistant", "content": "", "tool_calls": []}
+        for c in r["tool_calls"]:
+            self.n += 1
+            call = ToolCall(f"c{self.n}", c["name"], c["arguments"] if isinstance(c["arguments"], dict) else {})
+            msg["tool_calls"].append({"id": call.id, "type": "function", "function": {"name": call.name, "arguments": json.dumps(call.arguments)}})
+            self.pending.add(call.id)
+            out.append(Frame(CALL["agent"], t_act, call))
+        self.msgs.append(msg)
         return out
 
     def _take(self, t: int) -> list[tuple[int, VideoFrame]]:

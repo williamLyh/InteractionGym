@@ -394,3 +394,37 @@ def test_responses_cache_breakpoint_sits_before_the_pictures():
 def test_spoken_drops_stage_directions():
     from interaction_gym.user import _spoken
     assert _spoken("(Silence)") == "" and _spoken("Okay (sighs) let me check.") == "Okay let me check."
+
+
+def test_screen_tool_agent_starts_on_a_heard_request_and_speaks_after_an_endpoint_gap():
+    """Semantic endpointing: tools start while the user still talks (nothing said); speech waits a gap after the end."""
+    from interaction_gym.agents.watcher import ScreenToolAgent
+
+    class Ear:
+        def __init__(self):
+            self.prompts = []
+
+        async def complete(self, msgs, tools, **kw):
+            last = msgs[-1]["content"]
+            text = last if isinstance(last, str) else last[-1]["text"]
+            self.prompts.append(text)
+            if "still speaking" in text and "to 100" in text:
+                return {"content": "Setting it now.", "tool_calls": [{"name": "set", "arguments": {"steps": 100}}]}
+            if "still speaking" in text:
+                return {"content": "", "tool_calls": []}
+            return {"content": "Done, it is 100.", "tool_calls": []}
+
+    llm = Ear()
+    agent = ScreenToolAgent(AgentSpec(), llm, llm_ms=200, early=True, early_words=3, early_ms=0, endpoint_ms=(500, 0, 150), asr_like=True)
+    words = ["Could you set", " the undo steps", " to 100?", " Thanks so much,", " that would help."]
+    out, t = [], 0
+    for k, w in enumerate(words):
+        out += asyncio.run(agent.act(t, [Frame("user.speech", t, Chunk("u0", t, 400, None, text=w, first=k == 0, last=k == len(words) - 1))]))
+        t += 400
+    calls = [f for f in out if f.stream == CALL["agent"]]
+    assert calls and calls[0].t < 2000 and not [f for f in out if f.stream == agent.spec.out]  # acted early, said nothing
+    heard = [p.split('heard: "')[1].split('"')[0] for p in llm.prompts if 'heard: "' in p]
+    assert any("to 100" in h for h in heard) and not any(c in h for h in heard for c in ",?.")  # ASR-like words, no punctuation
+    out = asyncio.run(agent.act(t, [Frame("tool.result", t, ToolResult(calls[0].data.id, "set", "done"))]))
+    said = [f for f in out if f.stream == agent.spec.out]
+    assert said and said[0].t >= 2000 + 500  # after the user's end (2000) and the 500 ms gap
