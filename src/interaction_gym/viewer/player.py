@@ -9,7 +9,8 @@ so the two can be copied or published together.
 
 Audio: a turn with recorded audio (``media``) plays that. A text-only run has none; ``--speak say`` (default) then
 voices each spoken part with the macOS ``say`` voices, fitted to the turn's time slot and cut where the turn was cut,
-and the page labels the track as a preview: it is not what an audio agent would have heard. Needs ``ffmpeg``.
+and the page labels the track as a preview: it is not what an audio agent would have heard. Needs ffmpeg (``$IG_FFMPEG``,
+the PATH, or imageio-ffmpeg's).
 """
 
 from __future__ import annotations
@@ -18,6 +19,7 @@ import argparse
 import hashlib
 import html
 import json
+import os
 import shutil
 import subprocess
 import tempfile
@@ -27,13 +29,25 @@ from pathlib import Path
 import numpy as np
 
 TEMPLATE = Path(__file__).with_name("player.html")
+
+
+def _ffmpeg() -> str:
+    """``$IG_FFMPEG``, else ``ffmpeg`` on the PATH, else imageio-ffmpeg's binary (hosts without ffmpeg, e.g. Isambard)."""
+    exe = os.environ.get("IG_FFMPEG") or shutil.which("ffmpeg")
+    if exe:
+        return exe
+    import imageio_ffmpeg
+    return imageio_ffmpeg.get_ffmpeg_exe()
+
+
+FFMPEG = _ffmpeg
 SR = 16000
 VOICES = {"user": "Samantha", "agent": "Daniel"}
 PEAK_MS = 100
 
 
 def _decode(src: str | Path, start_ms: int = 0, end_ms: int | None = None) -> np.ndarray:
-    cmd = ["ffmpeg", "-v", "error", "-ss", f"{start_ms / 1000:.3f}"]
+    cmd = [FFMPEG(), "-v", "error", "-ss", f"{start_ms / 1000:.3f}"]
     if end_ms is not None:
         cmd += ["-to", f"{end_ms / 1000:.3f}"]
     cmd += ["-i", str(src), "-f", "f32le", "-ac", "1", "-ar", str(SR), "-"]
@@ -92,7 +106,7 @@ def _audio(ep: dict, root: Path, out: Path, speak: str, tmp: Path) -> dict:
     peak = float(np.abs(mix).max() or 1)
     if peak > 0.98:
         mix *= 0.98 / peak
-    subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "f32le", "-ar", str(SR), "-ac", "1", "-i", "-",
+    subprocess.run([FFMPEG(), "-v", "error", "-y", "-f", "f32le", "-ar", str(SR), "-ac", "1", "-i", "-",
                     "-c:a", "libmp3lame", "-b:a", "48k", str(out)], input=mix.tobytes(), check=True)
     hop = SR * PEAK_MS // 1000
     env = np.abs(mix[: len(mix) // hop * hop]).reshape(-1, hop).max(1)
@@ -101,12 +115,13 @@ def _audio(ep: dict, root: Path, out: Path, speak: str, tmp: Path) -> dict:
             "peaks": [round(float(x), 2) for x in env]}
 
 
-def _frame(src: Path, dst_dir: Path) -> str:
-    """The frame as a JPEG named by its content (the same picture is written once)."""
+def _frame(src: Path, dst_dir: Path, width: int | None = None) -> str:
+    """The frame as a JPEG named by its content (the same picture is written once); ``width``: scaled down to it."""
     name = src.stem[:16] + ".jpg"
     dst = dst_dir / name
     if not dst.exists():
-        subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(src), "-q:v", "4", str(dst)], check=True)
+        scale = ["-vf", f"scale='min({width},iw)':-2"] if width else []
+        subprocess.run([FFMPEG(), "-v", "error", "-y", "-i", str(src), *scale, "-q:v", "4", str(dst)], check=True)
     return name
 
 
@@ -115,7 +130,7 @@ def _short(x, n: int) -> str:
     return s if len(s) <= n else s[:n] + " …"
 
 
-def episode_view(ep: dict, root: Path, media_dir: Path, note: str | None, speak: str, tmp: Path) -> dict:
+def episode_view(ep: dict, root: Path, media_dir: Path, note: str | None, speak: str, tmp: Path, width: int | None = None) -> dict:
     m = ep["meta"]
     eid = m["episode_id"]
     turns, calls = [], []
@@ -131,7 +146,7 @@ def episode_view(ep: dict, root: Path, media_dir: Path, note: str | None, speak:
     for v in ep.get("video") or []:
         img = (v.get("image") or {}).get("uri")
         if img:
-            frames.append({"t": v["t"], "img": _frame(root / img, media_dir), "note": v.get("note") or "", "stream": v["stream"]})
+            frames.append({"t": v["t"], "img": _frame(root / img, media_dir, width), "note": v.get("note") or "", "stream": v["stream"]})
     cua = m.get("cua") or {}
     spec = {(c["kind"], c["at_ms"]): c for c in (m.get("task") or {}).get("scenario", {}).get("screen_cues") or []}
     cues = []
@@ -153,7 +168,7 @@ def episode_view(ep: dict, root: Path, media_dir: Path, note: str | None, speak:
             "audio": audio_name, "audio_kind": audio["kind"], "peaks": audio["peaks"], "peak_ms": PEAK_MS}
 
 
-def build(run: str | Path, speak: str = "say", only: list[str] | None = None, title: str | None = None) -> Path:
+def build(run: str | Path, speak: str = "say", only: list[str] | None = None, title: str | None = None, width: int | None = None) -> Path:
     run = Path(run)
     media_dir = run / "player_media"
     media_dir.mkdir(exist_ok=True)
@@ -163,7 +178,7 @@ def build(run: str | Path, speak: str = "say", only: list[str] | None = None, ti
         eps = [e for e in eps if e["meta"]["episode_id"] in only]
     tmp = Path(tempfile.mkdtemp(prefix="ig_player_"))
     try:
-        views = [episode_view(e, Path(e["meta"].get("media_root") or run), media_dir, notes.get(e["meta"]["episode_id"]), speak, tmp)
+        views = [episode_view(e, Path(e["meta"].get("media_root") or run), media_dir, notes.get(e["meta"]["episode_id"]), speak, tmp, width)
                  for e in eps]
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
@@ -180,8 +195,9 @@ def main() -> None:
     p.add_argument("--speak", choices=["say", "none"], default="say", help="voice text-only turns with macOS say")
     p.add_argument("--only", nargs="*", help="episode ids to include")
     p.add_argument("--title")
+    p.add_argument("--frame-width", type=int, help="scale the screen frames down to this width (smaller to copy and publish)")
     a = p.parse_args()
-    print(build(a.run, a.speak, a.only, a.title))
+    print(build(a.run, a.speak, a.only, a.title, a.frame_width))
 
 
 if __name__ == "__main__":

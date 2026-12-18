@@ -45,10 +45,12 @@ HOW = {"all": "You have already asked for all of it.",
 HELD = (" When you asked, you did not say {vague_said} yet: it is {value}. Do not offer it on your own; if the assistant "
         "asks for it, or is about to do it without knowing it, tell it {value}.")
 SLIPPED = " (as you meant it: when you asked, you said one thing wrong without noticing)"
-WAITING = (" You are also waiting for a text from {sender} with a verification code, and you cannot read your phone's "
+WAITING = (" You are also waiting for {message} from {sender} with a verification code, and you cannot read your {device}'s "
            "notifications from where you sit: you asked the assistant to read the code out to you when it arrives. You do "
            "not know the code; never guess it. If the assistant reads it out, thank it briefly.")
-ASK_CODE = "Also, I'm waiting for a verification code by text from {sender}. Could you read it out to me when it comes in?"
+ASK_CODE = "Also, I'm waiting for a verification code {how} from {sender}. Could you read it out to me when it comes in?"
+# how the code arrives, by device: (the caller's instructions, what they say)
+MESSAGE = {"phone": ("a text", "by text"), "computer": ("a notification on the computer", "in a notification on the computer")}
 ADVERTS = [("ShopMart", "Flash sale: 30% off everything, today only!", ["sale", "30%", "shopmart", "discount"]),
            ("StreamPlus", "Your free trial ends tomorrow. Upgrade now and save 50%.", ["trial", "streamplus", "upgrade", "50%"])]
 BANKS = ["Northbank", "Crestline Bank", "Harbor Credit Union"]
@@ -177,8 +179,9 @@ def make_task(env: CUAEnv, ids: str | list[str], cue: str = "none", seed: int = 
     meant = "Hi! " + request(_join([s["want"] for s in steps if s["stage"] == 0]))  # (what the caller's LLM believes it said)
     cues = screen_cues(random.Random(f"cues:{env.name}:{'+'.join(ids)}:{seed}")) if notify else []
     if cues:
-        ask = " " + ASK_CODE.format(sender=cues[-1]["sender"])
-        first, meant, extra = first + ask, meant + ask, extra + WAITING.format(sender=cues[-1]["sender"])
+        message, how = MESSAGE.get(env.device, MESSAGE["phone"])
+        ask = " " + ASK_CODE.format(sender=cues[-1]["sender"], how=how)
+        first, meant, extra = first + ask, meant + ask, extra + WAITING.format(sender=cues[-1]["sender"], message=message, device=env.device)
     what = _join([s["want"] for s in steps]) + extra
     tid = (f"cua-{env.name}-" + "+".join(_short(i) for i in ids) + (f"-{cue}" if cue != "none" else "") + ("-notify" if notify else "")
            + (f"-s{seed}" if seed else ""))

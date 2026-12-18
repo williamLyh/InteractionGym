@@ -291,6 +291,19 @@ class OSWorld(CUAEnv):
     def irreversible(self, h, name, args, obs):
         return False
 
+    def snapshot(self, h):
+        """The screen only (the in-guest server's screenshot): the element table the agent's coordinates come from stays
+        the last action's."""
+        return h["env"].controller.get_screenshot()
+
+    def notify(self, h, sender, number, text):
+        """A desktop notification (``notify-send`` as the desktop user; the in-guest server runs with its display and
+        session bus). GNOME shows it as a banner at the top of the screen and keeps it there while nobody touches the
+        machine: it goes a few seconds after the next mouse or keyboard input (probed 2026-12-18 on the ARM image: still
+        up after 12 s idle and after a 10 s pause)."""
+        r = h["env"].controller.run_bash_script(f"notify-send -a {shlex.quote(sender)} {shlex.quote(sender)} {shlex.quote(text)}", timeout=10)
+        return bool(r) and r.get("returncode") == 0
+
     def pause(self, h):
         """QMP ``stop``: the VM's vCPUs stop. Under KVM on aarch64 QEMU also stops the guest's virtual counter while the
         VM is stopped (``kvm-adjvtime``, on by default for ``virt``), so the guest's clock holds too."""

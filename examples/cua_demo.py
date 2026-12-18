@@ -17,8 +17,9 @@ unless ``--native``). ``--clock``, IG's two modes:
   machine runs as long as the simulated time (paused only while the caller and the checks are computed, which belong
   to the simulator).
 - ``data`` (data simulation): the assistant may stop simulated time to generate what it needs. Every round takes
-  ``--llm-ms`` (0: none) and every action ``--action-ms``, whatever they took; the machine still runs only as long as
-  the simulated time (reproducible, independent of the agent's speed).
+  ``--llm-ms`` (0: none) and every action ``--action-ms``, whatever they took (``--action-ms measured``: as long as it
+  took on the machine); the machine still runs only as long as the simulated time (reproducible, independent of the
+  agent's speed) — exactly so only on a machine that can be paused (OSWorld's VM; not AndroidWorld's emulator).
 - ``free``: neither; fixed ``--llm-ms`` / ``--action-ms`` while the machine runs in real time (the first live calls).
 """
 
@@ -127,7 +128,8 @@ async def main():
     ap.add_argument("--notify", action="store_true", help="events on the screen: an advert, then a code the caller waits for")
     ap.add_argument("--llm-ms", type=int, default=800)
     ap.add_argument("--look-ms", type=int, default=1000)
-    ap.add_argument("--action-ms", type=int, default=600)
+    ap.add_argument("--action-ms", type=lambda x: x if x == "measured" else int(x), default=600,
+                    help="simulated time per action on the data / free clocks; 'measured': as long as it took on the machine")
     ap.add_argument("--max-rounds", type=int, default=40)
     ap.add_argument("--max-s", type=int, default=240)
     args = ap.parse_args()
