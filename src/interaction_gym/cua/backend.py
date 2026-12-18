@@ -77,10 +77,11 @@ class CUABackend(ToolBackend):
     few hundred ms a check per action would run the machine well ahead of the simulated time."""
 
     def __init__(self, adapter: CUAEnv, text: bool = True, check_every: int = 1, max_text: int = 6000, clock: str = "free",
-                 check_ms: int | None = None):
+                 check_ms: int | None = None, recheck_ms: int | None = None):
         assert clock in ("free", "lockstep"), clock
         self.adapter, self.text, self.check_every, self.max_text, self.clock_mode = adapter, text, check_every, max_text, clock
-        self.check_ms = check_ms
+        self.check_ms, self.recheck_ms = check_ms, recheck_ms  # recheck: also check this often with nobody acting (an app
+        # may write its state a few seconds after the change: Chrome saves its preferences late)
         self.name = adapter.name
         self.description = f"The caller's {adapter.device}"
 
@@ -170,7 +171,8 @@ class CUABackend(ToolBackend):
         for c in st["cues"]:
             if "shown" not in c and c["at_ms"] <= t:
                 c["shown"] = t if await h.run(self.adapter.notify, h.h, c["sender"], c.get("number", ""), c["text"]) else None
-        if st.get("unchecked") and (self.check_ms is None or t - st.get("checked_t", -10**9) >= self.check_ms):
+        since = t - st.get("checked_t", -10**9)
+        if (st.get("unchecked") and (self.check_ms is None or since >= self.check_ms)) or (self.recheck_ms and since >= self.recheck_ms):
             await h.run(self._check_now, st)
         png = await h.run(self.adapter.snapshot, h.h)
         if png is not None:  # (the text, and what the agent's actions refer to, stay the last action's)
@@ -206,14 +208,15 @@ class CUABackend(ToolBackend):
             st["h"] = None
 
 
-def tool_world(adapter: CUAEnv, latency_ms=600, refresh_ms: int | None = None, **kw) -> ToolWorld:
+def tool_world(adapter: CUAEnv, latency_ms=600, refresh_ms: int | None = None, quiet_ms: int | None = 15_000, **kw) -> ToolWorld:
     """The machine on the shared screen: the agent's actions one after the other (one pair of hands), each taking
     ``latency_ms`` of simulated time (``"measured"``: as long as it took on the machine); every change of the picture
     goes to ``video.SCREEN`` with the checker's view; ``refresh_ms``: the screen is also taken that often while nobody
-    acts (and when a screen cue is due), so what happens on its own shows. ``kw``: ``CUABackend``'s (e.g.
-    ``clock="lockstep"``)."""
+    acts (and when a screen cue is due), so what happens on its own shows, until ``quiet_ms`` without activity (None:
+    for the whole call — the screen as a continuous stream; cheap when the adapter's ``snapshot`` costs the machine
+    nothing, e.g. OSWorld's screendump). ``kw``: ``CUABackend``'s (e.g. ``clock="lockstep"``)."""
     return ToolWorld({adapter.name: CUABackend(adapter, **kw)}, latency_ms=latency_ms, screen=SCREEN, serial=("agent",),
-                     refresh_ms=refresh_ms)
+                     refresh_ms=refresh_ms, quiet_ms=quiet_ms)
 
 
 def backend_state(env, node: str = "tools") -> dict:

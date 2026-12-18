@@ -157,7 +157,7 @@ class ToolWorld(Node):
 
     def __init__(self, backends: ToolBackend | dict[str, ToolBackend], latency_ms: int | str | Callable[[ToolCall], int] = 0,
                  callers=("agent", "user"), mode: str = "all", screen: str | None = None, serial=(),
-                 refresh_ms: int | None = None, quiet_ms: int = 15_000):
+                 refresh_ms: int | None = None, quiet_ms: int | None = 15_000):
         if isinstance(backends, ToolBackend):
             backends = {backends.name: backends}
         assert mode in ("all", "discover"), mode
@@ -291,7 +291,7 @@ class ToolWorld(Node):
             return None
         times = [max(e, t + 1 if e > t else t + self.refresh_ms) for svc, b in self.backends.items()
                  if (e := b.next_event(state["services"][svc])) is not None]  # (one held up by a running call: the next refresh)
-        if t - state.get("active", 0) < self.quiet_ms:
+        if self.quiet_ms is None or t - state.get("active", 0) < self.quiet_ms:
             times.append(t + self.refresh_ms)
         return min(times) if times else None
 

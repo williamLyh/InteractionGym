@@ -87,7 +87,8 @@ async def run(env_, tid, cue, seed, args, llm, vlm, tts, media):
         user = cua.CUACaller(cua.CUASource(llm), voice=voice, timing=TurnTaking(respond_after_ms=600, nudge_after_ms=15000))
     real = args.clock == "eval"
     world = cua.tool_world(env_, latency_ms="measured" if real else args.action_ms, clock="free" if args.clock == "free" else "lockstep",
-                           refresh_ms=args.refresh_ms or (round(1000 / args.fps) if args.fps else None), check_ms=args.check_ms)
+                           refresh_ms=args.refresh_ms or (round(1000 / args.fps) if args.fps else None), check_ms=args.check_ms, recheck_ms=args.recheck_ms,
+                           quiet_ms=None if args.stream else 15_000)
     sim = Env({"user": user, "tools": world}, spec, max_ms=args.max_s * 1000)
     if args.max_agent_calls and hasattr(vlm, "max_calls"):  # (the cap is per call: the client is shared by the run)
         vlm.max_calls = vlm.usage.get("requests", 0) + args.max_agent_calls
@@ -124,6 +125,8 @@ async def main():
                     "and a steady assistant voice; needs the TTS (IG_TTS_URL) and clone (IG_CLONE_URL) servers")
     ap.add_argument("--agent-voice", default="aiden")
     ap.add_argument("--speech-rate", type=float, default=1.0, help="say every line this much faster (pitch kept), caller and assistant")
+    ap.add_argument("--recheck-ms", type=int, help="also check the machine this often while nobody acts (simulated ms)")
+    ap.add_argument("--stream", action="store_true", help="take the screen at the agent's rate for the whole call (not only around activity)")
     ap.add_argument("--check-ms", type=int, help="check the machine at most this often (simulated ms); default: after every action")
     ap.add_argument("--narrate", action="store_true", help="say the words that come with tool calls too (default: only what is for the caller)")
     ap.add_argument("--max-frames", type=int, default=6, help="frames per agent call (the stream since its last call)")
