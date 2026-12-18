@@ -49,13 +49,13 @@ def describe(steps: list[dict], view: dict | None) -> str:
     if view is None:
         return "The shared screen shows the start screen."
     lines = []
-    for step, row in zip(steps, view["steps"]):
+    for k, (step, row) in enumerate(zip(steps, view["steps"])):
         if not step.get("asked", True):
             continue
         lines.append(f"- {step['want']}: " + ("done, as you want it" if row["want"] >= 1 else
                                                 "done, but not as you want it" if any(v >= 1 for v in row["variants"].values()) else
                                                 "not shown done yet (the check can lag a few seconds behind the screen)"
-                                                if view.get("recent") else "not done yet"))
+                                                if k in view.get("lagging", ()) else "not done yet"))
     return "The shared screen shows:\n" + "\n".join(lines)
 
 
@@ -134,9 +134,19 @@ class CUACaller(oa.AppUser):
         a = c.get("awaited")
         return a is not None and a["heard_t"] is None and t < a["until"]
 
+    async def step(self, st, t, inbox):
+        st["co"]["agent_t0"] = sorted(s.t0 for s in st["agent"].values())  # (for _see: when the agent spoke)
+        return await super().step(st, t, inbox)
+
     def _see(self, c, t, view):
-        # (the agent acted in the last few seconds: a step not shown done may only be the check lagging)
-        view = {**view, "recent": t - c.get("acted_t", -10**9) < self.lag_ms}
+        # a step not shown done may only be the check lagging until lag_ms after the agent first spoke since it was asked
+        lagging = set()
+        for k, s in enumerate(c["steps"]):
+            asked_t = 0 if s["stage"] == 0 else next((a["t"] for a in c["asks"] if a["stage"] == s["stage"]), None)
+            spoke = next((x for x in c.get("agent_t0", ()) if asked_t is not None and x > asked_t), None)
+            if asked_t is not None and (spoke is None or t - spoke < self.lag_ms):
+                lagging.add(k)
+        view = {**view, "lagging": lagging}
         super()._see(c, t, view)
         if c["all_done_t"] is not None and self._waiting(c, t):
             c["extra"] = "\n\n" + STILL_WAITING

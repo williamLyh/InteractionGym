@@ -466,3 +466,18 @@ def test_requests_read_naturally():
     assert request("Please help me set the line length to 50 in VS Code.") == "Could you set the line length to 50 in VS Code?"
     assert request('I have a directory named "a". Can you help me change its name into "b"?') == 'I have a directory named "a". Can you help me change its name into "b"?'
     assert request("I want to set my current time zone to UTC+0. Can you help me?") == "I want to set my current time zone to UTC+0. Can you help me?"
+
+
+def test_a_step_counts_as_lagging_only_shortly_after_the_agent_reported_on_it():
+    import random
+    tk = cua.make_task(ToyPhone(), ["add_contact", "alarm"], "staged")
+    user = cua.CUACaller(cua.CUASource(CallerLLM()), lag_ms=10_000)
+    st = user.init_state(tk, random.Random(0))
+    c = st["co"]
+    c["steps"][1]["asked"] = True
+    c["asks"] = [{"t": 20_000, "stage": 1}]
+    c["agent_t0"] = [12_000, 27_000]  # (its report on the first step, then on the second)
+    view = {"steps": [{"want": 0.0, "variants": {}}, {"want": 0.0, "variants": {}}], "ended": False}
+    user._see(c, 30_000, view)
+    assert c["view"]["lagging"] == {1}  # (the first was reported 18 s ago: not done, not lagging)
+    assert "add a contact named Alice Smith with the phone number 555-0101: not done yet" in cua.CheckEyes.describe(c["steps"], c["view"])
