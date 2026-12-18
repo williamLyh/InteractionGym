@@ -98,3 +98,15 @@ showed); all 6 checker fail — Qwen4 wrote both coordinates into `x` ("73, 940"
 (the adapter now reads them). AndroidWorld's emulator cannot be held: `avd stop` does not stop the guest clock on
 macOS, and Google no longer publishes a Linux arm64 emulator (last CI build 13278466 purged) — data mode on AW drifts
 (224 s in a voiced call); use OSWorld for data simulation.
+
+### Harder OSWorld tasks: Qwen4 vs gpt-6.1-terra (2026-12-18)
+
+Same setup (data clock, VM paused by QMP, Qwen4 caller with cloned voices, 1 fps stream, notifications, `coords=norm1000`,
+quiet agent): VS Code add ctrl+j / remove ctrl+f, terminal `<br/>` append, VLC max volume × as written / withheld /
+misspoke. Qwen4-35B-A3B (job 9558216, 1.9 GPU-h): 0/6 — loops (47 scrolls, 25 identical drags, 41 identical
+clicks) and key combos typed as text (`type("ctrl+u")` 112 times); 1/6 codes read, one refusal to read a
+verification code. gpt-6.1-terra as the agent (Responses API, effort low; job 9561770 for caller/voices/VM): **5/6
+pass** (only "remove ctrl+f" fails), withheld: asked for the value; misspoke: corrected by the caller; codes read in
+5/6 (4–13 s after showing, one at 263 s); machine ahead ≤ 2.8 s. API: 242 requests, 2.14 M input / 6.5 k output
+tokens ≈ $2.2 at $1 / $5 per M (no cache hits reported). The caller (Qwen4) is now the weak side: repeated "I'm still
+here, just waiting", once doubted the notification.

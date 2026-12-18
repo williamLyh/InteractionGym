@@ -268,7 +268,7 @@ function select(i) {
     else c.push(q.mentioned_t != null ? '<span class="chip bad">提到了广告</span>' : '<span class="chip ok">没理会广告</span>');
   });
   c.push(`<span class="chip">${ep.calls.length} 次工具调用</span>`, `<span class="chip">${ep.rounds.length} 轮思考</span>`, `<span class="chip">时长 ${sec(ep.dur)} s</span>`);
-  if (ep.clock && ep.clock.mode) c.push(`<span class="chip">时钟 ${ep.clock.mode === 'lockstep' ? 'eval（不暂停）' : esc(ep.clock.mode)}${ep.clock.max_ahead_ms != null ? ` · 机器最多超前 ${sec(ep.clock.max_ahead_ms)} s` : ''}</span>`);
+  if (ep.clock && ep.clock.mode) c.push(`<span class="chip">${ep.clock.mode === 'lockstep' ? '机器与仿真时间锁步' : '机器时钟 ' + esc(ep.clock.mode)}${ep.clock.max_ahead_ms != null ? ` · 机器最多超前 ${sec(ep.clock.max_ahead_ms)} s` : ''}</span>`);
   $('chips').innerHTML = c.join('');
   $('tdur').textContent = sec(ep.dur);
   $('anote').textContent = AUDIO_NOTE[ep.audio_kind] || '';
