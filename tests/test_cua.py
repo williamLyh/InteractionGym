@@ -242,6 +242,14 @@ def test_the_callers_takes_the_agents_word_when_the_screen_lags():
     assert len(a) == 1 and a[0]["how"] == "after+trusted report" and a[0]["t"] >= report.end + 3000, a
 
 
+def test_a_planned_cut_in_comes_on_hearing_the_report_before_the_screen_shows_it():
+    env, tk = planned("over", (2000, 2000), early_report=True)
+    a = cua.evaluate(env, tk)["asks"]
+    report = min(env.sim.states["user"]["agent"].values(), key=lambda s: s.t0)
+    assert len(a) == 1 and a[0]["how"] == "over" and a[0]["barge_in"], a
+    assert a[0]["t"] < report.end and a[0]["t"] - report.t0 <= 0.6 * (report.end - report.t0) + 200, (a, report)  # (a short report: sooner)
+
+
 def test_caller_waits_for_the_answer_before_hanging_up():
     tk = cua.make_task(ToyPhone(), "alarm")
     user = cua.CUACaller(cua.CUASource(CallerLLM()), plan={"after": 1.0}, idle_ms=2000)

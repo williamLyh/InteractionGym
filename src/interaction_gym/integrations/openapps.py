@@ -682,11 +682,13 @@ class AppUser(co.CoUser):
         nxt = [s["stage"] for s in c["steps"] if not s["asked"]]
         if not nxt or c["note"] is not None:
             return
-        if c["shown_t"] is None and c["next_at"] is None:
-            since = max((a["t"] for a in c["asks"]), default=0)
-            said = [a for a in st["agent"].values() if a.t0 > since and a.end <= t]
-            if said:
-                c["next_at"] = max(a.end for a in said) + self.trust_ms
+        report = self._report(st, self._latest(st["agent"], t))
+        if report is not None:
+            plan = c["plans"][min(nxt)]
+            if plan["mode"] in ("over", "working") and report.active(t):  # a planned cut-in on the report
+                c["next_at"] = min(c["next_at"] or 10**12, self._cut(plan, report))
+            elif c["shown_t"] is None and c["next_at"] is None and report.end <= t:
+                c["next_at"] = report.end + self.trust_ms
         if c.get("work_for") == min(nxt) or c["plans"][min(nxt)]["mode"] != "working":
             return
         end = c.get("ask_end")
@@ -784,35 +786,43 @@ class AppUser(co.CoUser):
         if c["note"] is not None:  # told to ask, and no reply came: they say it now
             how = c["note"]["how"]
             return await self._ask(st, t, how if how.endswith("+unprompted") else how + "+unprompted", now=True, talking=talking)
-        stage = min(s["stage"] for s in c["steps"] if not s["asked"])
-        plan = c["plans"][stage]
-        since = max((a["t"] for a in c["asks"]), default=0)
-        report = agent if agent is not None and agent.t0 > since else None
-        if c["shown_t"] is None:  # not shown done: a "working" plan at its time, or the agent's word taken for it
-            if c["work_at"] is not None and t >= c["work_at"]:
-                c["work_at"] = None
-                return await self._ask(st, t, "working", now=True, talking=talking)
-            if talking:
-                c["next_at"] = agent.end + self.trust_ms
+        plan = c["plans"][min(s["stage"] for s in c["steps"] if not s["asked"])]
+        report = self._report(st, agent)
+        if c["work_at"] is not None and t >= c["work_at"] and c["shown_t"] is None:
+            c["work_at"] = None
+            return await self._ask(st, t, "working", now=True, talking=talking)
+        if plan["mode"] in ("over", "working") and report is not None and talking:  # cut into the report on hearing it
+            cut = self._cut(plan, report)
+            if t >= cut:
+                return await self._ask(st, t, "over", now=True, talking=True)
+            c["next_at"] = cut
+            return [], cut
+        if c["shown_t"] is None:  # not shown done (a check can lag): the agent's word taken for it
+            if report is None:
+                return [], None
+            if talking or t < report.end + self.trust_ms:
+                c["next_at"] = report.end + self.trust_ms
                 return [], c["next_at"]
             return await self._ask(st, t, "after+trusted report", now=True)
-        mode = "over" if plan["mode"] == "working" else plan["mode"]
-        if mode == "over":
-            if report is not None and talking:
-                cut = report.t0 + (plan["ms"] if plan["mode"] == "over" else self.plan.get("over_ms", (0, 0))[0])
-                if t >= cut:
-                    return await self._ask(st, t, "over", now=True, talking=True)
-                c["next_at"] = cut
-                return [], cut
-            if report is None and t < c["shown_t"] + self.idle_ms:  # the report has not started: look again shortly
-                c["next_at"] = t + 200
-                return [], c["next_at"]
         # "after": the caller's reply to the report carries it; said now if the report is over (or never came)
         if report is not None and talking:
             return await self._ask(st, t, "after", now=False)
         if report is None and t < c["shown_t"] + self.idle_ms:
             return await self._ask(st, t, "after", now=False)
         return await self._ask(st, t, "after" if report is not None else "after+silent agent", now=True)
+
+    def _report(self, st, agent):
+        """The agent's latest line if it came after the caller's own latest line and is not a question (a cut-in or a
+        next request answers what the agent said, never what the caller is still waiting to hear back on)."""
+        mine = self._mine(st)
+        since = max([a["t"] for a in st["co"]["asks"]] + [mine.t0 if mine is not None else 0])
+        if agent is None or agent.t0 <= since or (agent.text or "").rstrip().endswith("?"):
+            return None
+        return agent
+
+    def _cut(self, plan, seg) -> int:
+        ms = plan["ms"] if plan["mode"] == "over" else self.plan.get("over_ms", (0, 0))[0]
+        return seg.t0 + min(ms, max(300, round((seg.end - seg.t0) * 0.6)))  # (a short report is cut in on sooner)
 
 
 # ---------------------------------------------------------------- evaluation

@@ -39,7 +39,8 @@ USER = (
     "reply with exactly [silent]. If it asks you to confirm something that matches what you want, say yes in a few words. "
     "Talk the way people talk on the phone: casual, short, with contractions; one or two short sentences. Do not reuse "
     "an opening or a phrase you have already said in this call. Never end the call straight after asking something: "
-    "wait for the answer first. Once everything you want is done on the screen, end the call briefly, in your own words."
+    "wait for the answer first. Never ask again for something you have already asked for, and do not ask the assistant to "
+    "double-check what it says it has done unless the screen clearly shows otherwise. Once everything you want is done on the screen, end the call briefly, in your own words."
 )
 HOW = {"all": "You have already asked for all of it.",
        "staged": ("You ask for these one at a time: you have asked for the first. Do not bring up the later ones until a "

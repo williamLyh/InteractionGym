@@ -54,7 +54,7 @@ def describe(steps: list[dict], view: dict | None) -> str:
             continue
         lines.append(f"- {step['want']}: " + ("done, as you want it" if row["want"] >= 1 else
                                                 "done, but not as you want it" if any(v >= 1 for v in row["variants"].values()) else
-                                                "not done yet"))
+                                                "not shown done yet (the check can lag a few seconds behind the screen)"))
     return "The shared screen shows:\n" + "\n".join(lines)
 
 
