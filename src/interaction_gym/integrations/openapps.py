@@ -631,7 +631,7 @@ class AppUser(co.CoUser):
         c["stage"], c["next_at"], c["all_done_t"], c["asks"] = 0, None, None, []
         c["plans"], c["note"], c["shown_t"], c["work_at"] = {}, None, None, None
         if self.plan:
-            r = random.Random(rng.random())
+            r = random.Random(f"{task.id}:{rng.random()}")  # (per task: calls run with the same seed differ)
             p = self.plan
             for k in sorted({s["stage"] for s in c["steps"]} - {0}):
                 w = [p.get(m, 0.0) for m in ("after", "over", "working")]
