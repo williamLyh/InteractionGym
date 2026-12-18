@@ -378,3 +378,4 @@ def test_quiet_keeps_only_what_is_for_the_caller():
     assert quiet("I'll open the Command Palette. Let me click on it.") == ""
     assert quiet("I can see the menu is open. Your Northbank code is 909022.") == "Your Northbank code is 909022."
     assert quiet("I'll fill it in. What name should I use?") == "What name should I use?"
+    assert quiet("Great! I can see the notification: the code is 740592.") == "I can see the notification: the code is 740592."

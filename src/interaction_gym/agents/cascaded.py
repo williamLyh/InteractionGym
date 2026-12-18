@@ -40,7 +40,7 @@ from array import array
 from dataclasses import dataclass, replace
 
 from ..audio import Audio
-from ..clients import OPENAI_URL, _client_http, _count_tokens, _post, openai_chat_payload, openai_post
+from ..clients import OPENAI_URL, _client_http, _count, _count_tokens, _post, openai_chat_payload, openai_post
 from ..core import SESSION, AgentSpec, Frame, Segment, Session
 from ..tools import CALL, ToolCall, ToolResult
 
@@ -124,8 +124,12 @@ class ToolChat:
 
     def __init__(self, base_url: str, model: str, native: bool = False, *, api_key_env: str | None = None,
                  api: str | None = None, retries: int | None = None, timeout: float = 180, reasoning_tokens: int = 2048,
-                 **defaults):
-        self.url = base_url.rstrip("/") + "/chat/completions"
+                 responses: bool = False, effort: str | None = None, **defaults):
+        """``responses``: OpenAI's Responses API instead of chat completions (models that take function tools only
+        there, e.g. gpt-6-astra: its reasoning cannot be turned off, and chat completions refuse tools with reasoning);
+        ``effort``: its reasoning effort."""
+        self.responses, self.effort = responses, effort
+        self.url = base_url.rstrip("/") + ("/responses" if responses else "/chat/completions")
         self.model, self.defaults = model, defaults
         _client_http(self, base_url, api, api_key_env, retries)
         self.native = native or self.api == "openai"  # the hosted API calls tools natively; it renders no template
@@ -138,7 +142,57 @@ class ToolChat:
     def _post(self, payload: dict) -> dict:
         return json.loads(_post(self.url, payload, self.api_key, self.timeout, self.retries))
 
+    @staticmethod
+    def _responses_input(messages: list[dict]) -> tuple[str | None, list[dict]]:
+        """Chat messages as Responses API input items (the system message becomes ``instructions``)."""
+        instructions, items = None, []
+        for m in messages:
+            role, content = m["role"], m.get("content")
+            if role == "system":
+                instructions = content if instructions is None else instructions + "\n\n" + content
+            elif role == "tool":
+                items.append({"type": "function_call_output", "call_id": m["tool_call_id"], "output": content or ""})
+            elif role == "assistant":
+                if content:
+                    items.append({"role": "assistant", "content": content})
+                for c in m.get("tool_calls") or []:
+                    items.append({"type": "function_call", "call_id": c["id"], "name": c["function"]["name"],
+                                  "arguments": c["function"].get("arguments") or "{}"})
+            else:
+                if isinstance(content, list):
+                    content = [{"type": "input_text", "text": p["text"]} if p.get("type") == "text"
+                               else {"type": "input_image", "image_url": p["image_url"]["url"]} for p in content]
+                items.append({"role": role, "content": content})
+        return instructions, items
+
+    async def _complete_responses(self, messages: list[dict], tools: list[dict], **kw) -> dict:
+        instructions, items = self._responses_input(messages)
+        payload = {"model": self.model, "input": items, **kw}
+        if instructions:
+            payload["instructions"] = instructions
+        if self.effort:
+            payload["reasoning"] = {"effort": self.effort}
+        if tools:
+            payload["tools"] = [{"type": "function", "name": t["function"]["name"], "description": t["function"].get("description", ""),
+                                 "parameters": t["function"].get("parameters") or {"type": "object", "properties": {}}} for t in tools]
+        t0 = time.monotonic()
+        out = await asyncio.to_thread(self._post, payload)
+        wall = round((time.monotonic() - t0) * 1000)
+        u = out.get("usage") or {}
+        _count(self.usage, prompt_tokens=u.get("input_tokens", 0), completion_tokens=u.get("output_tokens", 0),
+               cached_tokens=(u.get("input_tokens_details") or {}).get("cached_tokens", 0),
+               reasoning_tokens=(u.get("output_tokens_details") or {}).get("reasoning_tokens", 0))
+        content, calls = "", []
+        for o in out.get("output") or []:
+            if o.get("type") == "function_call":
+                calls.append({"name": o["name"], "arguments": json.loads(o.get("arguments") or "{}")})
+            elif o.get("type") == "message":
+                content += "".join(c.get("text", "") for c in o.get("content") or [] if c.get("type") == "output_text")
+        return {"content": content.strip(), "tool_calls": calls, "completion_tokens": u.get("output_tokens", 0), "wall_ms": wall}
+
     async def complete(self, messages: list[dict], tools: list[dict], **kw) -> dict:
+        if self.responses:
+            return await self._complete_responses(messages, tools, **kw)
         payload = {"model": self.model, "messages": messages, **self.defaults, **kw}
         if tools:
             payload.update(tools=tools, tool_choice="auto" if self.native else "none")
@@ -161,6 +215,7 @@ class ToolChat:
 
     def describe(self) -> dict:
         return {"model": self.model, **({"provider": "openai"} if self.api == "openai" else {}),
+                **({"api": "responses", "effort": self.effort} if self.responses else {}),
                 "tool_calls": "native" if self.native else "prompted (template-rendered, parsed from text)",
                 **({"params": self.defaults} if self.defaults else {}),
                 **({"not_sent": sorted(self.dropped)} if self.dropped else {})}

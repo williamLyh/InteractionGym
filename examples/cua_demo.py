@@ -122,6 +122,9 @@ async def main():
     ap.add_argument("--narrate", action="store_true", help="say the words that come with tool calls too (default: only what is for the caller)")
     ap.add_argument("--max-frames", type=int, default=6, help="frames per agent call (the stream since its last call)")
     ap.add_argument("--native", action="store_true", help="the VLM server parses tool calls itself")
+    ap.add_argument("--vlm-responses", action="store_true", help="the agent on OpenAI's Responses API (IG_VLM_URL=https://api.openai.com/v1, "
+                    "IG_VLM_MODEL e.g. gpt-6-astra; key in $OPENAI_API_KEY)")
+    ap.add_argument("--vlm-effort", default="low", help="its reasoning effort (with --vlm-responses)")
     ap.add_argument("--out", type=Path)
     ap.add_argument("--clock", choices=("eval", "data", "free"), default="eval")
     ap.add_argument("--fps", type=float, help="the agent sees the screen at this rate (AgentSpec.video); default: each change")
@@ -139,7 +142,8 @@ async def main():
         kw["url"] = args.url
     env_ = cua.get(args.env, **kw)
     llm = OpenAIChat(LLM_URL, LLM_MODEL, max_tokens=150, temperature=0.7)
-    vlm = ToolChat(VLM_URL, VLM_MODEL, native=args.native, max_tokens=500, temperature=0)
+    vlm = (ToolChat(VLM_URL, VLM_MODEL, native=True, responses=True, effort=args.vlm_effort) if args.vlm_responses  # e.g. gpt-6-astra
+           else ToolChat(VLM_URL, VLM_MODEL, native=args.native, max_tokens=500, temperature=0))
     tts = OpenAISpeech(TTS_URL, TTS_MODEL, sr=SR) if args.tts or args.voices else None
     media = MediaStore(args.out) if args.out else None
     eps, notes = [], {}
@@ -169,6 +173,7 @@ async def main():
         (args.out / "notes.json").write_text(json.dumps(notes, indent=1))
         export_run(eps, args.out, notes=notes, title=f"CUA calls on {env_.name}")
         print("\nrun:", args.out / "index.html")
+    print("agent model usage:", json.dumps(getattr(vlm, "usage", {})), flush=True)
 
 
 if __name__ == "__main__":

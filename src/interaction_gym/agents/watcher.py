@@ -23,11 +23,21 @@ NARRATION = re.compile(r"^\s*(?:ok(?:ay)?,?\s+|now,?\s+|next,?\s+|first,?\s+|the
                        r"let me|let's|i can see|i see|i'm|i need to|i should|i will now|to do this)\b", re.I)
 
 
+FILLER = re.compile(r"^\s*(?:great|good|perfect|excellent|ok(?:ay)?|alright|done|nice|got it|sure)\s*[.!]*\s*$", re.I)
+
+
 def quiet(text: str) -> str:
     """What is worth saying of the words that came with tool calls: the sentences that are not narration of the agent's
     own work (a question, something the caller asked to be told, a problem)."""
     parts = re.split(r"(?<=[.!?])\s+", text.strip())
-    return " ".join(p for p in parts if p and (p.rstrip().endswith("?") or not NARRATION.match(p))).strip()
+
+    def keep(p: str) -> bool:
+        if p.rstrip().endswith("?") or re.search(r"\d{3,}", p):  # a question; a number worth hearing (a code, a value)
+            return True
+        if FILLER.match(p):  # "Great!", "Perfect!", "Good."
+            return False
+        return not NARRATION.match(p)
+    return " ".join(p for p in parts if p and keep(p)).strip()
 
 
 def _image(png: bytes) -> dict:
