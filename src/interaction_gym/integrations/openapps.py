@@ -652,8 +652,10 @@ class AppUser(co.CoUser):
         nxt = min(s["stage"] for s in c["steps"] if not s["asked"])
         new = [s for s in c["steps"] if s["stage"] == nxt]
         # the next request in the task's own words (an LLM rewording it drops parts: a lost detail is a different task)
-        from ..cua.spoken import bare
-        text = "Great. Next, could you " + _join([bare(s["said"]).rstrip(".?") for s in new if s["said"]]) + "?"
+        from ..cua.spoken import _STATEMENT, bare, request
+        saids = [s["said"] for s in new if s["said"]]
+        text = ("Great. " + " ".join(request(x) for x in saids) if any(_STATEMENT.match(x.strip()) for x in saids)
+                else "Great. Next, could you " + _join([bare(x).rstrip(".?") for x in saids]) + "?")
         frames, wake = await self._speak(st, t, t, UserTurn(text), barge_in=talking, intent="next")
         if frames:
             for s in new:

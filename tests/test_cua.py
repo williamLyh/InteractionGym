@@ -346,3 +346,11 @@ def test_osworld_converts_0_1000_coordinates_to_the_screen():
     assert OSWorld._scaled("(1192, 745)", (1280, 800)) == "(931, 931)"
     env = OSWorld(coords="norm1000")
     assert env.coords == "norm1000" and "0-1000" in env.instructions_text
+
+
+def test_requests_read_naturally():
+    from interaction_gym.cua.spoken import request
+    assert request("Can you make Bing the main search engine?") == "Could you make Bing the main search engine?"
+    assert request("Please help me set the line length to 50 in VS Code.") == "Could you set the line length to 50 in VS Code?"
+    assert request('I have a directory named "a". Can you help me change its name into "b"?') == 'I have a directory named "a". Can you help me change its name into "b"?'
+    assert request("I want to set my current time zone to UTC+0. Can you help me?") == "I want to set my current time zone to UTC+0. Can you help me?"

@@ -208,6 +208,7 @@ async def main():
         export_run(eps, args.out, notes=notes, title=f"CUA calls on {env_.name}")
         print("\nrun:", args.out / "index.html")
     print("agent model usage:", json.dumps(getattr(vlm, "usage", {})), flush=True)
+    print("caller model usage:", json.dumps(getattr(llm, "usage", {})), flush=True)
 
 
 if __name__ == "__main__":

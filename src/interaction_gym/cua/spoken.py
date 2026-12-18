@@ -84,10 +84,19 @@ def bare(said: str) -> str:
     return s[:1].lower() + s[1:] if s[:1].isupper() and not s[:2].isupper() else s
 
 
+# a sentence that does not start with what to do ("I have a directory named ...", "My volume is too low ...")
+_STATEMENT = re.compile(r"^(?:i|i'm|i've|i'd|my|we|our|there|the|it|this|these|lately|recently|sometimes|when|on|in|after|"
+                        r"computer|hey|hi|hello)\b", re.I)
+
+
 def request(said: str) -> str:
     """"Could you ...?" around the first sentence of what the caller asks; further sentences follow as they are
-    ("Could you create a new contact for Ana? Their number is ...")."""
-    parts = re.split(r"(?<=[a-z0-9'\")])[.?]\s+(?=[A-Z])", bare(said), maxsplit=1)
+    ("Could you create a new contact for Ana? Their number is ..."). An instruction that starts by telling the
+    situation ("I have a directory named ... Can you help me rename it ...?") is said as it is."""
+    text = said.strip()
+    if _STATEMENT.match(text):
+        return re.sub(r"\?\s*\.$", "?", text if text.endswith((".", "?", "!")) else text + ".")
+    parts = re.split(r"(?<=[a-z0-9'\")])[.?]\s+(?=[A-Z])", bare(text), maxsplit=1)
     head = "Could you " + parts[0].rstrip(".?") + "?"
     return head + (" " + parts[1].rstrip(".") + "." if len(parts) > 1 else "")
 
