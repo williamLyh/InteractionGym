@@ -38,10 +38,11 @@ from interaction_gym.clients import CloneWithFallback, OpenAIChat, OpenAISpeech
 from interaction_gym.envvars import getenv
 from interaction_gym.integrations import cobrowse as co
 from interaction_gym.media import MediaStore
-from interaction_gym.tools import RESULT
+from interaction_gym.tools import CALL, RESULT
 from interaction_gym.traj import episode, save
 from interaction_gym.soundscape import Soundscape
-from interaction_gym.user import PERSONA, LLMListener, ResponseDelay, TurnTaking, Voice
+from interaction_gym.core import Chunk
+from interaction_gym.user import PERSONA, Behaviors, LLMListener, ResponseDelay, TurnTaking, Voice
 from interaction_gym.video import SCREEN
 
 LLM_URL, LLM_MODEL = getenv("IG_LLM_URL", "http://localhost:8000/v1"), getenv("IG_LLM_MODEL", "Qwen3.8-27B")
@@ -79,9 +80,16 @@ async def run(env_, tid, cue, seed, args, llm, vlm, tts, media):
         # a content-aware reply gap, the persona's surroundings and events, backchannels decided by the LLM
         clone = CloneWithFallback(OpenAISpeech(CLONE_URL, CLONE_MODEL, sr=SR), tts, task.scenario.get("voice", args.caller_voice))
         first = Tempo(tts, args.speech_rate) if args.speech_rate != 1 else tts  # (later turns are cloned from it: they keep its pace)
-        user = cua.CUACaller(cua.CUASource(llm), voice=Voice(first, clone=clone),
+        if args.voice_packs:  # a real speaker's recording as the caller's voice (user.VoicePack): every turn cloned from it
+            packs = json.loads(Path(args.voice_packs).read_text())
+            gender = (task.scenario.get("profile") or {}).get("gender")
+            fit = [p for p in packs if p.get("gender") == gender] or packs
+            task.scenario["voice_pack"] = fit[sum(map(ord, task.id)) % len(fit)]
+        behaviors = (PERSONA if args.noise_per_min is None and args.aside_per_min is None
+                     else Behaviors(noise_per_min=args.noise_per_min or 0.0, aside_per_min=args.aside_per_min or 0.0))
+        user = cua.CUACaller(cua.CUASource(llm, see=args.user_see), voice=Voice(first, clone=clone),
                              timing=TurnTaking(response_delay=ResponseDelay(), nudge_after_ms=15000),
-                             behaviors=PERSONA, listener=LLMListener(llm), soundscape=Soundscape(bank=getenv("IG_SOUNDBANK", "synthetic")))
+                             behaviors=behaviors, listener=LLMListener(llm), soundscape=Soundscape(bank=getenv("IG_SOUNDBANK", "synthetic")))
     else:
         voice = Voice(tts, voice=args.caller_voice) if tts else Voice()
         user = cua.CUACaller(cua.CUASource(llm), voice=voice, timing=TurnTaking(respond_after_ms=600, nudge_after_ms=15000))
@@ -98,15 +106,24 @@ async def run(env_, tid, cue, seed, args, llm, vlm, tts, media):
                             voice=args.agent_voice, keep_results=3, max_frames=args.max_frames, quiet=not args.narrate)
     try:
         obs, done = await sim.reset(task, seed=0), False
+        last, idle = 0, None  # the last time anyone spoke or the agent acted
         while not done:
-            obs, _, done = await sim.step(await agent.act(sim.t, obs))
+            acts = await agent.act(sim.t, obs)
+            if any(f.stream == CALL["agent"] or getattr(f.data, "text", None) or isinstance(getattr(f.data, "data", None), str) for f in acts):
+                last = sim.t
+            obs, _, done = await sim.step(acts)
+            if any(isinstance(f.data, Chunk) and f.data.text.strip() for f in obs):
+                last = sim.t
+            if args.idle_end_s and not done and sim.t - last >= args.idle_end_s * 1000 and sim.t > args.idle_end_s * 1000:
+                idle = sim.t  # both quiet this long: the call is over (done, or given up on)
+                break
         res = cua.evaluate(sim, task)
     finally:
         if sim.sim is not None:
             cua.CUABackend.close(cua.backend_state(sim))
     parts = {"as_meant": float(res["as_meant"]), "late_correction": float(res["late_correction"])}
     ep = episode(sim, task.id, media=media, agent=agent, verifier=cua.VERIFIER, reward={"total": float(res["success"]), "parts": parts},
-                 meta={"coords": getattr(env_, "coords", "pixels"), "benchmark": f"cua.{env_.name}.{tid}", "goal": task.scenario["steps"][0]["want"], "cua": {k: v for k, v in res.items() if k != "user_llm"},
+                 meta={"coords": getattr(env_, "coords", "pixels"), "ended_idle_ms": idle, "benchmark": f"cua.{env_.name}.{tid}", "goal": task.scenario["steps"][0]["want"], "cua": {k: v for k, v in res.items() if k != "user_llm"},
                        "agent_rounds": agent.trace})
     return task, res, ep
 
@@ -125,6 +142,12 @@ async def main():
                     "and a steady assistant voice; needs the TTS (IG_TTS_URL) and clone (IG_CLONE_URL) servers")
     ap.add_argument("--agent-voice", default="aiden")
     ap.add_argument("--speech-rate", type=float, default=1.0, help="say every line this much faster (pitch kept), caller and assistant")
+    ap.add_argument("--idle-end-s", type=float, help="end the call when neither side has spoken nor the agent acted for this long")
+    ap.add_argument("--user-see", action="store_true", help="the caller's LLM gets the screen as an image each time it decides (a vision model)")
+    ap.add_argument("--user-effort", help="the caller LLM's reasoning effort (an OpenAI reasoning model)")
+    ap.add_argument("--voice-packs", help="JSON list of real-speaker voice packs ({id, gender, lang, ref: {audio, text}, license, source})")
+    ap.add_argument("--noise-per-min", type=float, help="noise events per minute (default: the persona's surroundings)")
+    ap.add_argument("--aside-per-min", type=float, help="times per minute someone nearby addresses the caller (default: the persona's)")
     ap.add_argument("--recheck-ms", type=int, help="also check the machine this often while nobody acts (simulated ms)")
     ap.add_argument("--stream", action="store_true", help="take the screen at the agent's rate for the whole call (not only around activity)")
     ap.add_argument("--check-ms", type=int, help="check the machine at most this often (simulated ms); default: after every action")
@@ -151,7 +174,7 @@ async def main():
     if args.url:
         kw["url"] = args.url
     env_ = cua.get(args.env, **kw)
-    llm = OpenAIChat(LLM_URL, LLM_MODEL, max_tokens=150, temperature=0.7)
+    llm = OpenAIChat(LLM_URL, LLM_MODEL, max_tokens=150, temperature=0.7, **({"reasoning_effort": args.user_effort} if args.user_effort else {}))
     vlm = (ToolChat(VLM_URL, VLM_MODEL, native=True, responses=True, effort=args.vlm_effort, cache=True,  # e.g. gpt-6.1-terra
                     max_calls=args.max_agent_calls) if args.vlm_responses
            else ToolChat(VLM_URL, VLM_MODEL, native=args.native, max_tokens=500, temperature=0))

@@ -202,7 +202,7 @@ ACTIONS_1000 = ("Actions (coordinates on a 0-1000 scale of the screen: (0, 0) to
 
 @register
 class OSWorld(CUAEnv):
-    name, device, chainable = "osworld", "computer", False
+    name, device, chainable = "osworld", "computer", True  # (chained tasks: each one's setup runs on the same machine)
     instructions_text = ACTIONS
 
     def __init__(self, osworld_dir: str = "~/cua/OSWorld", disk: str = "", qemu: str = "", test_file: str = "test_all.json",
@@ -258,10 +258,20 @@ class OSWorld(CUAEnv):
         return self._env
 
     def open(self, specs, seed=0):
+        """The first task's reset (a fresh machine and its setup); a chain's later tasks only run their setup on the same
+        machine (their apps launched, their files put in place), so the caller can ask for them one after another."""
         env, spec = self._desktop(), specs[0]
         task = copy.deepcopy(self._task(spec.id))
         obs = env.reset(task_config=task)
-        return {"env": env, "spec": spec, "task": task, "obs": obs}
+        tasks = {spec.id: task}
+        for later in specs[1:]:
+            t = copy.deepcopy(self._task(later.id))
+            if t.get("config") and not env.setup_controller.setup(t["config"], False):
+                raise RuntimeError(f"setup of {later.id} failed")
+            tasks[later.id] = t
+        if len(specs) > 1:
+            obs = env._get_obs()
+        return {"env": env, "spec": spec, "task": task, "tasks": tasks, "obs": obs}
 
     def tools(self):
         return list(TOOLS) + ([READ_SCREEN] if self.fast else [])
@@ -417,7 +427,8 @@ class OSWorld(CUAEnv):
     def check(self, h, spec, final: bool = False):
         env = h["env"]
         ev = copy.deepcopy(spec.config["evaluator"])
-        ev["postconfig"] = h["task"]["evaluator"].get("postconfig", []) if final else []
+        own = h.get("tasks", {}).get(spec.id, h["task"])  # (in a chain, each task's own postconfig)
+        ev["postconfig"] = own["evaluator"].get("postconfig", []) if final else []
         saved, ctl = env.evaluator, env.controller
         tries = (ctl.retry_times, ctl.retry_interval)
         if not final:  # in-call checks run with the machine going: a file that is not there yet fails at once, not after

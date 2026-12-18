@@ -69,7 +69,7 @@ class _Page:
 
 
 async def _record(page_url: str, run: Path, fps: int, size: tuple[int, int], only: list[str] | None, scale: float = 1.0,
-                  kbps: int = 300) -> list[Path]:
+                  kbps: int = 300, max_mb: float | None = None) -> list[Path]:
     port = _free_port()
     profile = tempfile.mkdtemp(prefix="ig_rec_")
     chrome = subprocess.Popen([CHROME, "--headless=new", f"--remote-debugging-port={port}", f"--user-data-dir={profile}",
@@ -105,9 +105,10 @@ async def _record(page_url: str, run: Path, fps: int, size: tuple[int, int], onl
                 await asyncio.sleep(1.0)  # fonts and first frames
                 out = out_dir / f"{e['id']}.mp4"
                 n = int(e["dur"] / 1000 * fps) + 1
+                rate = kbps if not max_mb else max(150, min(kbps, int(max_mb * 8000 / max(e["dur"] / 1000, 1)) - 48))  # (fits max_mb)
                 # (+discardcorrupt, ignore_err: a corrupt audio packet must not end the video)
                 enc = subprocess.Popen(["ffmpeg", "-v", "error", "-y", "-f", "image2pipe", "-framerate", str(fps), "-i", "-",
-                                        "-fflags", "+discardcorrupt", "-err_detect", "ignore_err", "-i", str(run / e["audio"]), "-map", "0:v", "-map", "1:a", *_h264(kbps), "-pix_fmt", "yuv420p", "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2",
+                                        "-fflags", "+discardcorrupt", "-err_detect", "ignore_err", "-i", str(run / e["audio"]), "-map", "0:v", "-map", "1:a", *_h264(rate), "-pix_fmt", "yuv420p", "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2",
                                         "-c:a", "aac", "-b:a", "48k", "-ac", "1", "-shortest", str(out)], stdin=subprocess.PIPE)
                 t0 = time.monotonic()
                 for k in range(n):
@@ -126,7 +127,7 @@ async def _record(page_url: str, run: Path, fps: int, size: tuple[int, int], onl
 
 
 def record(run: str | Path, fps: int = 5, size: str = "1920x1080", only: list[str] | None = None, scale: float = 0.667,
-           jobs: int = 4, kbps: int = 300) -> list[Path]:
+           jobs: int = 4, kbps: int = 300, max_mb: float | None = None) -> list[Path]:
     """``size``: the page's layout (CSS pixels); ``scale``: the video's pixels per CSS pixel (0.667: 1920x1080 laid out,
     1280x720 recorded — a frame costs much less); ``jobs``: episodes recorded at once, one browser each."""
     run = Path(run).resolve()
@@ -136,7 +137,7 @@ def record(run: str | Path, fps: int = 5, size: str = "1920x1080", only: list[st
     w, h = (int(x) for x in size.split("x"))
     url = (run / "player.html").as_uri()
     if jobs <= 1:
-        return asyncio.run(_record(url, run, fps, (w, h), only, scale, kbps))
+        return asyncio.run(_record(url, run, fps, (w, h), only, scale, kbps, max_mb))
     import re
     ids = only or json.loads(re.search(r"const DATA = (.*?);\nconst MEDIA", (run / "player.html").read_text(), re.S).group(1)).get("episodes", [])
     ids = [i if isinstance(i, str) else i["id"] for i in ids]
@@ -146,7 +147,7 @@ def record(run: str | Path, fps: int = 5, size: str = "1920x1080", only: list[st
 
         async def one(i):
             async with sem:
-                return await _record(url, run, fps, (w, h), [i], scale, kbps)
+                return await _record(url, run, fps, (w, h), [i], scale, kbps, max_mb)
         return [p for ps in await asyncio.gather(*(one(i) for i in ids)) for p in ps]
     return asyncio.run(all_of())
 
@@ -159,9 +160,10 @@ def main() -> None:
     ap.add_argument("--only", nargs="*")
     ap.add_argument("--scale", type=float, default=0.667, help="video pixels per page pixel (0.667: 1280x720 from a 1920x1080 page)")
     ap.add_argument("--jobs", type=int, default=4, help="episodes recorded at once")
-    ap.add_argument("--kbps", type=int, default=300, help="video bitrate")
+    ap.add_argument("--kbps", type=int, default=300, help="video bitrate (at most)")
+    ap.add_argument("--max-mb", type=float, help="keep each file under this size (the bitrate is lowered for long calls)")
     a = ap.parse_args()
-    record(a.run, a.fps, a.size, a.only, a.scale, a.jobs, a.kbps)
+    record(a.run, a.fps, a.size, a.only, a.scale, a.jobs, a.kbps, a.max_mb)
 
 
 if __name__ == "__main__":
