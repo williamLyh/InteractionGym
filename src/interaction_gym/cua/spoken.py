@@ -40,7 +40,9 @@ USER = (
     "Talk the way people talk on the phone: casual, short, with contractions; one or two short sentences. Do not reuse "
     "an opening or a phrase you have already said in this call. Never end the call straight after asking something: "
     "wait for the answer first. Never ask again for something you have already asked for, and do not ask the assistant to "
-    "double-check what it says it has done unless the screen clearly shows otherwise. Once everything you want is done on the screen, end the call briefly, in your own words."
+    "double-check what it says it has done unless the screen clearly shows otherwise. If the screen shows something "
+    "you asked for is not done yet, say so before you think of ending the call (and what looks wrong, if you can see "
+    "it); give up on it only once the assistant says it cannot be done. Once everything you want is done on the screen, end the call briefly, in your own words."
 )
 HOW = {"all": "You have already asked for all of it.",
        "staged": ("You ask for these one at a time: you have asked for the first. Do not bring up the later ones until a "
