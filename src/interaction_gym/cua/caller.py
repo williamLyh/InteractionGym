@@ -54,7 +54,8 @@ def describe(steps: list[dict], view: dict | None) -> str:
             continue
         lines.append(f"- {step['want']}: " + ("done, as you want it" if row["want"] >= 1 else
                                                 "done, but not as you want it" if any(v >= 1 for v in row["variants"].values()) else
-                                                "not shown done yet (the check can lag a few seconds behind the screen)"))
+                                                "not shown done yet (the check can lag a few seconds behind the screen)"
+                                                if view.get("recent") else "not done yet"))
     return "The shared screen shows:\n" + "\n".join(lines)
 
 
@@ -116,9 +117,9 @@ class CUACaller(oa.AppUser):
 
     eyes = CheckEyes
 
-    def __init__(self, *args, wait_ms: int = 30_000, **kw):
+    def __init__(self, *args, wait_ms: int = 30_000, lag_ms: int = 10_000, **kw):
         super().__init__(*args, **kw)
-        self.wait_ms = wait_ms
+        self.wait_ms, self.lag_ms = wait_ms, lag_ms
 
     def init_state(self, task, rng):
         st = super().init_state(task, rng)
@@ -134,6 +135,8 @@ class CUACaller(oa.AppUser):
         return a is not None and a["heard_t"] is None and t < a["until"]
 
     def _see(self, c, t, view):
+        # (the agent acted in the last few seconds: a step not shown done may only be the check lagging)
+        view = {**view, "recent": t - c.get("acted_t", -10**9) < self.lag_ms}
         super()._see(c, t, view)
         if c["all_done_t"] is not None and self._waiting(c, t):
             c["extra"] = "\n\n" + STILL_WAITING

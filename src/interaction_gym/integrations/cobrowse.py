@@ -308,6 +308,8 @@ class CoUser(UserSim):
         co = st["co"]
         for f in inbox:
             if f.stream == self.screen and isinstance(f.data, VideoFrame):
+                if (f.data.note or "").startswith("agent:"):
+                    co["acted_t"] = f.t  # (the picture after an action of the agent's)
                 co["png"] = f.data.png  # (the newest picture, for a caller LLM that sees: CoSource(see=True))
                 if f.data.view is not None:
                     self._see(co, f.t, f.data.view)
