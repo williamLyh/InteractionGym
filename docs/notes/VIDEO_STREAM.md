@@ -132,3 +132,16 @@ with nobody speaking or acting. Chrome Bing → Do Not Track, VS Code line lengt
 GIMP undo → light theme, VLC max volume → recordings folder, time zone → max volume: **6/6 pass**, 12–25 actions,
 44–69 s per call, machine ahead ≤ 0.0–9 s (VLC 23 s). Fixed after the smoke call: the caller asking the next step in
 its own words and then again from the script; "could you can you" / "Could you I have ..." requests.
+
+### Semantic endpointing (2026-12-18/19, job 9586405: 0.53 GPU-h, + 0.52 GPU-h lost to job 9584781; API ≈ $0.76)
+
+Data-simulation mode: the assistant reads the caller's words as a streaming ASR would (`--asr-like`: lower case, no
+punctuation). Early start (`--early`): while the caller talks, every ≥3 new words (at most every 400 ms) the model sees
+what was heard and starts with tool calls only, saying nothing; the full turn follows as "(the caller finished:) ...".
+It speaks only an endpointing gap after the caller stops (`--endpoint-ms 500,150,150`: N(500, 150) ms, at least 150).
+Assistant manners (not the framework): `--hold-unfinished`, say nothing when the caller paused mid-sentence.
+Same six two-request calls as round 3: **6/6 pass**. First action vs the caller's end, per turn that led to actions:
+round 3 (no early start) median +291 ms (never before the end); early start median **−1535 ms** (13 of 18 turns
+before the end, earliest −9.7 s). First words: median +1170 ms after the end (min +291; the gap is a floor, the
+reply usually waits for its actions). No caller paused mid-sentence in this batch, so `--hold-unfinished` was not
+exercised (the smoke call before it had one: the agent asked "What would you like me to enable?" into the pause).
