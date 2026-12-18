@@ -110,3 +110,14 @@ pass** (only "remove ctrl+f" fails), withheld: asked for the value; misspoke: co
 5/6 (4–13 s after showing, one at 263 s); machine ahead ≤ 2.8 s. API: 242 requests, 2.14 M input / 6.5 k output
 tokens ≈ $2.2 at $1 / $5 per M (no cache hits reported). The caller (Qwen4) is now the weak side: repeated "I'm still
 here, just waiting", once doubted the notification.
+
+### 200 ms steps (2026-12-18, job 9566752: 1 GH200, 2.0 GPU-h; gpt-6.1-terra ≈ $7.1, of which $5.6 the first smoke call)
+
+Agent stepped every 200 ms, a round booked as 200 ms whatever it took, the screen streamed at 5 fps for the whole call
+(QEMU screendump, VM paused), OSWorld `fast=1` (actions ~0.1 s; `read_screen` on request), checks at most 1/s plus a
+recheck every 5 s, speech 1.15x (WSOLA on the caller's first turn and the assistant's voice). Six apps: Chrome (Bing),
+GIMP (undo 100), Settings (dim screen off), Files (rename), VLC (misspoken 200→300), VS Code (withheld 50): **6/6 pass**,
+4–32 actions, codes read 1.4–3.6 s after showing in 4 calls (Chrome 174 s, Settings not read), machine ahead ≤ 0.1–7 s
+(VLC 18.9 s). Fixed on the way (smoke calls): wait() polling (431 requests, 5.6 M tokens) → no tool when idle; no cache
+hits → explicit breakpoints before the pictures; screen refresh stopping 15 s after the last action → `--stream`;
+Chrome writing its prefs late → `--recheck-ms`; "(Silence)" said by the caller → stage directions dropped.
