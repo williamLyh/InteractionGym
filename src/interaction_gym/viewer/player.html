@@ -46,6 +46,13 @@ header { display: grid; gap: 10px; }
 .phone .flash { position: absolute; inset: 0; pointer-events: none; box-shadow: inset 0 0 0 3px var(--code); opacity: 0; transition: opacity .3s; }
 .phone .flash.on { opacity: 1; }
 .cap { font-size: 12px; color: var(--muted); max-width: 290px; }
+/* a landscape screen (a desktop): the screen takes the left, the agent's stream and the live panel the right */
+.stage.wide { grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); }
+.stage.wide > .screen:first-child { grid-row: span 2; }
+.stage.wide .screen { justify-items: stretch; }
+.stage.wide .phone { height: auto; width: 100%; border-radius: 10px; border-width: 4px; }
+.stage.wide .phone.small { width: 62%; }
+.stage.wide .cap { max-width: none; }
 .lagv { color: var(--think); }
 
 .now { display: grid; gap: 10px; min-width: 0; }
@@ -130,8 +137,8 @@ kbd { font: 11px var(--mono); border: 1px solid var(--line); border-bottom-width
 
 body.rec .eps, body.rec .log, body.rec .foot, body.rec .rec-hide, body.rec .zoom, body.rec .rates, body.rec #play { display: none !important; }
 body.rec .wrap { max-width: none; padding-block: 18px; }
-body.rec .phone { height: 560px; }
-body.rec .phone.small { height: 400px; }
+body.rec .stage:not(.wide) .phone { height: 560px; }
+body.rec .stage:not(.wide) .phone.small { height: 400px; }
 body.rec .note { display: none; }
 
 @media (max-width: 980px) {
@@ -157,7 +164,7 @@ body.rec .note { display: none; }
 
   <section class="stage">
     <div class="screen">
-      <span class="lbl">屏幕 · 来电者实时看到的</span>
+      <span class="lbl">屏幕 · 来电者实时看到的（共享屏幕）</span>
       <div class="phone" id="phone"><img id="scr" alt="屏幕"><span class="tag" id="scrtag"></span><div class="flash" id="flash"></div></div>
     </div>
     <div class="screen">
@@ -229,6 +236,16 @@ function select(i) {
   document.querySelectorAll('.ep').forEach((b, j) => b.setAttribute('aria-current', j === i));
   ep.frames.sort((a, b) => a.t - b.t); ep.rounds.sort((a, b) => a.t - b.t);
   ep.frames.forEach(f => { const im = new Image(); im.src = MEDIA + f.img; });
+  if (ep.frames.length) {  // the screen's shape decides the layout (phone: tall; desktop: wide)
+    const first = new Image();
+    first.onload = () => {
+      const ar = `${first.naturalWidth} / ${first.naturalHeight}`;
+      document.querySelector('.stage').classList.toggle('wide', first.naturalWidth > first.naturalHeight);
+      $('phone').style.aspectRatio = ar; $('aphone').style.aspectRatio = ar;
+      buildTimeline(); render();
+    };
+    first.src = MEDIA + ep.frames[0].img;
+  }
   $('h1').textContent = ep.id.replace(/^cua-androidworld-/, '');
   $('sub').textContent = [ep.agent, ep.goal].filter(Boolean).join(' · ');
   $('note').textContent = ep.note;

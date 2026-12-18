@@ -329,3 +329,12 @@ def test_make_task_gives_the_caller_a_persona():
     assert t.scenario["profile"]["surroundings"] and "voice" not in t.scenario["profile"]
     assert t.scenario == cua.make_task(env, "message", caller=True).scenario  # the same persona for the same call
     assert "profile" not in cua.make_task(env, "message").scenario
+
+
+def test_osworld_reads_coordinates_as_the_model_writes_them():
+    from interaction_gym.cua.adapters.osworld import OSWorld
+    assert "click(73, 940)" in OSWorld._command("click", {"x": "73, 940"})
+    assert "click(73, 940)" in OSWorld._command("click", {"x": "(73, 940)", "y": ""})
+    assert "click(73, 940)" in OSWorld._command("click", {"x": "73.4", "y": "940"})
+    assert "dragTo(30, 40" in OSWorld._command("drag", {"x1": "10, 20", "x2": 30, "y2": "40"})
+    assert "scroll(-3)" in OSWorld._command("scroll", {"x": 5, "y": 6, "clicks": "-3"})

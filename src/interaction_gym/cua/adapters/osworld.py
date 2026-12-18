@@ -229,7 +229,26 @@ class OSWorld(CUAEnv):
         return list(TOOLS)
 
     @staticmethod
-    def _command(name: str, a: dict) -> str | None:
+    def _args(a: dict) -> dict:
+        """Coordinates as the model wrote them: numbers, numeric strings, or both in one field (``x="73, 940"`` /
+        ``"(73, 940)"``: Qwen4 does this, 2026-12-18 — 91 of 98 actions failed on it in one call)."""
+        import re
+        a = dict(a)
+        for pair in (("x", "y"), ("x1", "y1"), ("x2", "y2")):
+            nums = [re.findall(r"-?\d+(?:\.\d+)?", str(a.get(k, ""))) for k in pair]
+            if len(nums[0]) >= 2 and not nums[1]:  # both in the first field
+                nums = [nums[0][:1], nums[0][1:2]]
+            for k, n in zip(pair, nums):
+                if n:
+                    a[k] = int(round(float(n[0])))
+        if "clicks" in a:
+            n = re.findall(r"-?\d+", str(a["clicks"]))
+            a["clicks"] = int(n[0]) if n else a["clicks"]
+        return a
+
+    @classmethod
+    def _command(cls, name: str, a: dict) -> str | None:
+        a = cls._args(a)
         if name in ("click", "double_click", "right_click", "move"):
             fn = {"click": "click", "double_click": "doubleClick", "right_click": "rightClick", "move": "moveTo"}[name]
             return f"import pyautogui; pyautogui.{fn}({int(a['x'])}, {int(a['y'])})"
