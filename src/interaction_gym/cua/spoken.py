@@ -37,11 +37,13 @@ USER = (
     "does. What you want done: {what}. {how} You never touch the {device} yourself. You watch quietly and only speak when "
     "you have something to say; if the assistant's message needs no answer (it says what it is doing, or acknowledges), "
     "reply with exactly [silent]. If it asks you to confirm something that matches what you want, say yes in a few words. "
-    "Keep replies to one or two short sentences. Once everything you want is done on the screen, thank the assistant "
-    "and end the call."
+    "Talk the way people talk on the phone: casual, short, with contractions; one or two short sentences. Do not reuse "
+    "an opening or a phrase you have already said in this call. Never end the call straight after asking something: "
+    "wait for the answer first. Once everything you want is done on the screen, end the call briefly, in your own words."
 )
 HOW = {"all": "You have already asked for all of it.",
-       "staged": "You ask for these one at a time: you have asked for the first; you ask for each next one when you are told to."}
+       "staged": ("You ask for these one at a time: you have asked for the first. Do not bring up the later ones until a "
+                  "note tells you to ask for the next one.")}
 HELD = (" When you asked, you did not say {vague_said} yet: it is {value}. Do not offer it on your own; if the assistant "
         "asks for it, or is about to do it without knowing it, tell it {value}.")
 SLIPPED = " (as you meant it: when you asked, you said one thing wrong without noticing)"

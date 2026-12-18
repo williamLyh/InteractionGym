@@ -147,7 +147,7 @@ class CUACaller(oa.AppUser):
         of its own that carries most of a pending step's content words counts as asking it (no second ask)."""
         c = st["co"]
         pending = [s for s in c["steps"] if not s["asked"]]
-        if not pending:
+        if not pending or c.get("note"):  # (told to ask it: that line is the request, ``AppUser._took``)
             return
         nxt = min(s["stage"] for s in pending)
         since = c["asks"][-1]["t"] if c["asks"] else 0
@@ -158,8 +158,9 @@ class CUACaller(oa.AppUser):
         words = set().union(*(self._content(seg.text) for seg in lines))
         last = max(lines, key=lambda seg: seg.t0)
         for s in pending:
-            want = self._content(s.get("said") or s.get("want"))
-            if s["stage"] == nxt and want and len(words & want) >= max(2, 0.6 * len(want)):
+            # (against the request as scripted, or as the goal says it: a long scripted sentence has words they need not use)
+            wants = [w for w in (self._content(s.get("said")), self._content(s.get("want"))) if w]
+            if s["stage"] == nxt and any(len(words & w) >= max(2, 0.6 * len(w)) for w in wants):
                 s["asked"] = True
                 c["asks"].append({"t": last.t0, "stage": nxt, "barge_in": False, "said": " ".join(seg.text for seg in lines), "own_words": True})
         if all(s["asked"] for s in c["steps"]) and c.get("next_at") is not None and c.get("all_done_t") is None:

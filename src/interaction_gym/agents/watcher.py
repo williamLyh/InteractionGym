@@ -92,15 +92,11 @@ class ScreenWatchAgent:
                         at = max(t, self.speaking.t0)
                         out.append(Frame(self.spec.out, at, self.speaking.cut(at)))
                         self.speaking = None
-                    self.heard[f.data.id] = self.heard.get(f.data.id, "") + (_asr(f.data.text) if self.asr_like else f.data.text)
+                    self.heard[f.data.id] = self.heard.get(f.data.id, "") + f.data.text
                 if f.data.last and f.data.id in self.heard:
-                    said = re.sub(r"\s+", " ", self.heard.pop(f.data.id)).strip()
+                    said = self.heard.pop(f.data.id).strip()
                     if said:
-                        self.inbox.append(("(the caller finished:) " + said) if f.data.id in self.early_acted else said)
-                        end = f.data.t0 + f.data.dur
-                        if self.endpoint_ms:  # the agent may speak only an endpointing gap after the user stops
-                            mu, sd, lo = (tuple(self.endpoint_ms) + (150,))[:3]
-                            self.speak_after = max(self.speak_after, end + max(lo, round(self.rng.gauss(mu, sd))))
+                        self.inbox.append(said)
         if self.heard or (self.speaking is not None and t < self.speaking.end):
             return out
         if self.inbox:
@@ -156,8 +152,12 @@ class ScreenWatchAgent:
 GLANCE = ("(Your screen has changed and you did not do it: the image above is what it shows now. If you need to act or "
           "say something now, do; otherwise reply with exactly " + SILENT + ".)")
 NOW = "(The image above is your screen now.)"
-EARLY = ("(The caller is still speaking. So far you have heard: \"{heard}\". If this is already a request you can start "
-         "on, start now with tools only and say nothing: you will hear the rest of it. If it is not complete yet, call no tool.)")
+EARLY = ("(The caller is still speaking. So far you have heard: \"{heard}\". Do not wait for the end of the request: as "
+         "soon as you can tell a useful first step — the app, settings page or menu it will need, a search to start — "
+         "start moving, with tools only and saying nothing; you will hear the rest. Nothing that cannot be undone "
+         "(deleting, sending, submitting, buying, overwriting a file) before you have heard all of it. If the next step "
+         "needs a detail you have not heard yet, stop there and call no tool until it comes. If what you hear next does "
+         "not fit what you started, change course at once. If no step is clear yet, call no tool.)")
 HOLD = ("(The caller has paused. If their words so far are clearly an unfinished sentence — they stopped mid-thought — "
         "say nothing and call no tool: they will go on. Otherwise answer.)")
 STREAM = "(The images above are your screen as it streamed in since you last looked, oldest first; the last one is now.)"
@@ -248,6 +248,7 @@ class ScreenToolAgent:
                     self.heard[f.data.id] = self.heard.get(f.data.id, "") + (_asr(f.data.text) if self.asr_like else f.data.text)
                 if f.data.last and f.data.id in self.heard:
                     said = re.sub(r"\s+", " ", self.heard.pop(f.data.id)).strip()
+                    self.early_n = len(" ".join(self.heard.values()).split())  # (new words are counted per turn)
                     if said:
                         self.inbox.append(("(the caller finished:) " + said) if f.data.id in self.early_acted else said)
                         end = f.data.t0 + f.data.dur

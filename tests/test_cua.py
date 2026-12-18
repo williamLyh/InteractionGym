@@ -149,6 +149,79 @@ def test_staged_chain_asks_for_the_next_task_when_the_first_shows_done():
     assert said(env)[-1].startswith("Great, thanks")
 
 
+class AskingLLM(CallerLLM):
+    """``CallerLLM`` that words the next request itself when told to (``AppUser`` plan)."""
+
+    async def chat(self, msgs, **kw):
+        last = msgs[-1]["content"]
+        if "Now ask the assistant for the next thing" in last:
+            return "Oh, and could you set an alarm for 7:30 on December 18th, 2026?"
+        return await super().chat(msgs, **kw)
+
+
+def planned(mode, ms=(300, 300)):
+    tk = cua.make_task(ToyPhone(), ["add_contact", "alarm"], "staged")
+
+    def first(heard, t):
+        calls = timed(contact(), t)
+        return calls + [(calls[-1][0] + 800, "say", "Done, I've added Alice Smith with her number, so she's in your contacts now.")]
+
+    def later(heard, t):
+        return timed(contact(), t) + timed(alarm("2026-12-18"), t + 6500) if "alarm" in heard else []
+    spec = AgentSpec(chunk_ms=200, obs=("user.speech", SCREEN, "tool.result"))
+    user = cua.CUACaller(cua.CUASource(AskingLLM()), timing=TurnTaking(respond_after_ms=500),
+                         plan={mode: 1.0, "over_ms": ms, "working_ms": ms})
+    env = Env({"user": user, "tools": cua.tool_world(ToyPhone(), latency_ms=300)}, spec, max_ms=60_000)
+    agent = Script(spec, first, later)
+
+    async def go():
+        obs, done = await env.reset(tk, seed=0), False
+        while not done:
+            obs, _, done = await env.step(await agent.act(env.t, obs))
+    try:
+        asyncio.run(go())
+    finally:
+        cua.CUABackend.close(cua.backend_state(env))
+    return env, tk
+
+
+def test_planned_next_request_after_the_report_in_the_callers_own_words():
+    env, tk = planned("after")
+    res = cua.evaluate(env, tk)
+    a = res["asks"]
+    assert res["success"] and res["plans"] == {1: {"mode": "after", "ms": 0}}, res
+    assert len(a) == 1 and a[0]["how"] == "after" and not a[0]["barge_in"] and a[0]["said"].startswith("Oh, and could you"), a
+    report = min(env.sim.states["user"]["agent"].values(), key=lambda s: s.t0)
+    assert a[0]["t"] >= report.end  # (said as the reply to the report)
+
+
+def test_planned_cut_in_on_the_report():
+    env, tk = planned("over")
+    a = cua.evaluate(env, tk)["asks"]
+    report = min(env.sim.states["user"]["agent"].values(), key=lambda s: s.t0)
+    assert len(a) == 1 and a[0]["how"] == "over" and a[0]["barge_in"] and report.t0 + 300 <= a[0]["t"] < report.t0 + 1200, (a, report)
+
+
+def test_planned_request_while_the_agent_still_works():
+    env, tk = planned("working", (200, 200))
+    res = cua.evaluate(env, tk)
+    a = res["asks"]
+    first = min(s.end for s in env.sim.states["user"]["mine"].values())
+    assert len(a) == 1 and a[0]["how"] == "working" and a[0]["t"] == first + 200, a  # (before the contact shows saved)
+    assert res["success"], res
+
+
+def test_caller_waits_for_the_answer_before_hanging_up():
+    tk = cua.make_task(ToyPhone(), "alarm")
+    user = cua.CUACaller(cua.CUASource(CallerLLM()), plan={"after": 1.0}, idle_ms=2000)
+    st = user.init_state(tk, __import__("random").Random(0))
+    from interaction_gym.core import Segment
+    st["co"]["all_done_t"] = 1000
+    st["mine"]["u1"] = Segment("u1", 5000, 2000, "Could you check it's on?")
+    out = asyncio.run(user._hang_up_when_quiet(st, 7500, None, False))
+    assert out == ([], 7000 + 4000)  # (their question is unanswered: twice the wait, from when it ended)
+
+
 def test_eyes_read_only_the_checker():
     steps = cua.make_task(ToyPhone(), "message", "misspoke").scenario["steps"]
     view = {"steps": [{"want": 0.0, "variants": {"slip": 1.0}}], "irreversible": [{"n": 4}]}

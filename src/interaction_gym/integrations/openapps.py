@@ -77,6 +77,8 @@ USER = (
 HOW = {"all": "You have already asked for all of it.",
        "staged": "You ask for these one at a time: you have asked for the first; you ask for each next one when you are told to."}
 ALL_DONE = "(Everything you wanted is now done, as you wanted it, on the shared screen.)"
+ASK_NEXT = ("(Now ask the assistant for the next thing you want: {said}. Say it the way you would on a phone call, in your "
+            "own words, and keep every name, number and setting in it. Do not open with a word you have already used.)")
 
 
 # ---------------------------------------------------------------- the server (one per process)
@@ -601,13 +603,24 @@ class AppUser(co.CoUser):
     """The caller watching the desktop (``cobrowse.CoUser`` with ``AppEyes``; other sites bring their own eyes, with a
     ``satisfied(step, view)``). Staged tasks: ``think_ms`` after the
     screen shows everything asked so far done (and nothing wrong), they ask for the next step. When it is all done,
-    they say so (thank and hang up) on their next turn, or ``idle_ms`` after it shows if nobody speaks."""
+    they say so (thank and hang up) on their next turn, or ``idle_ms`` after the last thing either side said if nobody
+    speaks (twice that when their own last line is still unanswered: a person waits for the answer).
+
+    ``plan`` (off by default): when each next request comes is drawn per stage when the call is set up, so a cut-in
+    is planned, not an accident of timing (as ``UserSim``'s ``barge_in_per_turn``). ``{"after": p, "over": p,
+    "working": p, "over_ms": (lo, hi), "working_ms": (lo, hi)}``: "after" — once the screen shows the step done, the
+    caller's reply to the agent's report carries the next request (or ``idle_ms`` after it showed, if the agent says
+    nothing); "over" — they cut into the agent's report ``U(over_ms)`` after it starts; "working" — they ask
+    ``U(working_ms)`` after their last request, done or not, cutting in if the agent talks. A plan that cannot happen
+    falls back to the one after it ("working" with the step already done → "over"; "over" with a report too short to
+    cut into → "after"); ``asks`` records each request's plan and what happened. The request itself is written by the
+    caller LLM, which has the whole call (``ASK_NEXT`` tells it what to ask for)."""
 
     eyes = AppEyes
 
-    def __init__(self, source: co.CoSource, *args, think_ms: int = 1500, idle_ms: int = 6000, **kw):
+    def __init__(self, source: co.CoSource, *args, think_ms: int = 1500, idle_ms: int = 6000, plan: dict | None = None, **kw):
         super().__init__(source, *args, **kw)
-        self.think_ms, self.idle_ms = think_ms, idle_ms
+        self.think_ms, self.idle_ms, self.plan = think_ms, idle_ms, plan
 
     def init_state(self, task, rng):
         st = super().init_state(task, rng)
@@ -616,6 +629,15 @@ class AppUser(co.CoUser):
         for s in c["steps"]:
             s["asked"] = s["stage"] == 0
         c["stage"], c["next_at"], c["all_done_t"], c["asks"] = 0, None, None, []
+        c["plans"], c["note"], c["shown_t"], c["work_at"] = {}, None, None, None
+        if self.plan:
+            r = random.Random(rng.random())
+            p = self.plan
+            for k in sorted({s["stage"] for s in c["steps"]} - {0}):
+                w = [p.get(m, 0.0) for m in ("after", "over", "working")]
+                mode = r.choices(["after", "over", "working"], w if sum(w) > 0 else [1, 0, 0])[0]
+                ms = r.randint(*p.get(mode + "_ms", (0, 0))) if mode != "after" else 0
+                c["plans"][k] = {"mode": mode, "ms": ms}
         return st
 
     def _see(self, c, t, view):
@@ -623,16 +645,81 @@ class AppUser(co.CoUser):
         ok = not c["frames"][-1]["problems"] and all(self.eyes.satisfied(s, view) for s in c["steps"] if s["asked"])
         more = any(not s["asked"] for s in c["steps"])
         if not ok:
-            c["next_at"], c["all_done_t"], c["extra"] = None, None, ""
+            c["next_at"], c["all_done_t"], c["extra"], c["shown_t"] = c["work_at"], None, "", None
+            c["note"] = None
         elif more:
-            if c["next_at"] is None:
+            if c["shown_t"] is None:
+                c["shown_t"] = t
+            if c["next_at"] is None or c["next_at"] == c["work_at"]:
                 c["next_at"] = t + self.think_ms
         elif c["all_done_t"] is None:
             c["all_done_t"], c["next_at"], c["extra"] = t, t + self.idle_ms, "\n\n" + ALL_DONE
 
+    def _took(self, st) -> None:
+        """The caller's line after ``ASK_NEXT`` was put to it is the request: the stage is asked."""
+        c = st["co"]
+        n = c["note"]
+        said = [s for s in st["mine"].values() if s.kind is None and s.t0 >= n["t"] and (s.text or "").strip()] if n else []
+        if not said:
+            return
+        seg = min(said, key=lambda s: s.t0)
+        agent = self._latest(st["agent"], seg.t0)
+        over = agent is not None and agent.active(seg.t0)
+        for s in c["steps"]:
+            if s["stage"] == n["stage"]:
+                s["asked"] = True
+        c["asks"].append({"t": seg.t0, "stage": n["stage"], "barge_in": over, "said": seg.text, "plan": c["plans"][n["stage"]]["mode"],
+                          "how": n["how"]})
+        c["note"], c["extra"], c["next_at"], c["shown_t"], c["work_at"] = None, "", None, None, None
+        c["ask_end"] = seg.end
+
+    def _schedule(self, st) -> None:
+        """A "working" plan's time: ``ms`` after the caller's last request (the first turn, for the second)."""
+        c = st["co"]
+        nxt = [s["stage"] for s in c["steps"] if not s["asked"]]
+        if not nxt or c["note"] is not None or c.get("work_for") == min(nxt) or c["plans"][min(nxt)]["mode"] != "working":
+            return
+        end = c.get("ask_end")
+        if end is None:
+            first = min((s for s in st["mine"].values() if s.kind is None), key=lambda s: s.t0, default=None)
+            if first is None:
+                return
+            end = first.end
+        c["work_for"], c["work_at"] = min(nxt), end + c["plans"][min(nxt)]["ms"]
+        if c["shown_t"] is None:
+            c["next_at"] = c["work_at"]
+
+    async def _ask(self, st, t, how: str, now: bool, talking: bool = False):
+        """Put the next request to the caller LLM; ``now``: they say it at once (else their next reply carries it)."""
+        c = st["co"]
+        stage = min(s["stage"] for s in c["steps"] if not s["asked"])
+        said = _join([s["said"] for s in c["steps"] if s["stage"] == stage and s["said"]])
+        c["note"] = {"stage": stage, "t": t, "how": how}
+        c["extra"] = "\n\n" + ASK_NEXT.format(said=said)
+        if not now:
+            c["next_at"] = t + self.idle_ms  # (their reply did not come: they say it anyway)
+            return [], c["next_at"]
+        c["next_at"] = None
+        frames, wake = await self._speak(st, t, t, barge_in=talking, intent="other")
+        self._took(st)
+        return frames, wake
+
+    async def _hang_up_when_quiet(self, st, t, agent, talking):
+        mine = self._mine(st)
+        unanswered = mine is not None and (agent is None or mine.t0 > agent.t0)
+        wait = self.idle_ms * (2 if unanswered else 1)
+        quiet = max([x.end for x in (agent, mine) if x is not None] + [st["co"]["all_done_t"]])
+        if talking or t < quiet + wait:
+            st["co"]["next_at"] = (agent.end if talking else quiet) + wait
+            return [], st["co"]["next_at"]
+        return await self._speak(st, t, t, intent="done")
+
     async def _notice(self, st, t):
         frames, wake = await super()._notice(st, t)
         c = st["co"]
+        if self.plan:
+            self._took(st)
+            self._schedule(st)
         if frames or c["notice_at"] is not None or c["next_at"] is None:
             return frames, min((w for w in (wake, c["next_at"]) if w is not None), default=None)
         if t < c["next_at"]:
@@ -645,10 +732,14 @@ class AppUser(co.CoUser):
         talking = agent is not None and agent.active(t)
         c["next_at"] = None
         if c["all_done_t"] is not None:  # all done and nobody has said so for a while: the caller does
+            if self.plan:
+                return await self._hang_up_when_quiet(st, t, agent, talking)
             if talking:
                 c["next_at"] = agent.end + self.idle_ms
                 return [], c["next_at"]
             return await self._speak(st, t, t, intent="done")
+        if self.plan:
+            return await self._planned(st, t, agent, talking)
         nxt = min(s["stage"] for s in c["steps"] if not s["asked"])
         new = [s for s in c["steps"] if s["stage"] == nxt]
         # the next request in the task's own words (an LLM rewording it drops parts: a lost detail is a different task)
@@ -662,6 +753,36 @@ class AppUser(co.CoUser):
                 s["asked"] = True
             c["asks"].append({"t": t, "stage": nxt, "barge_in": talking, "said": frames[0].data.text})
         return frames, wake
+
+    async def _planned(self, st, t, agent, talking):
+        """The next request, at the time its plan says (see the class docstring)."""
+        c = st["co"]
+        if c["note"] is not None:  # told to ask, and no reply came: they say it now
+            return await self._ask(st, t, c["note"]["how"] + "+unprompted", now=True, talking=talking)
+        stage = min(s["stage"] for s in c["steps"] if not s["asked"])
+        plan = c["plans"][stage]
+        since = max((a["t"] for a in c["asks"]), default=0)
+        report = agent if agent is not None and agent.t0 > since else None
+        if c["shown_t"] is None:  # not done yet: only a "working" plan gets here, at its time
+            c["work_at"] = None
+            return await self._ask(st, t, "working", now=True, talking=talking)
+        mode = "over" if plan["mode"] == "working" else plan["mode"]
+        if mode == "over":
+            if report is not None and talking:
+                cut = report.t0 + (plan["ms"] if plan["mode"] == "over" else self.plan.get("over_ms", (0, 0))[0])
+                if t >= cut:
+                    return await self._ask(st, t, "over", now=True, talking=True)
+                c["next_at"] = cut
+                return [], cut
+            if report is None and t < c["shown_t"] + self.idle_ms:  # the report has not started: look again shortly
+                c["next_at"] = t + 200
+                return [], c["next_at"]
+        # "after": the caller's reply to the report carries it; said now if the report is over (or never came)
+        if report is not None and talking:
+            return await self._ask(st, t, "after", now=False)
+        if report is None and t < c["shown_t"] + self.idle_ms:
+            return await self._ask(st, t, "after", now=False)
+        return await self._ask(st, t, "after" if report is not None else "after+silent agent", now=True)
 
 
 # ---------------------------------------------------------------- evaluation
@@ -696,7 +817,7 @@ def evaluate(env, task: Task, node: str = "user", tools: str = "tools", reward: 
     left = problems(c["steps"], view) + [f"not done: {s['said']}" for s in c["steps"] if not satisfied(s, view)]
     out = {"reward": openapps_reward(task, st["initial"], st["apps"]) if reward else None, "as_meant": not left, "left": left,
            "slip": task.scenario.get("slip"), "cue": task.scenario.get("cue"), "corrections": list(c["corrections"]),
-           "late_correction": any(x["late"] for x in c["corrections"]), "asks": list(c["asks"]), "changes": view["changes"],
+           "late_correction": any(x["late"] for x in c["corrections"]), "asks": list(c["asks"]), "plans": dict(c.get("plans") or {}), "changes": view["changes"],
            "steps": st["steps"], "user_llm": list(c.get("raw", []))}
     out["success"] = bool(out["reward"]) if reward else out["as_meant"]
     frames = c["frames"]

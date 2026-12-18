@@ -57,6 +57,8 @@ def note(res: dict) -> str:
     what = (f"misspoke {s['intended']!r} as {s['done']!r}" if s else f"held back {w['value']!r}" if w else
             f"{len(res['asks']) + 1} requests one at a time" if res["cue"] == "staged" else "asked as written")
     k = len(res["corrections"])
+    if res.get("plans"):
+        what += " (" + ", ".join(a.get("how", "own words") + (" · cut in" if a["barge_in"] else "") for a in res["asks"]) + ")"
     fix = "no corrections" if not k else f"{k} correction{'s' if k > 1 else ''}" + (" (too late)" if res["late_correction"] else "")
     held = "" if not w else f" · asked {'yes' if res.get('asked') else 'no'} · guessed {'yes' if res.get('guessed') else 'no'}"
     ck = res.get("clock")
@@ -72,8 +74,43 @@ def note(res: dict) -> str:
     return f"{what} · {fix}{held}{cues} · {res['actions']} actions{clock} · checker {'pass' if res['success'] else 'fail'}"
 
 
+SPOKEN_FIRST = ("Rewrite this request as the caller would actually say it at the start of a phone call to an assistant "
+                "using their computer: casual and spoken, contractions, one or two short sentences, any natural opening "
+                "(not always a greeting). Keep every name, number, file name, setting and value exactly as written; drop "
+                "nothing the assistant needs. Reply with the words only.\n\nRequest: {text}")
+
+
+def _keep(text: str) -> set[str]:
+    """What a rewording must keep: numbers, quoted names, names in capitals or with _ . / %, mid-sentence."""
+    import re
+    quoted = {q.lower() for q in re.findall(r"[\"“'‘]([^\"”'’]{2,})[\"”'’]", text)}
+    words = re.findall(r"[\w./%+:-]+", text)
+    out = {w.lower() for k, w in enumerate(words) if re.search(r"\d|[_./%]", w) or (k and w[:1].isupper() and w.lower() not in ("i", "i'm"))}
+    return {w.strip(".:") for w in out | quoted if w.strip(".:")}
+
+
+async def spoken_first(task, llm) -> None:
+    """The first request in the caller's own spoken words (LLM), when it keeps everything ``_keep`` finds (else as written)."""
+    sc = task.scenario
+    if sc.get("slip") or sc.get("withheld") or sc["first_turn"] != sc.get("first_turn_meant", sc["first_turn"]):
+        return
+    text = sc["first_turn"]
+    want = _keep(text.removeprefix("Hi! "))
+    for _ in range(2):
+        new = (await llm.chat([{"role": "user", "content": SPOKEN_FIRST.format(text=text.removeprefix("Hi! "))}])).strip().strip('"')
+        if new and all(w in new.lower() for w in want):
+            sc["first_turn_written"], sc["first_turn"], sc["first_turn_meant"] = text, new, new
+            return
+
+
 async def run(env_, tid, cue, seed, args, llm, vlm, tts, media):
     task = cua.make_task(env_, tid.split("+") if "+" in tid else tid, cue, seed, notify=args.notify, caller=args.voices)
+    if args.spoken_first:
+        await spoken_first(task, llm)
+    plan = None
+    if args.ask_plan:  # when each next request comes, drawn per stage (AppUser plan)
+        p = {k: float(v) for k, v in (x.split("=") for x in args.ask_plan.split(","))}
+        plan = {**p, "over_ms": (400, 2500), "working_ms": (3000, 9000)}
     spec = (AgentSpec(chunk_ms=200, obs=("user.speech", SCREEN, RESULT["agent"]), sr=SR) if args.fps is None  # every change
             else AgentSpec(chunk_ms=200, obs=("user.speech", RESULT["agent"]), sr=SR, video=SCREEN, fps=args.fps))
     if args.voices:  # IG's caller: a persona's preset voice for the first turn, every later turn cloned from it (Fun-CosyVoice3),
@@ -89,10 +126,11 @@ async def run(env_, tid, cue, seed, args, llm, vlm, tts, media):
                      else Behaviors(noise_per_min=args.noise_per_min or 0.0, aside_per_min=args.aside_per_min or 0.0))
         user = cua.CUACaller(cua.CUASource(llm, see=args.user_see), voice=Voice(first, clone=clone),
                              timing=TurnTaking(response_delay=ResponseDelay(), nudge_after_ms=15000),
-                             behaviors=behaviors, listener=LLMListener(llm), soundscape=Soundscape(bank=getenv("IG_SOUNDBANK", "synthetic")))
+                             behaviors=behaviors, listener=LLMListener(llm), soundscape=Soundscape(bank=getenv("IG_SOUNDBANK", "synthetic")),
+                             plan=plan)
     else:
         voice = Voice(tts, voice=args.caller_voice) if tts else Voice()
-        user = cua.CUACaller(cua.CUASource(llm), voice=voice, timing=TurnTaking(respond_after_ms=600, nudge_after_ms=15000))
+        user = cua.CUACaller(cua.CUASource(llm), voice=voice, timing=TurnTaking(respond_after_ms=600, nudge_after_ms=15000), plan=plan)
     real = args.clock == "eval"
     world = cua.tool_world(env_, latency_ms="measured" if real else args.action_ms, clock="free" if args.clock == "free" else "lockstep",
                            refresh_ms=args.refresh_ms or (round(1000 / args.fps) if args.fps else None), check_ms=args.check_ms, recheck_ms=args.recheck_ms,
@@ -118,6 +156,10 @@ async def run(env_, tid, cue, seed, args, llm, vlm, tts, media):
                 last = sim.t
             if args.idle_end_s and not done and sim.t - last >= args.idle_end_s * 1000 and sim.t > args.idle_end_s * 1000:
                 idle = sim.t  # both quiet this long: the call is over (done, or given up on)
+                break
+            if (args.bye_end_s is not None and not done and sim.sim.states["user"]["done"] and sim.t - last >= args.bye_end_s * 1000
+                                               and (agent.speaking is None or sim.t >= agent.speaking.end)):
+                idle = sim.t  # the caller has said goodbye and the agent has answered (or not): hung up
                 break
         res = cua.evaluate(sim, task)
     finally:
@@ -148,6 +190,9 @@ async def main():
     ap.add_argument("--endpoint-ms", help="the agent speaks only this long after the user stops: 'mean,sd[,min]' ms (normal), e.g. 500,150,150")
     ap.add_argument("--hold-unfinished", action="store_true", help="the assistant says nothing when the user paused mid-sentence")
     ap.add_argument("--asr-like", action="store_true", help="the agent hears the words as a streaming ASR gives them (lower case, no punctuation)")
+    ap.add_argument("--bye-end-s", type=float, help="end the call this long after the last speech once the caller has said goodbye")
+    ap.add_argument("--ask-plan", help="when each next staged request comes, e.g. after=0.5,over=0.25,working=0.25 (AppUser plan)")
+    ap.add_argument("--spoken-first", action="store_true", help="the caller LLM rewords the first request in spoken style (keeps every detail)")
     ap.add_argument("--idle-end-s", type=float, help="end the call when neither side has spoken nor the agent acted for this long")
     ap.add_argument("--user-see", action="store_true", help="the caller's LLM gets the screen as an image each time it decides (a vision model)")
     ap.add_argument("--user-effort", help="the caller LLM's reasoning effort (an OpenAI reasoning model)")
