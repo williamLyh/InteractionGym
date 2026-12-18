@@ -121,3 +121,14 @@ GIMP (undo 100), Settings (dim screen off), Files (rename), VLC (misspoken 200�
 (VLC 18.9 s). Fixed on the way (smoke calls): wait() polling (431 requests, 5.6 M tokens) → no tool when idle; no cache
 hits → explicit breakpoints before the pictures; screen refresh stopping 15 s after the last action → `--stream`;
 Chrome writing its prefs late → `--recheck-ms`; "(Silence)" said by the caller → stage directions dropped.
+
+### Round 3 (2026-12-18, job 9580256: 1 GH200, 0.5 GPU-h, voices + VM only; gpt-6.1-terra agent ≈ $0.46)
+
+gpt-6.1-terra as both sides: the assistant (Responses API) and the caller (chat, reasoning low), the caller seeing
+the screen (`--user-see`), its voice cloned from a real speaker (`--voice-packs`: 6 SLURP speakers, CC BY 4.0, by the
+persona's gender; the assistant keeps a steady preset voice, IG's rule); DEMAND ambience, 0.3 noise events/min, no
+asides; no screen cues; every call two successive requests on one machine (OSWorld chained); the call ends after 12 s
+with nobody speaking or acting. Chrome Bing → Do Not Track, VS Code line length → autosave, Files rename → dim screen,
+GIMP undo → light theme, VLC max volume → recordings folder, time zone → max volume: **6/6 pass**, 12–25 actions,
+44–69 s per call, machine ahead ≤ 0.0–9 s (VLC 23 s). Fixed after the smoke call: the caller asking the next step in
+its own words and then again from the script; "could you can you" / "Could you I have ..." requests.
