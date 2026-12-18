@@ -104,7 +104,7 @@ async def run(env_, tid, cue, seed, args, llm, vlm, tts, media):
                  if args.voices else tts)
     agent = ScreenToolAgent(spec, vlm, "measured" if real else args.llm_ms, args.look_ms, max_rounds=args.max_rounds, tts=agent_tts,
                             voice=args.agent_voice, keep_results=3, max_frames=args.max_frames, quiet=not args.narrate,
-                            early=args.early, asr_like=args.asr_like, seed=seed,
+                            early=args.early, asr_like=args.asr_like, seed=seed, hold_unfinished=args.hold_unfinished,
                             endpoint_ms=tuple(float(x) for x in args.endpoint_ms.split(",")) if args.endpoint_ms else None)
     try:
         obs, done = await sim.reset(task, seed=0), False
@@ -146,6 +146,7 @@ async def main():
     ap.add_argument("--speech-rate", type=float, default=1.0, help="say every line this much faster (pitch kept), caller and assistant")
     ap.add_argument("--early", action="store_true", help="semantic endpointing: act (tools only, silent) on a request while the user still talks")
     ap.add_argument("--endpoint-ms", help="the agent speaks only this long after the user stops: 'mean,sd[,min]' ms (normal), e.g. 500,150,150")
+    ap.add_argument("--hold-unfinished", action="store_true", help="the assistant says nothing when the user paused mid-sentence")
     ap.add_argument("--asr-like", action="store_true", help="the agent hears the words as a streaming ASR gives them (lower case, no punctuation)")
     ap.add_argument("--idle-end-s", type=float, help="end the call when neither side has spoken nor the agent acted for this long")
     ap.add_argument("--user-see", action="store_true", help="the caller's LLM gets the screen as an image each time it decides (a vision model)")

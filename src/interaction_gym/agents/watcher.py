@@ -158,6 +158,8 @@ GLANCE = ("(Your screen has changed and you did not do it: the image above is wh
 NOW = "(The image above is your screen now.)"
 EARLY = ("(The caller is still speaking. So far you have heard: \"{heard}\". If this is already a request you can start "
          "on, start now with tools only and say nothing: you will hear the rest of it. If it is not complete yet, call no tool.)")
+HOLD = ("(The caller has paused. If their words so far are clearly an unfinished sentence — they stopped mid-thought — "
+        "say nothing and call no tool: they will go on. Otherwise answer.)")
 STREAM = "(The images above are your screen as it streamed in since you last looked, oldest first; the last one is now.)"
 GLANCE_STREAM = ("(Your screen has changed and you did not do it. If you need to act or say something now, do; otherwise reply "
                  "with exactly " + SILENT + ".)")
@@ -189,7 +191,7 @@ class ScreenToolAgent:
     def __init__(self, spec: AgentSpec, llm, llm_ms: int | str = 800, look_ms: int = 1000, max_rounds: int = 12, tts=None,
                  voice: str = "aiden", language: str = "English", screen: str = SCREEN, wps: float = 2.8, keep_results: int | None = None,
                  max_frames: int = 6, quiet: bool = False, early: bool = False, early_words: int = 3, early_ms: int = 400,
-                 endpoint_ms: tuple | None = None, asr_like: bool = False, seed: int = 0):
+                 endpoint_ms: tuple | None = None, asr_like: bool = False, seed: int = 0, hold_unfinished: bool = False):
         self.spec, self.llm, self.llm_ms, self.look_ms, self.max_rounds = spec, llm, llm_ms, look_ms, max_rounds
         self.quiet = quiet
         # semantic endpointing: while the user talks, act on what has been heard once it is a request (tools only, silent)
@@ -199,6 +201,8 @@ class ScreenToolAgent:
         self.endpoint_ms, self.speak_after = endpoint_ms, 0
         self.rng = random.Random(seed)
         self.asr_like = asr_like  # the words as a streaming ASR gives them: lower case, no punctuation
+        # this assistant's own manners: when the user pauses mid-sentence it waits for the rest instead of answering
+        self.hold_unfinished = hold_unfinished
         self.max_frames = max_frames
         self.unseen: list[tuple[int, VideoFrame]] = []  # distinct frames since the last round, buffered like audio
         self.keep_results = keep_results
@@ -261,6 +265,8 @@ class ScreenToolAgent:
         kind = None
         if self.inbox:
             self.msgs += [{"role": "user", "content": u} for u in self.inbox]
+            if self.hold_unfinished:
+                self.msgs[-1] = {"role": "user", "content": self.msgs[-1]["content"] + "\n\n" + HOLD}
             self.inbox, self.rounds, kind = [], 0, "reply"
         elif results and self.rounds < self.max_rounds:
             kind = "results"
