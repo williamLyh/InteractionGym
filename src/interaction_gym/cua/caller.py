@@ -150,16 +150,18 @@ class CUACaller(oa.AppUser):
         if not pending:
             return
         nxt = min(s["stage"] for s in pending)
-        for seg in st["mine"].values():
-            if seg.kind is not None or seg.id in c.setdefault("read_ids", set()):
-                continue
-            c["read_ids"].add(seg.id)
-            words = self._content(seg.text)
-            for s in pending:
-                want = self._content(s.get("said") or s.get("want"))
-                if s["stage"] == nxt and want and len(words & want) >= max(2, 0.6 * len(want)):
-                    s["asked"] = True
-                    c["asks"].append({"t": seg.t0, "stage": nxt, "barge_in": False, "said": seg.text, "own_words": True})
+        since = c["asks"][-1]["t"] if c["asks"] else 0
+        lines = [seg for seg in st["mine"].values() if seg.kind is None and seg.t0 > since]  # (a turn said in pieces: together)
+        if not lines or all(seg.id in c.setdefault("read_ids", set()) for seg in lines):
+            return
+        c["read_ids"] |= {seg.id for seg in lines}
+        words = set().union(*(self._content(seg.text) for seg in lines))
+        last = max(lines, key=lambda seg: seg.t0)
+        for s in pending:
+            want = self._content(s.get("said") or s.get("want"))
+            if s["stage"] == nxt and want and len(words & want) >= max(2, 0.6 * len(want)):
+                s["asked"] = True
+                c["asks"].append({"t": last.t0, "stage": nxt, "barge_in": False, "said": " ".join(seg.text for seg in lines), "own_words": True})
         if all(s["asked"] for s in c["steps"]) and c.get("next_at") is not None and c.get("all_done_t") is None:
             c["next_at"] = None
 
