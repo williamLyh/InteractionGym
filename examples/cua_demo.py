@@ -150,6 +150,9 @@ async def main():
                 except ValueError as e:  # this task cannot take this cue
                     print(f"-- {tid} {cue}: {e}")
                     continue
+                except Exception as e:  # noqa: BLE001 — one broken call (a server error) does not lose the batch
+                    print(f"!! {tid} {cue} seed {seed}: {type(e).__name__}: {str(e)[:500]}")
+                    continue
                 eid = ep["meta"]["episode_id"]
                 eps.append(ep)
                 notes[eid] = note(res)

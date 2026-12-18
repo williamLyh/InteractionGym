@@ -63,6 +63,12 @@ TOOLS = [
 ]
 
 
+def _whole_png(b) -> bool:
+    """A complete PNG (signature and the final IEND chunk): the in-guest server sometimes returns a screenshot cut
+    short (2026-12-18: "image file is truncated" from the model server)."""
+    return isinstance(b, (bytes, bytearray)) and b[:8] == b"\x89PNG\r\n\x1a\n" and b[-8:-4] == b"IEND"
+
+
 def _free_port() -> int:
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
@@ -261,7 +267,12 @@ class OSWorld(CUAEnv):
 
     def _obs(self, h, error: str = "", ended: bool = False) -> Obs:
         o = h["obs"] or {}
-        return Obs(self._table(o.get("accessibility_tree")), o.get("screenshot"), ended, error)
+        png = o.get("screenshot")
+        if _whole_png(png):
+            h["png"] = png
+        else:  # a broken picture: the last whole one stands
+            png = h.get("png")
+        return Obs(self._table(o.get("accessibility_tree")), png, ended, error)
 
     def _table(self, tree: str | None) -> str:
         if not tree:
@@ -294,15 +305,25 @@ class OSWorld(CUAEnv):
     def snapshot(self, h):
         """The screen only (the in-guest server's screenshot): the element table the agent's coordinates come from stays
         the last action's."""
-        return h["env"].controller.get_screenshot()
+        png = h["env"].controller.get_screenshot()
+        if not _whole_png(png):
+            return None  # (the backend keeps the last picture)
+        h["png"] = png
+        return png
 
     def notify(self, h, sender, number, text):
         """A desktop notification (``notify-send`` as the desktop user; the in-guest server runs with its display and
         session bus). GNOME shows it as a banner at the top of the screen and keeps it there while nobody touches the
         machine: it goes a few seconds after the next mouse or keyboard input (probed 2026-12-18 on the ARM image: still
-        up after 12 s idle and after a 10 s pause)."""
-        r = h["env"].controller.run_bash_script(f"notify-send -a {shlex.quote(sender)} {shlex.quote(sender)} {shlex.quote(text)}", timeout=10)
-        return bool(r) and r.get("returncode") == 0
+        up after 12 s idle and after a 10 s pause). Through the server's ``/execute`` (the ARM image's server answers
+        ``/run_bash_script`` with HTTP 500)."""
+        import requests
+        try:
+            r = requests.post(h["env"].controller.http_server + "/execute", timeout=15,
+                              json={"command": ["notify-send", "-a", sender, sender, text], "shell": False})
+            return r.status_code == 200 and r.json().get("returncode") == 0
+        except Exception:  # noqa: BLE001 — a machine that cannot show it: the cue counts as not shown
+            return False
 
     def pause(self, h):
         """QMP ``stop``: the VM's vCPUs stop. Under KVM on aarch64 QEMU also stops the guest's virtual counter while the
