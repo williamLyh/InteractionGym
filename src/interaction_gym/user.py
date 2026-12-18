@@ -626,6 +626,10 @@ def _is_long(word: str) -> bool:
     return word.lower().startswith("long") or word.startswith("长")
 
 
+_DIRECTION = re.compile(r"\((?:silence|silent|no response|nothing|says nothing|stays silent|no reply|waits?|waiting|sighs?|"
+                        r"laughs?|chuckles?|clears throat|coughs?|inaudible)[^)]*\)", re.I)
+
+
 def _spoken(raw: str, keep_pauses: bool = False) -> str:
     """What the user LLM wrote, cleaned to what a person would say: no bracketed markers or stage directions
     (copied prompt markers like "[CURRENTLY SPEAKING, INCOMPLETE]", "[Interrupting]", "[User cuts in]", or one cut
@@ -634,6 +638,7 @@ def _spoken(raw: str, keep_pauses: bool = False) -> str:
     (``pieces`` splits the turn there)."""
     text = re.sub(r"\[[^\]]*(\]|$)", "", raw)
     text = re.sub(r"\*[^*]*\*", "", text)
+    text = _DIRECTION.sub("", text)  # "(Silence)", "(sighs)": a stage direction, not words
     text = _PAUSE.sub("", text.strip(), count=1)
     if keep_pauses:
         text = _INLINE.sub(lambda m: " (long pause) " if _is_long(m.group(1)) else " (pause) ", text)

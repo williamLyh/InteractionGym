@@ -124,11 +124,11 @@ class ToolChat:
 
     def __init__(self, base_url: str, model: str, native: bool = False, *, api_key_env: str | None = None,
                  api: str | None = None, retries: int | None = None, timeout: float = 180, reasoning_tokens: int = 2048,
-                 responses: bool = False, effort: str | None = None, **defaults):
+                 responses: bool = False, effort: str | None = None, cache: bool = False, max_calls: int | None = None, **defaults):
         """``responses``: OpenAI's Responses API instead of chat completions (models that take function tools only
         there, e.g. gpt-6-astra: its reasoning cannot be turned off, and chat completions refuse tools with reasoning);
         ``effort``: its reasoning effort."""
-        self.responses, self.effort = responses, effort
+        self.responses, self.effort, self.cache, self.max_calls = responses, effort, cache, max_calls
         self.url = base_url.rstrip("/") + ("/responses" if responses else "/chat/completions")
         self.model, self.defaults = model, defaults
         _client_http(self, base_url, api, api_key_env, retries)
@@ -165,9 +165,42 @@ class ToolChat:
                 items.append({"role": role, "content": content})
         return instructions, items
 
+    @staticmethod
+    def _breakpoint(items: list[dict]) -> None:
+        """An explicit cache breakpoint at the end of the history before the last item (which carries this call's
+        pictures, dropped from the history afterwards): the next call starts with the same history and reads it from
+        the cache (the implicit breakpoint, on the last message, would include the pictures and never be reused)."""
+        mark = {"mode": "explicit"}
+        for it in reversed(items[:-1]):
+            if it.get("type") == "function_call_output":
+                out = it["output"]
+                it["output"] = [{"type": "input_text", "text": out if isinstance(out, str) else json.dumps(out), "prompt_cache_breakpoint": mark}]
+                return
+            if it.get("role") in ("user", "developer") and len(items) > 1:
+                c = it["content"]
+                if isinstance(c, str):
+                    it["content"] = [{"type": "input_text", "text": c, "prompt_cache_breakpoint": mark}]
+                    return
+                texts = [p for p in c if p.get("type") == "input_text"]
+                if texts and c[-1] is texts[-1]:
+                    texts[-1]["prompt_cache_breakpoint"] = mark
+                    return
+                return  # (a message ending in a picture: no breakpoint)
+            if it.get("role") == "assistant" or it.get("type") == "function_call":
+                continue
+
     async def _complete_responses(self, messages: list[dict], tools: list[dict], **kw) -> dict:
+        if self.max_calls is not None and self.usage.get("requests", 0) >= self.max_calls:
+            return {"content": "", "tool_calls": [], "completion_tokens": 0, "wall_ms": 0, "capped": True}
         instructions, items = self._responses_input(messages)
+        if self.cache:  # (GPT-5.6 and later) the instructions, and the history before this call's pictures, as cached prefixes
+            if instructions:
+                items.insert(0, {"role": "developer", "content": [{"type": "input_text", "text": instructions, "prompt_cache_breakpoint": {"mode": "explicit"}}]})
+                instructions = None
+            self._breakpoint(items)
         payload = {"model": self.model, "input": items, **kw}
+        if self.cache:
+            payload["prompt_cache_options"] = {"mode": "explicit"}  # (no implicit write of the prefix with this call's pictures)
         if instructions:
             payload["instructions"] = instructions
         if self.effort:
@@ -181,6 +214,7 @@ class ToolChat:
         u = out.get("usage") or {}
         _count(self.usage, prompt_tokens=u.get("input_tokens", 0), completion_tokens=u.get("output_tokens", 0),
                cached_tokens=(u.get("input_tokens_details") or {}).get("cached_tokens", 0),
+               cache_write_tokens=(u.get("input_tokens_details") or {}).get("cache_write_tokens", 0),
                reasoning_tokens=(u.get("output_tokens_details") or {}).get("reasoning_tokens", 0))
         content, calls = "", []
         for o in out.get("output") or []:

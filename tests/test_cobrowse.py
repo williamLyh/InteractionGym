@@ -379,3 +379,18 @@ def test_quiet_keeps_only_what_is_for_the_caller():
     assert quiet("I can see the menu is open. Your Northbank code is 909022.") == "Your Northbank code is 909022."
     assert quiet("I'll fill it in. What name should I use?") == "What name should I use?"
     assert quiet("Great! I can see the notification: the code is 740592.") == "I can see the notification: the code is 740592."
+
+
+def test_responses_cache_breakpoint_sits_before_the_pictures():
+    from interaction_gym.agents.cascaded import ToolChat
+    items = [{"role": "user", "content": "change the setting"}, {"type": "function_call", "call_id": "c1", "name": "click", "arguments": "{}"},
+             {"type": "function_call_output", "call_id": "c1", "output": "done"},
+             {"role": "user", "content": [{"type": "input_image", "image_url": "data:"}, {"type": "input_text", "text": "now"}]}]
+    ToolChat._breakpoint(items)
+    assert items[2]["output"][0]["prompt_cache_breakpoint"] == {"mode": "explicit"}
+    assert "prompt_cache_breakpoint" not in json.dumps(items[3])
+
+
+def test_spoken_drops_stage_directions():
+    from interaction_gym.user import _spoken
+    assert _spoken("(Silence)") == "" and _spoken("Okay (sighs) let me check.") == "Okay let me check."

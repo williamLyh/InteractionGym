@@ -58,7 +58,8 @@ TOOLS = [
     ToolSpec("type", "Type text at the cursor.", {"type": "object", "properties": {"text": {"type": "string"}}, "required": ["text"]}),
     ToolSpec("key", "Press a key or a combination, e.g. 'enter', 'ctrl+s'.", {"type": "object", "properties": {"keys": {"type": "string"}}, "required": ["keys"]}),
     ToolSpec("scroll", "Scroll at (x, y) by clicks (negative: down).", _xy(clicks={"type": "integer"})),
-    ToolSpec("wait", "Wait for the screen to update.", {"type": "object", "properties": {}}),
+    ToolSpec("wait", "Let the machine work this long (seconds, 1-10; default 2), e.g. while an app starts.",
+             {"type": "object", "properties": {"seconds": {"type": "number"}}}),
     ToolSpec("fail", "Give up: the task cannot be done.", {"type": "object", "properties": {}}),
 ]
 
@@ -188,7 +189,9 @@ class _NoManager:
 
 FAST = (" Actions return as soon as they are done, without a picture: you watch the screen as a video, a new frame every "
         "fraction of a second. read_screen() returns the table of elements on the screen now (tag, name, text, position, "
-        "size), when you need exact positions.")
+        "size), when you need exact positions. When there is nothing to do, call no tool and say nothing: you are woken "
+        "when the screen changes or the caller speaks (do not poll with wait; wait(seconds) only lets the machine work, "
+        "e.g. while an app starts).")
 READ_SCREEN = ToolSpec("read_screen", "The elements on the screen now, with their positions.", {"type": "object", "properties": {}})
 
 ACTIONS_1000 = ("Actions (coordinates on a 0-1000 scale of the screen: (0, 0) top left, (1000, 1000) bottom right; the element "
@@ -340,7 +343,13 @@ class OSWorld(CUAEnv):
                 tree = env.controller.get_accessibility_tree()
                 scale = self._size(h) if self.coords == "norm1000" else None
                 return Obs(self._table(tree, scale) or "(no elements)", self._shot(h), False, "")
-            if name != "wait":
+            if name == "wait":  # the machine works meanwhile (the action's time is measured)
+                try:
+                    secs = float(args.get("seconds", 2))
+                except (TypeError, ValueError):
+                    secs = 2.0
+                time.sleep(min(10.0, max(1.0, secs)))
+            else:
                 cmd = self._command(name, args, self._size(h) if self.coords == "norm1000" else None)
                 if cmd is None:
                     return Obs("", self._shot(h), False, f"unknown action {name}")

@@ -89,6 +89,8 @@ async def run(env_, tid, cue, seed, args, llm, vlm, tts, media):
     world = cua.tool_world(env_, latency_ms="measured" if real else args.action_ms, clock="free" if args.clock == "free" else "lockstep",
                            refresh_ms=args.refresh_ms or (round(1000 / args.fps) if args.fps else None), check_ms=args.check_ms)
     sim = Env({"user": user, "tools": world}, spec, max_ms=args.max_s * 1000)
+    if args.max_agent_calls and hasattr(vlm, "max_calls"):  # (the cap is per call: the client is shared by the run)
+        vlm.max_calls = vlm.usage.get("requests", 0) + args.max_agent_calls
     agent_tts = (SteadySpeech(Tempo(tts, args.speech_rate) if args.speech_rate != 1 else tts, seed=seed)  # one steady preset voice
                  if args.voices else tts)
     agent = ScreenToolAgent(spec, vlm, "measured" if real else args.llm_ms, args.look_ms, max_rounds=args.max_rounds, tts=agent_tts,
@@ -129,6 +131,7 @@ async def main():
     ap.add_argument("--vlm-responses", action="store_true", help="the agent on OpenAI's Responses API (IG_VLM_URL=https://api.openai.com/v1, "
                     "IG_VLM_MODEL e.g. gpt-6-astra; key in $OPENAI_API_KEY)")
     ap.add_argument("--vlm-effort", default="low", help="its reasoning effort (with --vlm-responses)")
+    ap.add_argument("--max-agent-calls", type=int, help="stop calling the agent's model after this many requests in a run (a cost cap)")
     ap.add_argument("--out", type=Path)
     ap.add_argument("--clock", choices=("eval", "data", "free"), default="eval")
     ap.add_argument("--fps", type=float, help="the agent sees the screen at this rate (AgentSpec.video); default: each change")
@@ -146,7 +149,8 @@ async def main():
         kw["url"] = args.url
     env_ = cua.get(args.env, **kw)
     llm = OpenAIChat(LLM_URL, LLM_MODEL, max_tokens=150, temperature=0.7)
-    vlm = (ToolChat(VLM_URL, VLM_MODEL, native=True, responses=True, effort=args.vlm_effort) if args.vlm_responses  # e.g. gpt-6-astra
+    vlm = (ToolChat(VLM_URL, VLM_MODEL, native=True, responses=True, effort=args.vlm_effort, cache=True,  # e.g. gpt-6.1-terra
+                    max_calls=args.max_agent_calls) if args.vlm_responses
            else ToolChat(VLM_URL, VLM_MODEL, native=args.native, max_tokens=500, temperature=0))
     tts = OpenAISpeech(TTS_URL, TTS_MODEL, sr=SR) if args.tts or args.voices else None
     media = MediaStore(args.out) if args.out else None
