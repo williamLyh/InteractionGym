@@ -50,6 +50,7 @@ class Server:
         env = self.adapter
         if method == "info":
             return {"name": env.name, "device": env.device, "chainable": env.chainable, "instructions_text": env.instructions_text,
+                    "coords": getattr(env, "coords", "pixels"),
                     "tools": [{"name": t.name, "description": t.description, "parameters": t.parameters} for t in env.tools()],
                     "solution": hasattr(env, "solution")}
         if method == "task_ids":
@@ -135,6 +136,7 @@ class RemoteEnv(CUAEnv):
         self.url, self.timeout = url.rstrip("/"), timeout
         info = self._call("info")
         self.name, self.device, self.chainable, self.instructions_text = info["name"], info["device"], info["chainable"], info["instructions_text"]
+        self.coords = info.get("coords", "pixels")
         self._tools = [ToolSpec(t["name"], t["description"], t["parameters"]) for t in info["tools"]]
         if info.get("solution"):
             self.solution = lambda spec: [tuple(x) for x in self._call("solution", spec=spec.as_dict())]

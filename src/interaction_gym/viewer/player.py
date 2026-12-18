@@ -125,6 +125,55 @@ def _frame(src: Path, dst_dir: Path, width: int | None = None) -> str:
     return name
 
 
+# the coordinate space of each environment's actions (pixels), where it differs from the stored frames'
+SCREEN_PX = {"androidworld": (1080, 2400)}  # (OSWorld's actions are in the screenshots' pixels, or on a 0-1000 scale)
+POINT = {"click", "double_click", "right_click", "move", "long_press", "input_text", "scroll", "drag"}
+
+
+def _png_size(path: Path) -> tuple[int, int] | None:
+    head = path.read_bytes()[:24]
+    return (int.from_bytes(head[16:20], "big"), int.from_bytes(head[20:24], "big")) if head[:8] == b"\x89PNG\r\n\x1a\n" else None
+
+
+def _xy(args: dict, keys=("x", "y")) -> tuple[float, float] | None:
+    """Coordinates as the model wrote them (numbers, numeric strings, or both in the first field)."""
+    import re
+    a, b = (re.findall(r"-?\d+(?:\.\d+)?", str(args.get(k, ""))) for k in keys)
+    if len(a) >= 2 and not b:
+        a, b = a[:1], a[1:2]
+    return (float(a[0]), float(b[0])) if a and b else None
+
+
+def pointer_track(ep: dict, size: tuple[int, int]) -> list[dict]:
+    """Where the agent's pointer (a mouse; on a phone, a finger) is after each of its actions, in fractions of the
+    screen: actions with coordinates (OSWorld) use them; actions on an element number (AndroidWorld) are placed at
+    that element in the last element table the agent got (``N: ... at (x, y)``). The pointer stays where it is
+    otherwise."""
+    import re
+    w, h = size
+    table: dict[str, tuple[float, float]] = {}
+    out = []
+    for t in ep["turns"]:
+        for c in t.get("tool_calls") or []:
+            a, name = c.get("arguments") or {}, c["name"]
+            xy = None
+            if name in POINT:
+                if name == "drag":
+                    xy = _xy(a, ("x2", "y2"))
+                elif "x" in a:
+                    xy = _xy(a)
+                elif "index" in a and str(a["index"]) in table:
+                    xy = table[str(a["index"])]
+            if xy is not None:
+                out.append({"t": c["call_time"], "x": round(min(max(xy[0] / w, 0), 1), 4), "y": round(min(max(xy[1] / h, 0), 1), 4),
+                            "kind": "move" if name in ("move", "scroll") else "click"})
+            for line in (c.get("content") or "").splitlines():  # the screen's elements after this action
+                m = re.match(r"^(\d+): .* at \((\d+), (\d+)\)", line)
+                if m:
+                    table[m.group(1)] = (float(m.group(2)), float(m.group(3)))
+    return sorted(out, key=lambda p: p["t"])
+
+
 def _short(x, n: int) -> str:
     s = x if isinstance(x, str) else json.dumps(x, ensure_ascii=False)
     return s if len(s) <= n else s[:n] + " …"
@@ -142,10 +191,11 @@ def episode_view(ep: dict, root: Path, media_dir: Path, note: str | None, speak:
             calls.append({"turn": t["id"], "role": t["role"], "name": c["name"], "args": c.get("arguments") or {},
                           "s": c["call_time"], "e": c.get("result_time"),
                           "error": bool(c.get("error")) or content.startswith("Error"), "result": _short(content, 600)})
-    frames = []
+    frames, size = [], None
     for v in ep.get("video") or []:
         img = (v.get("image") or {}).get("uri")
         if img:
+            size = size or _png_size(root / img)
             frames.append({"t": v["t"], "img": _frame(root / img, media_dir, width), "note": v.get("note") or "", "stream": v["stream"]})
     cua = m.get("cua") or {}
     spec = {(c["kind"], c["at_ms"]): c for c in (m.get("task") or {}).get("scenario", {}).get("screen_cues") or []}
@@ -157,6 +207,9 @@ def episode_view(ep: dict, root: Path, media_dir: Path, note: str | None, speak:
                "frames": r.get("frames") if r.get("frames") is not None else ([r["frame_t"]] if r.get("frame_t") is not None else []),
                "said": r.get("said") or "", "calls": r.get("calls") or []} for r in m.get("agent_rounds") or []]
     video = (m.get("agent") or {}).get("video") or {}
+    env_name = ((m.get("task") or {}).get("scenario") or {}).get("cua", {}).get("env")
+    px = (1000, 1000) if m.get("coords") == "norm1000" else SCREEN_PX.get(env_name) or size
+    pointer = pointer_track(ep, px) if px else []
     audio_name = hashlib.sha1(eid.encode()).hexdigest()[:12] + ".mp3"
     audio = _audio(ep, root, media_dir / audio_name, speak, tmp)
     clock = cua.get("clock") or {}
@@ -165,6 +218,7 @@ def episode_view(ep: dict, root: Path, media_dir: Path, note: str | None, speak:
             "fps": video.get("fps"), "stream": bool(video),
             "success": cua.get("success"), "clock": {"mode": clock.get("mode"), "max_ahead_ms": clock.get("max_ahead_ms")},
             "turns": turns, "calls": calls, "frames": frames, "cues": cues, "rounds": rounds,
+            "screen": list(size) if size else None, "touch": env_name == "androidworld", "pointer": pointer,
             "audio": audio_name, "audio_kind": audio["kind"], "peaks": audio["peaks"], "peak_ms": PEAK_MS}
 
 

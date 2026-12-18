@@ -113,6 +113,7 @@ class CUAEnv:
     device: str = "computer"  # how the caller refers to it: computer, phone, browser
     chainable: bool = False  # ``open`` takes several tasks at once (one after another on one machine: staged calls)
     instructions_text: str = ""  # the action space explained to the agent (``CUABackend.instructions``)
+    coords: str = "pixels"  # the actions' coordinates: "pixels" of the screen, or "norm1000" (0-1000 of its width / height)
 
     def task_ids(self) -> list[str]:
         raise NotImplementedError

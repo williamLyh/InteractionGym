@@ -101,7 +101,7 @@ async def run(env_, tid, cue, seed, args, llm, vlm, tts, media):
             cua.CUABackend.close(cua.backend_state(sim))
     parts = {"as_meant": float(res["as_meant"]), "late_correction": float(res["late_correction"])}
     ep = episode(sim, task.id, media=media, agent=agent, verifier=cua.VERIFIER, reward={"total": float(res["success"]), "parts": parts},
-                 meta={"benchmark": f"cua.{env_.name}.{tid}", "goal": task.scenario["steps"][0]["want"], "cua": {k: v for k, v in res.items() if k != "user_llm"},
+                 meta={"coords": getattr(env_, "coords", "pixels"), "benchmark": f"cua.{env_.name}.{tid}", "goal": task.scenario["steps"][0]["want"], "cua": {k: v for k, v in res.items() if k != "user_llm"},
                        "agent_rounds": agent.trace})
     return task, res, ep
 

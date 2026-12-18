@@ -340,6 +340,29 @@ def test_screen_tool_agent_ignores_sounds_without_words():
     assert out and "216247" in out[-1].data.data  # it answers the next words
 
 
+def test_screen_tool_agent_acts_while_it_speaks():
+    """Speech and actions are separate channels: the next call goes out while the last words still play."""
+    from interaction_gym.agents.watcher import ScreenToolAgent
+
+    class Busy:
+        n = 0
+
+        async def complete(self, msgs, tools, **kw):
+            self.n += 1
+            return {"content": "On it, this will take a few clicks." if self.n == 1 else "Nearly there.",
+                    "tool_calls": [{"name": "click", "arguments": {"x": self.n, "y": 1}}]}
+
+    agent = ScreenToolAgent(AgentSpec(), Busy(), llm_ms=300)
+    out = asyncio.run(agent.act(0, [Frame("user.speech", 0, Chunk("u0", 0, 200, None, text="change the setting", first=True, last=True))]))
+    said = next(f.data for f in out if f.stream == agent.spec.out)
+    call = next(f.data for f in out if f.stream == CALL["agent"])
+    out = asyncio.run(agent.act(600, [Frame("tool.result", 600, ToolResult(call.id, "click", "done"))]))
+    second_call = next(f for f in out if f.stream == CALL["agent"])
+    second_said = next(f for f in out if f.stream == agent.spec.out)
+    assert 600 < second_call.t < said.end  # acted while the first words were still playing
+    assert second_said.t == said.end  # its words wait for them
+
+
 def test_screen_tool_agent_sees_the_screen_at_its_own_rate():
     """The same call with the screen sampled at 1 frame/s (``AgentSpec.video``) instead of every change."""
     from interaction_gym.agents.watcher import ScreenToolAgent

@@ -338,3 +338,11 @@ def test_osworld_reads_coordinates_as_the_model_writes_them():
     assert "click(73, 940)" in OSWorld._command("click", {"x": "73.4", "y": "940"})
     assert "dragTo(30, 40" in OSWorld._command("drag", {"x1": "10, 20", "x2": 30, "y2": "40"})
     assert "scroll(-3)" in OSWorld._command("scroll", {"x": 5, "y": 6, "clicks": "-3"})
+
+
+def test_osworld_converts_0_1000_coordinates_to_the_screen():
+    from interaction_gym.cua.adapters.osworld import OSWorld
+    assert "click(92, 756)" in OSWorld._command("click", {"x": 72, "y": 945}, (1280, 800))
+    assert OSWorld._scaled("(1192, 745)", (1280, 800)) == "(931, 931)"
+    env = OSWorld(coords="norm1000")
+    assert env.coords == "norm1000" and "0-1000" in env.instructions_text

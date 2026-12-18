@@ -178,13 +178,27 @@ class _NoManager:
         return lambda *a, **kw: None
 
 
+ACTIONS_1000 = ("Actions (coordinates on a 0-1000 scale of the screen: (0, 0) top left, (1000, 1000) bottom right; the element "
+                "table uses the same scale): click(x, y), double_click(x, y), right_click(x, y), move(x, y), drag(x1, y1, x2, y2), "
+                "type(text), key(keys) with keys like 'ctrl+s' or 'enter', scroll(x, y, clicks) (negative: down), wait(), and fail() "
+                "when the task cannot be done (say why). Each returns the screen as a table of elements (tag, name, text, position, size).")
+
+
 @register
 class OSWorld(CUAEnv):
     name, device, chainable = "osworld", "computer", False
     instructions_text = ACTIONS
 
     def __init__(self, osworld_dir: str = "~/cua/OSWorld", disk: str = "", qemu: str = "", test_file: str = "test_all.json",
-                 screen: tuple = (1920, 1080), max_rows: int = 120, work: str = "/tmp/osworld_qemu"):
+                 screen: tuple = (1920, 1080), max_rows: int = 120, work: str = "/tmp/osworld_qemu", coords: str = "pixels"):
+        """``coords="norm1000"``: the agent's coordinates (and the element table's) are on a 0-1000 scale of the screen,
+        the convention Qwen-VL models are trained on (2026-12-18: Qwen4 clicked on that scale whatever it was told —
+        57 of 62 clicks fell outside the 1280x800 screen); the adapter converts them to pixels. The VM's screen is
+        1280x800 whatever ``screen`` says (virtio-gpu): the scale is taken from the screenshots."""
+        assert coords in ("pixels", "norm1000"), coords
+        self.coords = coords
+        if coords == "norm1000":
+            self.instructions_text = ACTIONS_1000
         self.dir = Path(os.path.expanduser(osworld_dir))
         self.disk, self.qemu, self.test_file, self.screen, self.max_rows, self.work = disk, qemu, test_file, tuple(screen), max_rows, work
         self._env = None
@@ -246,9 +260,24 @@ class OSWorld(CUAEnv):
             a["clicks"] = int(n[0]) if n else a["clicks"]
         return a
 
+    @staticmethod
+    def _size(h) -> tuple[int, int]:
+        png = h.get("png") or b""
+        if png[:8] == b"\x89PNG\r\n\x1a\n":
+            return int.from_bytes(png[16:20], "big"), int.from_bytes(png[20:24], "big")
+        return 1280, 800
+
     @classmethod
-    def _command(cls, name: str, a: dict) -> str | None:
+    def _command(cls, name: str, a: dict, size: tuple[int, int] | None = None) -> str | None:
+        """The pyautogui command; ``size``: the screen in pixels when the coordinates are on the 0-1000 scale."""
         a = cls._args(a)
+        if size is not None:
+            for k in ("x", "x1", "x2"):
+                if isinstance(a.get(k), int):
+                    a[k] = round(a[k] * size[0] / 1000)
+            for k in ("y", "y1", "y2"):
+                if isinstance(a.get(k), int):
+                    a[k] = round(a[k] * size[1] / 1000)
         if name in ("click", "double_click", "right_click", "move"):
             fn = {"click": "click", "double_click": "doubleClick", "right_click": "rightClick", "move": "moveTo"}[name]
             return f"import pyautogui; pyautogui.{fn}({int(a['x'])}, {int(a['y'])})"
@@ -272,7 +301,7 @@ class OSWorld(CUAEnv):
             elif name == "fail":
                 h["obs"], *_ = env.step("FAIL", pause=0)
             else:
-                cmd = self._command(name, args)
+                cmd = self._command(name, args, self._size(h) if self.coords == "norm1000" else None)
                 if cmd is None:
                     return self._obs(h, f"unknown action {name}")
                 h["obs"], *_ = env.step(cmd, pause=1)
@@ -291,9 +320,17 @@ class OSWorld(CUAEnv):
             h["png"] = png
         else:  # a broken picture: the last whole one stands
             png = h.get("png")
-        return Obs(self._table(o.get("accessibility_tree")), png, ended, error)
+        scale = self._size(h) if self.coords == "norm1000" else None
+        return Obs(self._table(o.get("accessibility_tree"), scale), png, ended, error)
 
-    def _table(self, tree: str | None) -> str:
+    @staticmethod
+    def _scaled(pair: str, size: tuple[int, int]) -> str:
+        """``"(x, y)"`` in pixels -> on the 0-1000 scale."""
+        import re
+        n = re.findall(r"-?\d+", pair)
+        return f"({round(int(n[0]) * 1000 / size[0])}, {round(int(n[1]) * 1000 / size[1])})" if len(n) == 2 else pair
+
+    def _table(self, tree: str | None, scale: tuple[int, int] | None = None) -> str:
         if not tree:
             return ""
         import xml.etree.ElementTree as ET
@@ -302,7 +339,10 @@ class OSWorld(CUAEnv):
         rows = ["tag\tname\ttext\tposition\tsize"]
         for n in filter_nodes(ET.fromstring(tree), "ubuntu"):
             text = (n.text or "").replace("\n", " ")[:80]
-            rows.append(f"{n.tag}\t{n.get('name', '')}\t{text}\t{n.get('{%scomponent}screencoord' % ns, '')}\t{n.get('{%scomponent}size' % ns, '')}")
+            pos, size = n.get('{%scomponent}screencoord' % ns, ''), n.get('{%scomponent}size' % ns, '')
+            if scale is not None:
+                pos, size = self._scaled(pos, scale), self._scaled(size, scale)
+            rows.append(f"{n.tag}\t{n.get('name', '')}\t{text}\t{pos}\t{size}")
         return "\n".join(rows[: self.max_rows])
 
     def check(self, h, spec, final: bool = False):

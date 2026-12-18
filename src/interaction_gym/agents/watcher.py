@@ -143,7 +143,10 @@ class ScreenToolAgent:
     really took — the agent as fast as it is; a ``SILENT`` glance too), during which it starts no other round (what
     arrives meanwhile waits for the next): at the end of a user turn; when all tool results are back; and
     a **glance** when the screen changed without the agent's doing (the other side acted) and it last glanced at least
-    ``look_ms`` ago (reply ``SILENT`` to do nothing). A round's tool calls go out when its words start. While the user
+    ``look_ms`` ago (reply ``SILENT`` to do nothing). Speech and actions are separate channels: a round's tool calls go
+    out as soon as it is thought out, also while the agent is still speaking, and the next round may be thought while it
+    speaks; its words queue behind any speech still playing. The agent is stepped every ``spec.chunk_ms`` (200 ms in the
+    CUA demos), like a duplex model's time chunk. While the user
     is talking, the agent starts no new round, and stops (or never starts) speaking. ``keep_results``: only the newest
     so many tool results are sent in full (older pages are dropped from the history, like older pictures)."""
 
@@ -235,9 +238,10 @@ class ScreenToolAgent:
         took = round((time.monotonic() - t0) * 1000)
         self.trace.append({"t": t, "kind": kind, "frame_t": self.frame_t, "frames": shown, "said": text or None, "calls": [c["name"] for c in r["tool_calls"]],
                            "ms": took})
-        t_out = self.ready_t = t + (took if self.llm_ms == "measured" else self.llm_ms)
-        if text:  # say it, then act: a round's calls go out when its words start (after any speech still playing)
-            t_out = max(t_out, self.speaking.end if self.speaking is not None else 0)
+        t_act = self.ready_t = t + (took if self.llm_ms == "measured" else self.llm_ms)
+        # speech and actions are separate channels: the calls go out as soon as the round is thought out, whether or not
+        # it is still speaking; its words follow any speech still playing
+        t_out = max(t_act, self.speaking.end if text and self.speaking is not None else 0)
         msg = {"role": "assistant", "content": r["content"] or ""}
         if r["tool_calls"]:
             msg["tool_calls"] = []
@@ -246,7 +250,7 @@ class ScreenToolAgent:
                 call = ToolCall(f"c{self.n}", c["name"], c["arguments"] if isinstance(c["arguments"], dict) else {})
                 msg["tool_calls"].append({"id": call.id, "type": "function", "function": {"name": call.name, "arguments": json.dumps(call.arguments)}})
                 self.pending.add(call.id)
-                out.append(Frame(CALL["agent"], t_out, call))
+                out.append(Frame(CALL["agent"], t_act, call))
         self.msgs.append(msg)
         if text:
             self.n += 1
