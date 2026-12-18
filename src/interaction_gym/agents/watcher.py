@@ -18,6 +18,18 @@ LOOK = ("(Your view of the caller's screen has changed: the image above is what 
         "caller's attention right now, say it in one short sentence. Otherwise reply with exactly " + SILENT + ".)")
 
 
+# a sentence in which the agent narrates its own work ("I'll click...", "Let me open...", "I can see the menu")
+NARRATION = re.compile(r"^\s*(?:ok(?:ay)?,?\s+|now,?\s+|next,?\s+|first,?\s+|then,?\s+)?(?:i'?ll|i will|i'm going to|i am going to|"
+                       r"let me|let's|i can see|i see|i'm|i need to|i should|i will now|to do this)\b", re.I)
+
+
+def quiet(text: str) -> str:
+    """What is worth saying of the words that came with tool calls: the sentences that are not narration of the agent's
+    own work (a question, something the caller asked to be told, a problem)."""
+    parts = re.split(r"(?<=[.!?])\s+", text.strip())
+    return " ".join(p for p in parts if p and (p.rstrip().endswith("?") or not NARRATION.match(p))).strip()
+
+
 def _image(png: bytes) -> dict:
     return {"type": "image_url", "image_url": {"url": "data:image/png;base64," + base64.b64encode(png).decode()}}
 
@@ -137,7 +149,8 @@ class ScreenToolAgent:
     busy thinking) and goes with its next LLM call, oldest first, each with its time — so a banner that showed and went
     while it thought is still seen, late, as a streaming omni model would ingest it. ``max_frames`` caps a call's
     pictures (the newest are kept; the server's ``--limit-mm-per-prompt`` must allow as many); earlier calls' pictures
-    are dropped from the history.
+    are dropped from the history. ``quiet``: words that come with tool calls are said only where they are meant for the
+    caller (``quiet``: narration such as "I'll click ..." is dropped; questions are kept); a reply without calls is said.
 
     Rounds, each taking ``llm_ms`` of simulated time (``"measured"``: as long as the LLM call, and the TTS of its words,
     really took — the agent as fast as it is; a ``SILENT`` glance too), during which it starts no other round (what
@@ -152,8 +165,9 @@ class ScreenToolAgent:
 
     def __init__(self, spec: AgentSpec, llm, llm_ms: int | str = 800, look_ms: int = 1000, max_rounds: int = 12, tts=None,
                  voice: str = "aiden", language: str = "English", screen: str = SCREEN, wps: float = 2.8, keep_results: int | None = None,
-                 max_frames: int = 6):
+                 max_frames: int = 6, quiet: bool = False):
         self.spec, self.llm, self.llm_ms, self.look_ms, self.max_rounds = spec, llm, llm_ms, look_ms, max_rounds
+        self.quiet = quiet
         self.max_frames = max_frames
         self.unseen: list[tuple[int, VideoFrame]] = []  # distinct frames since the last round, buffered like audio
         self.keep_results = keep_results
@@ -233,6 +247,8 @@ class ScreenToolAgent:
             return out
         if kind == "glance":
             text = re.sub(rf"\b{SILENT}\b", "", text, flags=re.I).strip()
+        if self.quiet and r["tool_calls"]:  # working: only what is meant for the caller is said (the rest stays in its history)
+            text = quiet(text)
             self.msgs.append({"role": "user", "content": "(Your screen changed: the caller did something on the page.)"})
         audio = await self.tts.synth(text, self.voice, None, language=self.language) if text and self.tts is not None else None
         took = round((time.monotonic() - t0) * 1000)

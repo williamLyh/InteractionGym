@@ -90,7 +90,7 @@ async def run(env_, tid, cue, seed, args, llm, vlm, tts, media):
     sim = Env({"user": user, "tools": world}, spec, max_ms=args.max_s * 1000)
     agent_tts = SteadySpeech(tts, seed=seed) if args.voices else tts  # one steady preset voice for the assistant
     agent = ScreenToolAgent(spec, vlm, "measured" if real else args.llm_ms, args.look_ms, max_rounds=args.max_rounds, tts=agent_tts,
-                            voice=args.agent_voice, keep_results=3, max_frames=args.max_frames)
+                            voice=args.agent_voice, keep_results=3, max_frames=args.max_frames, quiet=not args.narrate)
     try:
         obs, done = await sim.reset(task, seed=0), False
         while not done:
@@ -119,6 +119,7 @@ async def main():
     ap.add_argument("--voices", action="store_true", help="IG's realistic caller (persona voice + clones, surroundings, backchannels) "
                     "and a steady assistant voice; needs the TTS (IG_TTS_URL) and clone (IG_CLONE_URL) servers")
     ap.add_argument("--agent-voice", default="aiden")
+    ap.add_argument("--narrate", action="store_true", help="say the words that come with tool calls too (default: only what is for the caller)")
     ap.add_argument("--max-frames", type=int, default=6, help="frames per agent call (the stream since its last call)")
     ap.add_argument("--native", action="store_true", help="the VLM server parses tool calls itself")
     ap.add_argument("--out", type=Path)

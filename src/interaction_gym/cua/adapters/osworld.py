@@ -349,7 +349,10 @@ class OSWorld(CUAEnv):
         env = h["env"]
         ev = copy.deepcopy(spec.config["evaluator"])
         ev["postconfig"] = h["task"]["evaluator"].get("postconfig", []) if final else []
-        saved = env.evaluator
+        saved, ctl = env.evaluator, env.controller
+        tries = (ctl.retry_times, ctl.retry_interval)
+        if not final:  # in-call checks run with the machine going: a file that is not there yet fails at once, not after
+            ctl.retry_times, ctl.retry_interval = 1, 0  # 3 tries 5 s apart (2026-12-18: ~14 s of machine time per action)
         try:
             env._set_evaluator_info({"evaluator": ev})
             return float(env.evaluate())
@@ -357,6 +360,7 @@ class OSWorld(CUAEnv):
             return 0.0
         finally:
             env._set_evaluator_info({"evaluator": saved})
+            ctl.retry_times, ctl.retry_interval = tries
 
     def irreversible(self, h, name, args, obs):
         return False

@@ -371,3 +371,10 @@ def test_screen_tool_agent_sees_the_screen_at_its_own_rate():
     env = run(tk, FakeForm({"14": "cierra", "16": "11L"}, "17"), lambda spec: ScreenToolAgent(spec, vlm, llm_ms=500, look_ms=1000), fps=1.0)
     res = co.evaluate(env, tk)
     assert res["success"] and res["waited"] and not res["agent_typed_secret"], res
+
+
+def test_quiet_keeps_only_what_is_for_the_caller():
+    from interaction_gym.agents.watcher import quiet
+    assert quiet("I'll open the Command Palette. Let me click on it.") == ""
+    assert quiet("I can see the menu is open. Your Northbank code is 909022.") == "Your Northbank code is 909022."
+    assert quiet("I'll fill it in. What name should I use?") == "What name should I use?"
