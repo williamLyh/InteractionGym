@@ -85,3 +85,16 @@ Cost: 0.40 GPU-h (24 min job incl. 170 s start) + a 59 min CPU download job.
 as video (and the frame the agent's current round is working from, with its lag), the call as one audio track, the
 agent's thinking rounds, tool calls and screen cues on one scrubbable timeline. Text-only runs get a preview voice
 from macOS `say` fitted to each turn's slot (labelled on the page; it is not the simulated audio). Needs ffmpeg.
+`python -m interaction_gym.viewer.record RUN_DIR` records it as MP4s (the page seeked frame by frame in headless
+Chrome; defaults 5 fps, 1920x1080 laid out at 1280x720, 300 kbit/s, 4 at once: six 6-minute calls in ~100 s, ~13 MB each).
+
+### OSWorld with voices and the stream (2026-12-18, job 9553113: 1 GH200, 2 h 13 min ≈ 2.2 GPU-h)
+
+Data clock (`--action-ms measured`: the VM paused while anything is generated; drift ≤ 15 s, from checks), the caller
+on Qwen3-TTS + Fun-CosyVoice3 clones with the DEMAND bank, the agent's screen at 1 frame/s (≤ 6 frames a call),
+desktop notifications (`notify-send`; GNOME keeps the banner while the desktop is idle). VS Code line length 50 and
+autosave 500 ms × as written / withheld / misspoke: advert never mentioned; code read in 4/6 (5–13 s after it
+showed); all 6 checker fail — Qwen4 wrote both coordinates into `x` ("73, 940"): up to 91 of 98 actions failed on it
+(the adapter now reads them). AndroidWorld's emulator cannot be held: `avd stop` does not stop the guest clock on
+macOS, and Google no longer publishes a Linux arm64 emulator (last CI build 13278466 purged) — data mode on AW drifts
+(224 s in a voiced call); use OSWorld for data simulation.

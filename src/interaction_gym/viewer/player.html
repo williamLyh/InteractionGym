@@ -140,6 +140,13 @@ body.rec .wrap { max-width: none; padding-block: 18px; }
 body.rec .stage:not(.wide) .phone { height: 560px; }
 body.rec .stage:not(.wide) .phone.small { height: 400px; }
 body.rec .note { display: none; }
+body.rec .stage.wide { grid-template-columns: auto minmax(0, 1fr); }
+body.rec .stage.wide .phone { width: auto; height: 520px; }
+body.rec .stage.wide .phone.small { width: auto; height: 210px; }
+body.rec .stage.wide .now { gap: 6px; }
+body.rec .stage.wide .box { padding: 6px 10px; }
+body.rec .stage.wide .call .res { max-height: 3em; }
+body.rec .stage.wide .cue .t { display: none; }
 
 @media (max-width: 980px) {
   .stage { grid-template-columns: auto minmax(0, 1fr); }
@@ -205,6 +212,9 @@ body.rec .note { display: none; }
   <div class="lbl rec-hide">事件记录 · 点击跳转</div>
   <div class="log"><table><tbody id="log"></tbody></table></div>
 
+  <details class="rec-hide box" id="recbox" hidden><summary class="lbl">录像 · 这一通的 MP4（viewer/record.py 录制）</summary>
+    <video id="vid" controls preload="none" style="width:100%;max-width:960px;margin-top:8px;border-radius:8px"></video></details>
+
   <div class="foot"><kbd>空格</kbd> 播放/暂停 · <kbd>←</kbd><kbd>→</kbd> ±1 s（<kbd>Shift</kbd> ±5 s）· <kbd>[</kbd><kbd>]</kbd> 上/下一通 · 时间轴上点击或拖动定位，<kbd>Ctrl</kbd>/<kbd>⌘</kbd>+滚轮缩放</div>
 </div>
 <div class="tip" id="tip" hidden></div>
@@ -261,6 +271,10 @@ function select(i) {
   $('tdur').textContent = sec(ep.dur);
   $('anote').textContent = AUDIO_NOTE[ep.audio_kind] || '';
   au.src = MEDIA + ep.audio; au.playbackRate = rate;
+  // a recording of this call, if one was made (videos/<id>.mp4 next to the page)
+  $('recbox').hidden = true; $('vid').onloadedmetadata = () => { $('recbox').hidden = false; };
+  $('vid').onerror = () => { $('recbox').hidden = true; };
+  $('vid').src = 'videos/' + encodeURIComponent(ep.id) + '.mp4'; $('vid').load();
   buildLog(); zoom = 1; buildTimeline(); seek(0);
   try { localStorage.setItem('ig-player-ep', ep.id); } catch (e) {}
 }
