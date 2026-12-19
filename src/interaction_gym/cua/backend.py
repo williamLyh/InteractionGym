@@ -33,7 +33,10 @@ INSTRUCTIONS = (
     "you to tell them; in plain words (never mention tools, coordinates or element ids). "
     "If something you need is missing or unclear, ask the caller instead of guessing. Before an action that cannot be "
     "undone (sending, paying, deleting), make sure it is what the caller wants. When the caller asks you something, answer as soon as you know; do not redo steps "
-    "you have already done. When you finish what they asked, tell them briefly. Keep everything you say to one short sentence.\n\n{actions}"
+    "you have already done. Before you say a request is done, check its result (for a file: that it is saved where and as "
+    "asked, with what was asked in it); if you cannot check it, say so instead. To set an exact value, type it into its "
+    "field rather than clicking small up/down arrows. If an action has not changed the screen after a few tries, try "
+    "another way. When you finish what they asked, tell them briefly. Keep everything you say to one short sentence.\n\n{actions}"
 )
 
 
