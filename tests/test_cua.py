@@ -654,3 +654,33 @@ def test_live_bundle_runs_on_the_toy_phone_without_models(tmp_path, monkeypatch)
         assert m["agent_rounds"] is not None and m["goal"]
     notes = json.loads((tmp_path / "run" / "notes.json").read_text())
     assert all("checker pass" in n for n in notes.values())
+
+
+def test_osworld_checks_run_the_machine_only_while_reading_from_it():
+    import time
+    import types
+    from interaction_gym.cua.adapters import osworld
+
+    state, seen = ["run"], []
+
+    class Ctl:
+        http_server = "http://vm"
+
+        def get_file(self, path):
+            seen.append(state[0])
+            time.sleep(0.02)
+
+        def get_vm_thing(self):  # (a controller call made of another one)
+            seen.append(state[0])
+            return self.get_file("x")
+
+    env = osworld.OSWorld.__new__(osworld.OSWorld)
+    env.pause = lambda h: (state.__setitem__(0, "paused"), True)[1]
+    env.resume = lambda h: state.__setitem__(0, "run")
+    h = {"env": types.SimpleNamespace(controller=Ctl())}
+    restore = env._run_only_to_talk(h)
+    time.sleep(0.1)  # (the checker comparing files: paused)
+    h["env"].controller.get_vm_thing()
+    assert state[0] == "paused" and seen == ["run", "run"]
+    restore()
+    assert state[0] == "run" and "get_file" not in h["env"].controller.__dict__ and 100 <= env.held_ms(h) < 250

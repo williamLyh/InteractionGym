@@ -41,11 +41,12 @@ class _Handle:
         self.ran_ms, self.since = 0.0, time.monotonic()  # the machine's own clock: time run while paused, and since when it runs
 
     def machine_ms(self) -> float:
-        return self.ran_ms + ((time.monotonic() - self.since) * 1000 if self.since is not None else 0.0)
+        run = self.ran_ms + ((time.monotonic() - self.since) * 1000 if self.since is not None else 0.0)
+        return run - self.env.held_ms(self.h)
 
     def hold(self) -> None:
         if self.since is not None and self.env.pause(self.h):
-            self.ran_ms, self.since = self.machine_ms(), None
+            self.ran_ms, self.since = self.machine_ms() + self.env.held_ms(self.h), None
 
     def go(self) -> None:
         if self.since is None:

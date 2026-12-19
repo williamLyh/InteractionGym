@@ -512,10 +512,54 @@ class OSWorld(CUAEnv):
             except Exception:  # noqa: BLE001 — a transport error: the usual retries
                 return get_file(path, **kw)
         getters.get_vm_file, ctl.get_file = once, strict
+        restore = self._run_only_to_talk(h) if not final else None
         try:
             return [self.check(h, s, final) for s in specs]
         finally:
+            if restore is not None:
+                restore()
             getters.get_vm_file, ctl.get_file = orig, get_file
+
+    def _run_only_to_talk(self, h):
+        """During in-call checks the machine runs only while the checker talks to it (a controller call: a file, a
+        command): fetching the expected files and comparing (a docx's images, say) happen with it paused — 2026-12-19,
+        with it running, ~14-50 s of machine time per check put the machine up to 323 s ahead. The time paused adds to
+        ``held_ms``. Returns what puts things back (None: this machine cannot be paused)."""
+        ctl = h["env"].controller
+        if not self.pause(h):
+            return None
+        names = [n for n in dir(ctl) if not n.startswith("_") and callable(getattr(ctl, n, None))]
+        since, depth = [time.monotonic()], [0]  # (paused since; controller calls under way, one inside another)
+
+        def held():
+            h["held_ms"] = h.get("held_ms", 0.0) + (time.monotonic() - since[0]) * 1000
+
+        def running(fn):
+            def call(*a, **kw):
+                if depth[0] == 0:
+                    held()
+                    self.resume(h)
+                depth[0] += 1
+                try:
+                    return fn(*a, **kw)
+                finally:
+                    depth[0] -= 1
+                    if depth[0] == 0:
+                        self.pause(h)
+                        since[0] = time.monotonic()
+            return call
+        for n in names:
+            setattr(ctl, n, running(getattr(ctl, n)))
+
+        def restore():
+            for n in names:
+                ctl.__dict__.pop(n, None)
+            held()
+            self.resume(h)
+        return restore
+
+    def held_ms(self, h) -> float:
+        return h.get("held_ms", 0.0) if isinstance(h, dict) else 0.0
 
     def irreversible(self, h, name, args, obs):
         return False

@@ -181,6 +181,11 @@ class CUAEnv:
     def resume(self, h: Any) -> None:
         pass
 
+    def held_ms(self, h: Any) -> float:
+        """How long the machine was paused by the adapter itself while ``CUABackend`` let it run (a check that runs it
+        only while reading from it): not part of the machine's clock."""
+        return 0.0
+
 
 # ---------------------------------------------------------------- registry
 
