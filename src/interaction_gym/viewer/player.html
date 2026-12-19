@@ -14,7 +14,7 @@
 * { box-sizing: border-box; }
 html, body { background: var(--bg); color: var(--fg); }
 body { margin: 0; font: 14px/1.5 var(--sans); }
-.wrap { max-width: 1400px; margin: 0 auto; padding-inline: 16px; padding-block: 16px 40px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; }
+.wrap { max-width: 1800px; margin: 0 auto; padding-inline: 16px; padding-block: 16px 40px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; }
 h1 { font-size: 17px; font-weight: 600; margin: 0; letter-spacing: .01em; }
 .mono { font-family: var(--mono); font-variant-numeric: tabular-nums; }
 .muted { color: var(--muted); }
@@ -56,7 +56,7 @@ header { display: grid; gap: 10px; }
 .phone .flash.on { opacity: 1; }
 .cap { font-size: 12px; color: var(--muted); max-width: 290px; }
 /* a landscape screen (a desktop): the screen takes the left, the agent's stream and the live panel the right */
-.stage.wide { grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); }
+.stage.wide { grid-template-columns: minmax(0, 7fr) minmax(0, 3fr); }
 .stage.wide > .screen:first-child { grid-row: span 2; }
 .stage.wide .screen { justify-items: stretch; }
 .stage.wide .phone { height: auto; width: 100%; border-radius: 10px; border-width: 4px; }
@@ -145,13 +145,14 @@ canvas.wave { display: block; width: 100%; height: 100%; }
 kbd { font: 11px var(--mono); border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 4px; padding: 0 4px; color: var(--muted); }
 
 body.rec .eps, body.rec .log, body.rec .foot, body.rec .rec-hide, body.rec .zoom, body.rec .rates, body.rec #play { display: none !important; }
-body.rec .wrap { max-width: none; padding-block: 18px; }
+body.rec .wrap { max-width: none; padding-block: 12px; gap: 10px; }
 body.rec .stage:not(.wide) .phone { height: 560px; }
 body.rec .stage:not(.wide) .phone.small { height: 400px; }
 body.rec .note { display: none; }
 body.rec .stage.wide { grid-template-columns: auto minmax(0, 1fr); }
-body.rec .stage.wide .phone { width: auto; height: 520px; }
-body.rec .stage.wide .phone.small { width: auto; height: 210px; justify-self: start; }
+body.rec .stage.wide .phone { width: auto; height: 690px; max-width: 100%; justify-self: start; }
+body.rec .stage.wide .phone.small { width: auto; height: 300px; justify-self: start; }
+body.rec .stage.wide > .screen:first-child > .lbl, body.rec .stage.wide ~ .transport, body.rec .stage.wide ~ .tl .legend { display: none; }
 body.rec .stage.wide .now { gap: 6px; }
 body.rec .stage.wide .box { padding: 6px 10px; }
 body.rec .stage.wide .call .res { max-height: 3em; }
