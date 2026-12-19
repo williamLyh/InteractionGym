@@ -177,6 +177,8 @@ class CUACaller(oa.AppUser):
                 rows[k] = {**rows[k], "variants": {**rows[k]["variants"], "before": 0.0}}
         view = {**view, "steps": rows, "lagging": lagging}
         super()._see(c, t, view)
+        if c["all_done_t"] is not None and any(s.get("change") and s["change"].get("told_t") is None and s["asked"] for s in c["steps"]):
+            c["extra"], c["next_at"] = "", t  # (a change of mind still to come: said now, not a goodbye)
         if c["all_done_t"] is not None and self._waiting(c, t):
             c["extra"] = "\n\n" + STILL_WAITING
 
@@ -204,12 +206,13 @@ class CUACaller(oa.AppUser):
             wants = [w for w in (self._content(s.get("said")), self._content(s.get("want"))) if w]
             if s["stage"] == nxt and any(len(words & w) >= max(2, 0.6 * len(w)) for w in wants):
                 s["asked"] = True
-                c["asks"].append({"t": last.t0, "stage": nxt, "barge_in": False, "said": " ".join(seg.text for seg in lines), "own_words": True})
+                c["asks"].append({"t": last.t0, "end": last.end, "stage": nxt, "barge_in": False, "said": " ".join(seg.text for seg in lines),
+                                  "own_words": True})
         if all(s["asked"] for s in c["steps"]) and c.get("next_at") is not None and c.get("all_done_t") is None:
             c["next_at"] = None
 
     def _change_due(self, st) -> tuple[int, int] | None:
-        """(step, when) of a change of mind still to come: ``ms`` after the caller started asking for that step."""
+        """(step, when) of a change of mind still to come: ``ms`` after the caller finished asking for that step."""
         c = st["co"]
         for k, s in enumerate(c["steps"]):
             ch = s.get("change")
@@ -217,9 +220,9 @@ class CUACaller(oa.AppUser):
                 continue
             if s["stage"] == 0:
                 first = min((x for x in st["mine"].values() if x.kind is None), key=lambda x: x.t0, default=None)
-                t0 = None if first is None else first.t0
+                t0 = None if first is None else first.end
             else:
-                t0 = next((a["t"] for a in c["asks"] if a["stage"] == s["stage"]), None)
+                t0 = next((a.get("end", a["t"]) for a in c["asks"] if a["stage"] == s["stage"]), None)
             if t0 is not None:
                 return k, t0 + ch["ms"]
         return None
@@ -238,7 +241,7 @@ class CUACaller(oa.AppUser):
             frames, how = frames + more, "scripted"
         said = min((x for x in st["mine"].values() if x.kind is None and x.t0 >= t), key=lambda x: x.t0, default=None)
         c["extra"], ch["told_t"], s["want"] = "", t, ch["want_new"]
-        c["all_done_t"] = None
+        c["all_done_t"] = c["next_at"] = None  # (the screen is seen afresh against the new value)
         c["changes"].append({"step": k, "t": t, "planned_t": self._planned_change_t(st, k), "barge_in": talking, "how": how,
                              "said": said.text if said is not None else None, "old": ch["old"], "new": ch["new"]})
         return frames, wake

@@ -55,7 +55,7 @@ HELD = (" When you asked, you did not say {vague_said} yet: it is {value}. Do no
         "asks for it, or is about to do it without knowing it, tell it {value}.")
 HELD_LATER = (" When you ask for this — {want} — you do not say {value} yet (you say {vague_said} instead). Do not offer "
               "it on your own; if the assistant asks for it, or is about to do it without knowing it, tell it {value}.")
-CHANGE_MS = (6_000, 14_000)  # when a session's caller changes their mind: this long after asking for that request
+CHANGE_MS = (4_000, 12_000)  # when a session's caller changes their mind: this long after they finished asking for that request
 SLIPPED = " (as you meant it: when you asked, you said one thing wrong without noticing)"
 WAITING = (" You are also waiting for {message} from {sender} with a verification code, and you cannot read your {device}'s "
            "notifications from where you sit: you asked the assistant to read the code out to you when it arrives. You do "

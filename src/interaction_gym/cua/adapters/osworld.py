@@ -409,6 +409,7 @@ class OSWorld(CUAEnv):
                 r = env.controller.execute_python_command(cmd)
                 if isinstance(r, dict) and r.get("status") == "error":
                     return Obs("", self._shot(h), False, str(r.get("message") or r.get("error") or "failed")[:300])
+                env.action_history.append(cmd)  # (as ``env.step`` does: OSWorld's checker scores 0 while "FAIL" is the last action)
             return Obs("done", self._shot(h), False, "")
         except Exception as e:  # noqa: BLE001
             return Obs("", h.get("png"), False, f"{type(e).__name__}: {e}")

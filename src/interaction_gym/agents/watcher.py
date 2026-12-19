@@ -157,7 +157,9 @@ EARLY = ("(The caller is still speaking. So far you have heard: \"{heard}\". Do 
          "start moving, with tools only and saying nothing; you will hear the rest. Nothing that cannot be undone "
          "(deleting, sending, submitting, buying, overwriting a file) before you have heard all of it. If the next step "
          "needs a detail you have not heard yet, stop there and call no tool until it comes. If what you hear next does "
-         "not fit what you started, change course at once. If no step is clear yet, call no tool.)")
+         "not fit what you started, change course at once. If no step is clear yet, call no tool. Never give up on it "
+         "while you are still hearing it.)")
+GIVE_UP = ("fail", "done", "finish", "give_up")  # tools an early round is not offered: a request half heard is not one to end
 HOLD = ("(The caller has paused. If their words so far are clearly an unfinished sentence — they stopped mid-thought — "
         "say nothing and call no tool: they will go on. Otherwise answer.)")
 STREAM = "(The images above are your screen as it streamed in since you last looked, oldest first; the last one is now.)"
@@ -340,7 +342,7 @@ class ScreenToolAgent:
             msgs[-1] = {"role": "user", "content": last["content"][:-1] + [{"type": "text", "text": end["text"] + "\n\n" + note}]}
         else:
             msgs.append({"role": "user", "content": note})
-        r = await self.llm.complete(msgs, self.tools)
+        r = await self.llm.complete(msgs, [x for x in self.tools if x.get("function", {}).get("name") not in GIVE_UP])
         took = round((time.monotonic() - t0) * 1000)
         t_act = self.ready_t = t + (took if self.llm_ms == "measured" else self.llm_ms)
         self.trace.append({"t": t, "kind": "early", "frame_t": self.frame_t, "frames": [ft for ft, _ in frames], "said": None,

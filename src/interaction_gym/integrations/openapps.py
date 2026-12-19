@@ -669,7 +669,7 @@ class AppUser(co.CoUser):
         for s in c["steps"]:
             if s["stage"] == n["stage"]:
                 s["asked"] = True
-        c["asks"].append({"t": seg.t0, "stage": n["stage"], "barge_in": over, "said": seg.text, "plan": c["plans"][n["stage"]]["mode"],
+        c["asks"].append({"t": seg.t0, "stage": n["stage"], "barge_in": over, "said": seg.text, "end": seg.end, "plan": c["plans"][n["stage"]]["mode"],
                           "how": n["how"]})
         c["note"], c["extra"], c["next_at"], c["shown_t"], c["work_at"] = None, "", None, None, None
         c["ask_end"] = seg.end
