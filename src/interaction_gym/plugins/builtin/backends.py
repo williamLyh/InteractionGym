@@ -81,7 +81,7 @@ class ToolChatConfig(ChatConfig):
     native: bool = False  # native tool calling (forced on the hosted API) or prompted
     responses: bool = False  # OpenAI's Responses API (models that take function tools only there)
     effort: str | None = None  # its reasoning effort
-    cache: bool = False  # keep the conversation server-side (previous_response_id): only the new input is sent
+    cache: bool = False  # explicit prompt-cache breakpoints (the instructions and the history before the newest pictures)
     max_calls: int | None = None  # stop calling the model after this many requests (a cost cap, per client)
 
 

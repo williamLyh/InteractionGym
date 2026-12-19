@@ -608,3 +608,39 @@ def test_the_caller_hangs_up_after_goodbye_or_when_nothing_happens():
     st = env.sim.states["user"]
     first = max(x.end for x in st["mine"].values() if x.kind is None)
     assert st["hung_up"] is not None and 0 <= st["hung_up"] - first - 8000 <= 1200 and env.t < 30_000
+
+
+LIVE_ON_TOY = """
+- id: tasks
+  config: {env: toy, ids: [message, [add_contact, alarm]], cues: [none, staged], caller: true}
+- {id: user_llm, plugin: backend/cua_rule_caller, config: {}}
+- {id: listener_llm, plugin: backend/cua_rule_caller, config: {}}
+- {id: tts, plugin: backend/tts_fake, config: {}}
+- {id: clone_tts, plugin: backend/tts_fake, config: {}}
+- {id: machine, config: {env: toy, clock: free}}
+- {id: agent, plugin: agent/cua_script, config: {env: toy}}
+- id: user
+  config: {llm: user_llm, voice: {tts: fast_tts, clone: clone}, timing: {respond_after_ms: 600}, bye_ms: 1500, quiet_ms: 12000}
+- remove: agent_llm
+- {id: controlled, config: {video: null}}
+"""
+
+
+def test_live_bundle_runs_on_the_toy_phone_without_models(tmp_path, monkeypatch):
+    """``cua_live`` (what examples/cua_demo.py runs) with its models swapped for rules, a fake TTS and the toy's own
+    solution: every call passes, the caller hangs up by itself, the record has what the replay page reads."""
+    import json
+
+    from interaction_gym.plugins.cli import main
+
+    monkeypatch.setenv("IG_SOUNDBANK", "synthetic")
+    (tmp_path / "toy.yml").write_text(LIVE_ON_TOY)
+    assert main(["run", "cua_live", "--patch", str(tmp_path / "toy.yml"), "--set", "env.max_ms=120000", "--out", str(tmp_path / "run")]) in (0, None)
+    eps = [json.loads(line) for line in (tmp_path / "run" / "episodes.jsonl").read_text().splitlines()]
+    assert len(eps) == 3 and all(e["eval"]["reward"]["total"] == 1.0 for e in eps)
+    for e in eps:
+        m = e["meta"]
+        assert m["hung_up"] is not None and m["duration_ms"] < 60_000 and "checker pass" in m["note"] and m["cua"]["success"]
+        assert m["agent_rounds"] is not None and m["goal"]
+    notes = json.loads((tmp_path / "run" / "notes.json").read_text())
+    assert all("checker pass" in n for n in notes.values())

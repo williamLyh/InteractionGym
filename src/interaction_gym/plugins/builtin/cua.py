@@ -237,3 +237,35 @@ def cua_scorer(ctx, cfg: CuaScorerConfig):
             ep["meta"]["agent_rounds"] = agent.trace
         return {k: v for k, v in res.items() if k != "user_llm"}
     return score
+
+
+@dataclass
+class CuaLogConfig:
+    usage: list = field(default_factory=list)  # row ids of model backends whose token usage is printed at the end
+    turns: bool = True  # print each call's words too
+
+
+@plugin("sink", "cua_log", config=CuaLogConfig)
+def cua_log(ctx, cfg: CuaLogConfig):
+    """Prints ``== <episode>: <meta.note>`` per call (and its words), and the models' usage when the run ends."""
+    import json
+
+    from .sinks import Sink
+
+    class Log(Sink):
+        def write(self, ep, env, agent) -> None:
+            print(f"\n== {ep['meta']['episode_id']}: {ep['meta'].get('note', '')}", flush=True)
+            if cfg.turns:
+                for t in ep["turns"]:
+                    if t["text"]:
+                        print(f"   {t['start_time'] / 1000:6.1f}s {t['role']:5s} {t['text']}", flush=True)
+
+        def close(self) -> None:
+            for rid in cfg.usage:
+                try:
+                    client = ctx[rid]
+                except PluginError:  # (a row this composition removed)
+                    continue
+                usage = getattr(client, "usage", None) or getattr(getattr(client, "inner", None), "usage", None) or {}
+                print(f"{rid} usage: {json.dumps(usage)}", flush=True)
+    return Log()

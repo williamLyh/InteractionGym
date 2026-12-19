@@ -23,6 +23,25 @@ Wrong values the agent produces by itself are seen through the decoys (each slot
 
 **No LLM judges the screen.** The caller LLM only words the turn; what is wrong comes from the checker.
 
+## Who owns what (plugins, 2026-12-19)
+
+A call is the bundle `cua_live` (`examples/cua_demo.py` only turns its flags into `--set`s on it); each part is a row:
+
+- **the caller** (`role/cua_caller` → `cua.CUACaller` + `cua.CUASource`): what it says and when — its first request
+  in its own words (`spoken_first`), held-back values, the planned next request and change of mind, its voice (a
+  real speaker's pack: `user.VoicePack.choose`), listener, surroundings — and when it **hangs up** (`bye_ms` after a
+  goodbye, `quiet_ms` of nothing happening once everything is asked; `st["hung_up"]`, which ends the `Env`);
+- **the assistant** (`agent/screen_tool` → `agents.watcher.ScreenToolAgent`): its manners (`watcher.RULES`: speak
+  briefly, ask instead of guessing, check a result before saying it is done, type exact values, change tack when an
+  action does nothing), its steady voice, endpointing, early action. The machine's session says only what is operated
+  and how (`cua.backend.INSTRUCTIONS`: the device, the tools);
+- **the machine** (`tool/cua` in `node/tool_world`): clock (lockstep), check pacing, and several machines
+  (`machine.urls`): an episode takes a free one, so `driver.concurrency` calls run at once in one process;
+- **the scoring** (`scorer/cua`): `cua.evaluate`, `meta.cua` and one line on the call (`cua.summary` → `meta.note`).
+
+Parallel OSWorld: one `cua.remote osworld` server per VM (ports 8031, 8032, …; each boots its own overlay, free ports,
+work dir), then `--url` with all of them. The models' and TTS's waits overlap; the GPU (TTS) serves every call.
+
 ## Adding an environment
 
 1. Subclass `CUAEnv` (template: `cua/adapters/toy.py`, ~100 lines): `task_ids`, `load` → `TaskSpec(instruction, config)`,
