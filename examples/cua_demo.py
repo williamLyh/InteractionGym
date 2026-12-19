@@ -182,10 +182,74 @@ async def run(env_, tid, cue, seed, args, llm, vlm, tts, media):
     return task, res, ep
 
 
+def _without(argv: list[str], names: tuple[str, ...]) -> list[str]:
+    """``argv`` without these options and their values."""
+    out, skip = [], False
+    for x in argv:
+        if skip:
+            skip = False
+        elif x in names:
+            skip = True
+        elif not x.startswith(tuple(f"{n}=" for n in names)):
+            out.append(x)
+    return out
+
+
+async def fan_out(args, urls: list[str]) -> None:
+    """The calls of ``--ids`` (each id with all its cues and seeds) in parallel, one per machine: each runs as this
+    script in its own process on the next free URL, writing ``OUT/parts/NNN``; their output is printed whole as each
+    ends, and the parts are merged into ``OUT`` (episodes, media, notes, the browsable run). A cap such as
+    ``--max-agent-calls`` then holds per call."""
+    import shutil
+    import sys
+
+    if not args.out:
+        raise SystemExit("several --url need --out")
+    base = _without(sys.argv[1:], ("--url", "--ids", "--out"))
+    parts, free = args.out / "parts", asyncio.Queue()
+    for u in urls:
+        free.put_nowait(u)
+    usage: dict[str, dict] = {"agent": {}, "caller": {}}
+
+    async def one(n: int, tid: str) -> None:
+        url = await free.get()
+        try:
+            print(f"-> [{n}] {tid} on {url}", flush=True)
+            p = await asyncio.create_subprocess_exec(sys.executable, __file__, *base, "--url", url, "--ids", tid,
+                                                     "--out", str(parts / f"{n:03d}"), stdout=asyncio.subprocess.PIPE,
+                                                     stderr=asyncio.subprocess.STDOUT)
+            text = (await p.communicate())[0].decode(errors="replace")
+            for line in text.splitlines():
+                for who in usage:
+                    if line.startswith(f"{who} model usage: "):
+                        for k, v in json.loads(line.split(": ", 1)[1]).items():
+                            usage[who][k] = usage[who].get(k, 0) + v
+            print(f"<- [{n}] {tid} (exit {p.returncode})\n{text}", flush=True)
+        finally:
+            free.put_nowait(url)
+
+    await asyncio.gather(*(one(n, t) for n, t in enumerate(args.ids.split(","))))
+    eps, notes = [], {}
+    for part in sorted(parts.iterdir()):
+        if (part / "episodes.jsonl").exists():
+            eps += [json.loads(l) for l in (part / "episodes.jsonl").read_text().splitlines() if l.strip()]
+            notes.update(json.loads((part / "notes.json").read_text()))
+        if (part / "media").is_dir():
+            shutil.copytree(part / "media", args.out / "media", dirs_exist_ok=True)
+    from interaction_gym.viewer import export_run
+    save(eps, args.out / "episodes.jsonl")
+    (args.out / "notes.json").write_text(json.dumps(notes, indent=1))
+    export_run(eps, args.out, notes=notes, title=f"CUA calls on {args.env} ({len(urls)} machines)")
+    print(f"\nrun: {args.out / 'index.html'} ({len(eps)} calls)")
+    print("agent model usage:", json.dumps(usage["agent"]), flush=True)
+    print("caller model usage:", json.dumps(usage["caller"]), flush=True)
+
+
 async def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--env", default="toy")
-    ap.add_argument("--url", help="for --env remote")
+    ap.add_argument("--url", help="for --env remote; several, comma-separated: one machine each, the calls run in parallel "
+                    "(each in its own process on the next free machine; needs --out)")
     ap.add_argument("--kw", nargs="*", default=[], help="adapter keyword arguments key=value")
     ap.add_argument("--ids", required=True, help="comma-separated task ids; a+b is one staged chain")
     ap.add_argument("--cues", default="none")
@@ -231,6 +295,8 @@ async def main():
     ap.add_argument("--max-rounds", type=int, default=40)
     ap.add_argument("--max-s", type=int, default=240)
     args = ap.parse_args()
+    if args.url and "," in args.url:
+        return await fan_out(args, args.url.split(","))
     kw = dict(x.split("=", 1) for x in args.kw)
     if args.url:
         kw["url"] = args.url
