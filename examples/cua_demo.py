@@ -96,12 +96,16 @@ def _keep(text: str) -> set[str]:
 async def spoken_first(task, llm) -> None:
     """The first request in the caller's own spoken words (LLM), when it keeps everything ``_keep`` finds (else as written)."""
     sc = task.scenario
-    if sc.get("slip") or sc.get("withheld") or sc["first_turn"] != sc.get("first_turn_meant", sc["first_turn"]):
-        return
+    if sc.get("slip") or (sc.get("withheld") and sc.get("cue") != "session") or sc["first_turn"] != sc.get("first_turn_meant", sc["first_turn"]):
+        return  # (a session's held-back value is in a later request's wording or a vague phrase the rewrite may say its own way)
     text = sc["first_turn"]
     want = _keep(text.removeprefix("Hi! "))
     for _ in range(2):
-        new = (await llm.chat([{"role": "user", "content": SPOKEN_FIRST.format(text=text.removeprefix("Hi! "))}])).strip().strip('"')
+        try:
+            new = (await llm.chat([{"role": "user", "content": SPOKEN_FIRST.format(text=text.removeprefix("Hi! "))}])).strip().strip('"')
+        except Exception as e:  # (e.g. the reasoning used up max_tokens: the request is said as written)
+            print(f"   spoken-first: {type(e).__name__}: {str(e)[:120]}")
+            continue
         if new and all(w in new.lower() for w in want):
             sc["first_turn_written"], sc["first_turn"], sc["first_turn_meant"] = text, new, new
             return
@@ -231,7 +235,7 @@ async def main():
     if args.url:
         kw["url"] = args.url
     env_ = cua.get(args.env, **kw)
-    llm = OpenAIChat(LLM_URL, LLM_MODEL, max_tokens=600 if args.user_effort else 150, temperature=0.7, **({"reasoning_effort": args.user_effort} if args.user_effort else {}))
+    llm = OpenAIChat(LLM_URL, LLM_MODEL, max_tokens=2000 if args.user_effort else 150, temperature=0.7, **({"reasoning_effort": args.user_effort} if args.user_effort else {}))
     vlm = (ToolChat(VLM_URL, VLM_MODEL, native=True, responses=True, effort=args.vlm_effort, cache=True,  # e.g. gpt-6.1-terra
                     max_calls=args.max_agent_calls) if args.vlm_responses
            else ToolChat(VLM_URL, VLM_MODEL, native=args.native, max_tokens=500, temperature=0))
