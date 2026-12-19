@@ -512,12 +512,18 @@ class OSWorld(CUAEnv):
             except Exception:  # noqa: BLE001 — a transport error: the usual retries
                 return get_file(path, **kw)
         getters.get_vm_file, ctl.get_file = once, strict
+        setup = h["env"].setup_controller
+        # in-call checks have no postconfig: no connection check first (the server's /terminal walks the accessibility
+        # tree: ~18 s of machine time per check with LibreOffice open, 2026-12-19)
+        if not final:
+            setup.setup = lambda config, *a, **kw: True if not config else type(setup).setup(setup, config, *a, **kw)
         restore = self._run_only_to_talk(h) if not final else None
         try:
             return [self.check(h, s, final) for s in specs]
         finally:
             if restore is not None:
                 restore()
+            setup.__dict__.pop("setup", None)
             getters.get_vm_file, ctl.get_file = orig, get_file
 
     def _run_only_to_talk(self, h):
