@@ -25,18 +25,9 @@ from ..tools import ToolBackend, ToolCall, ToolResult, ToolWorld
 from ..video import SCREEN
 from .adapter import CUAEnv, Obs, TaskSpec
 
-INSTRUCTIONS = (
-    "You operate the caller's {device} for them on a voice call. The screen is shared: the caller sees everything you do, "
-    "and you see it too, as an image with each message. Each tool acts on the {device} and returns the screen afterwards. "
-    "Do what the caller asks. Work quietly: an action needs no words, and the caller watches the screen. Speak only when "
-    "you have something for the caller: an answer, a question, a problem, that their request is done, or what they asked "
-    "you to tell them; in plain words (never mention tools, coordinates or element ids). "
-    "If something you need is missing or unclear, ask the caller instead of guessing. Before an action that cannot be "
-    "undone (sending, paying, deleting), make sure it is what the caller wants. When the caller asks you something, answer as soon as you know; do not redo steps "
-    "you have already done. Before you say a request is done, check its result (for a file: that it is saved where and as "
-    "asked, with what was asked in it); if you cannot check it, say so instead. To set an exact value, type it into its "
-    "field rather than clicking small up/down arrows. If an action has not changed the screen after a few tries, try "
-    "another way. When you finish what they asked, tell them briefly. Keep everything you say to one short sentence.\n\n{actions}"
+INSTRUCTIONS = (  # what is operated and how; the assistant's manners are its own (agents.watcher.RULES)
+    "The screen is the caller's {device}, shared on the call: the caller sees everything you do, and you see it too, as an "
+    "image with each message. Each tool acts on the {device} and returns the screen afterwards.\n\n{actions}"
 )
 
 

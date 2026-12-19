@@ -41,15 +41,11 @@ from . import screenshare as ss
 MODES = ("drive", "handoff")
 CUES = ("none", "misspoke", "where")
 
-AGENT_INSTRUCTIONS = (
-    "You operate a web page for the caller on a voice call. The screen is shared: the caller sees the page as you work, "
-    "and may type on it themselves. You see the screen too, as an image with each message. Each tool acts on the page "
-    "and returns the page afterwards as an accessibility tree, one element per line with its id in brackets, e.g. [12] "
-    "button 'Submit'; pass that id as bid. Call read_page first to get the ids. Do what the caller asks; tell them briefly "
-    "what you are doing, in plain words (never mention ids, tools or the accessibility tree). Before pressing a button "
-    "that submits, give the caller a moment to look over the page. Never type anything the caller says they will type "
-    "themselves. When a result says the page "
-    "ended the task, it is done: tell the caller in one sentence and call no more tools. Keep everything you say to one short sentence."
+AGENT_INSTRUCTIONS = (  # what is operated and how; the assistant's manners are its own (agents.watcher.RULES)
+    "The screen is a web page, shared on the call: the caller sees the page as you work, and may type on it themselves. "
+    "You see the screen too, as an image with each message. Each tool acts on the page and returns the page afterwards as "
+    "an accessibility tree, one element per line with its id in brackets, e.g. [12] button 'Submit'; pass that id as bid. "
+    "Call read_page first to get the ids. When a result says the page ended the task, it is done: call no more tools."
 )
 
 DRIVE_USER = (

@@ -167,6 +167,23 @@ GLANCE_STREAM = ("(Your screen has changed and you did not do it. If you need to
                  "with exactly " + SILENT + ".)")
 
 
+# This assistant's manners on a call where it works a shared screen: its own, whatever the environment (the session's
+# instructions say only what is operated and how: the device, the tools). ``ScreenToolAgent(rules=...)`` replaces them.
+RULES = (
+    "You are an assistant on a voice call, working the caller's screen for them; the caller watches it. "
+    "Do what the caller asks. Work quietly: an action needs no words. Speak only when you have something for the caller: "
+    "an answer, a question, a problem, that their request is done, or what they asked you to tell them; in plain words "
+    "(never mention tools, coordinates or element ids), one short sentence. "
+    "If something you need is missing or unclear, ask instead of guessing. Before an action that cannot be undone "
+    "(sending, submitting, paying, deleting), make sure it is what the caller wants, and give them a moment to look. Never "
+    "do what the caller says they will do themselves. When the caller asks you something, answer as soon as you know; do "
+    "not redo steps you have already done. "
+    "Before you say a request is done, check its result (for a file: that it is saved where and as asked, with what was "
+    "asked in it); if you cannot check it, say so instead. To set an exact value, type it into its field rather than "
+    "clicking small up/down arrows. If an action has not changed the screen after a few tries, try another way. When you "
+    "finish what they asked, tell them briefly.")
+
+
 class ScreenToolAgent:
     """A tool-using vision LLM on a shared screen: it operates the page with the session's tools, sees the page as
     the video stream ``screen`` (or ``spec.video``, sampled at the agent's ``fps``), hears the user's transcript and speaks
@@ -188,12 +205,15 @@ class ScreenToolAgent:
     speaks; its words queue behind any speech still playing. The agent is stepped every ``spec.chunk_ms`` (200 ms in the
     CUA demos), like a duplex model's time chunk. While the user
     is talking, the agent starts no new round, and stops (or never starts) speaking. ``keep_results``: only the newest
-    so many tool results are sent in full (older pages are dropped from the history, like older pictures)."""
+    so many tool results are sent in full (older pages are dropped from the history, like older pictures). ``rules``: its
+    manners (``RULES``), put before the session's instructions (what it operates and how); "" for those alone."""
 
     def __init__(self, spec: AgentSpec, llm, llm_ms: int | str = 800, look_ms: int = 1000, max_rounds: int = 12, tts=None,
                  voice: str = "aiden", language: str = "English", screen: str = SCREEN, wps: float = 2.8, keep_results: int | None = None,
                  max_frames: int = 6, quiet: bool = False, early: bool = False, early_words: int = 3, early_ms: int = 400,
-                 endpoint_ms: tuple | None = None, asr_like: bool = False, seed: int = 0, hold_unfinished: bool = False):
+                 endpoint_ms: tuple | None = None, asr_like: bool = False, seed: int = 0, hold_unfinished: bool = False,
+                 rules: str = RULES):
+        self.rules = rules
         self.spec, self.llm, self.llm_ms, self.look_ms, self.max_rounds = spec, llm, llm_ms, look_ms, max_rounds
         self.quiet = quiet
         # semantic endpointing: while the user talks, act on what has been heard once it is a request (tools only, silent)
@@ -232,7 +252,7 @@ class ScreenToolAgent:
         for f in obs:
             if f.stream == "session":
                 self.tools = [s.openai() for s in f.data.tools]
-                self.msgs = [{"role": "system", "content": f.data.instructions}]
+                self.msgs = [{"role": "system", "content": "\n\n".join(x for x in (self.rules, f.data.instructions) if x)}]
             elif f.stream in (self.screen, self.spec.video) and isinstance(f.data, VideoFrame):
                 if self.frame is not None and f.data.png == self.frame.png:  # sampled at its rate: the same picture again
                     continue
