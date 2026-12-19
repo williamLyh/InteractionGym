@@ -79,6 +79,10 @@ def chat(ctx, cfg: ChatConfig):
 @dataclass
 class ToolChatConfig(ChatConfig):
     native: bool = False  # native tool calling (forced on the hosted API) or prompted
+    responses: bool = False  # OpenAI's Responses API (models that take function tools only there)
+    effort: str | None = None  # its reasoning effort
+    cache: bool = False  # keep the conversation server-side (previous_response_id): only the new input is sent
+    max_calls: int | None = None  # stop calling the model after this many requests (a cost cap, per client)
 
 
 @plugin("backend", "tool_chat", config=ToolChatConfig)
@@ -88,7 +92,8 @@ def tool_chat(ctx, cfg: ToolChatConfig):
 
     base = cfg.base_url or "https://api.openai.com/v1"
     client = ToolChat(base, cfg.model, cfg.native, api_key_env=cfg.api_key_env, api=cfg.api, retries=cfg.retries, timeout=cfg.timeout,
-                      reasoning_tokens=cfg.reasoning_tokens, **cfg.defaults)
+                      reasoning_tokens=cfg.reasoning_tokens, responses=cfg.responses, effort=cfg.effort, cache=cfg.cache,
+                      max_calls=cfg.max_calls, **cfg.defaults)
     if cfg.seed == "episode":
         raise PluginError("backend/tool_chat: the cascaded agent seeds its own calls per episode; use seed: null")
     return _seeded(client, cfg.seed, cfg.cached)
@@ -113,10 +118,24 @@ def tts(ctx, cfg: SpeechConfig):
 
 
 @dataclass
+class TempoConfig:
+    tts: str  # row id of the TTS whose lines are sped up
+    rate: float = 1.0  # say every line this much faster (pitch kept)
+
+
+@plugin("backend", "tempo", config=TempoConfig, refs=("tts",))
+def tempo(ctx, cfg: TempoConfig):
+    """A TTS whose every line is said ``rate`` times as fast (``agents.speech.Tempo``): the pace of a voice."""
+    from ...agents.speech import Tempo
+
+    return ctx[cfg.tts] if cfg.rate == 1 else Tempo(ctx[cfg.tts], cfg.rate)
+
+
+@dataclass
 class CloneFallbackConfig:
     clone: str  # row id of the cloning TTS
     plain: str  # row id of the preset-voice TTS used when cloning fails
-    voice: str = "ryan"  # the plain TTS's speaker
+    voice: str | None = "ryan"  # the plain TTS's speaker; None: the speaker the line was asked in (the persona's preset)
 
 
 @plugin("backend", "clone_fallback", config=CloneFallbackConfig, refs=("clone", "plain"))

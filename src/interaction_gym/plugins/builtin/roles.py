@@ -103,6 +103,30 @@ def _voice(ctx, v: VoiceConfig | dict | None) -> Voice:
 VOICE_REFS = {"voice.tts": (), "voice.clone": ()}
 
 
+def turn_taking(timing: dict, row: str) -> TurnTaking:
+    """``TurnTaking`` from a config's ``timing``: its fields, ``response_delay`` a dict of ``ResponseDelay`` fields or
+    true (the default one)."""
+    timing = dict(timing)
+    rd = timing.pop("response_delay", None)
+    if rd is not None and rd is not False:  # {} or true: the default ResponseDelay; a dict: its fields
+        timing["response_delay"] = ResponseDelay(**(rd if isinstance(rd, dict) else {}))
+    try:
+        return TurnTaking(**timing)
+    except TypeError as e:
+        raise PluginError(f"{row}: timing: {e}") from None
+
+
+def behaviors(b) -> Behaviors:
+    """``Behaviors`` from a config: its fields, a ``Behaviors``, or "persona" (``user.PERSONA``: the persona's own)."""
+    if isinstance(b, Behaviors):
+        return b
+    if b == "persona":
+        from ...user import PERSONA
+
+        return PERSONA
+    return Behaviors(**(b or {}))
+
+
 @dataclass
 class ReplayConfig:
     stream: str = "user.speech"
@@ -139,14 +163,10 @@ def user(ctx, cfg: UserConfig):
     from ...soundscape import Soundscape
     from ..compose import is_factory
 
-    timing = dict(cfg.timing)
-    rd = timing.pop("response_delay", None)
-    if rd is not None and rd is not False:  # {} or true: the default ResponseDelay; a dict: its fields
-        timing["response_delay"] = ResponseDelay(**(rd if isinstance(rd, dict) else {}))
     per_task_bg = cfg.soundscape is not None and cfg.soundscape.get("background") == "scenario"
+    tt = turn_taking(cfg.timing, "role/user")
     try:
-        tt = TurnTaking(**timing)
-        beh = cfg.behaviors if isinstance(cfg.behaviors, Behaviors) else Behaviors(**cfg.behaviors) if cfg.behaviors or not cfg.benchmark else None
+        beh = behaviors(cfg.behaviors) if cfg.behaviors or not cfg.benchmark else None
         soundscape = Soundscape(**{**cfg.soundscape, **({"background": True} if per_task_bg else {})}) if cfg.soundscape is not None else None
     except TypeError as e:
         raise PluginError(f"role/user: {e}") from None

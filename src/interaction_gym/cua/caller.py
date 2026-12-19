@@ -97,10 +97,52 @@ class CheckEyes:
                  "what you want now.)")
 
 
+SPOKEN_FIRST = ("Rewrite this request as the caller would actually say it at the start of a phone call to an assistant "
+                "using their computer: casual and spoken, contractions, one or two short sentences, any natural opening "
+                "(not always a greeting). Keep every name, number, file name, setting and value exactly as written; drop "
+                "nothing the assistant needs. Reply with the words only.\n\nRequest: {text}")
+
+
+def _keep(text: str) -> set[str]:
+    """What a rewording must keep: numbers, quoted names, names in capitals or with _ . / %, mid-sentence."""
+    quoted = {q.lower() for q in re.findall(r"[\"“'‘]([^\"”'’]{2,})[\"”'’]", text)}
+    words = re.findall(r"[\w./%+:-]+", text)
+    out = {w.lower() for k, w in enumerate(words) if re.search(r"\d|[_./%]", w) or (k and w[:1].isupper() and w.lower() not in ("i", "i'm"))}
+    return {w.strip(".:") for w in out | quoted if w.strip(".:")}
+
+
 class CUASource(co.CoSource):
     """``CoSource`` that shows the caller LLM its own first turn as it *meant* it. A person who misspoke a value does
     not notice until the screen shows it, or the agent reads it back; an LLM that reads its own wrong words next to
-    what it wants corrects itself at once (seen on AndroidWorld, 2026-12-17: seven unprompted corrections)."""
+    what it wants corrects itself at once (seen on AndroidWorld, 2026-12-17: seven unprompted corrections).
+
+    ``spoken_first``: the caller says the first request in their own spoken words (the LLM rewords the benchmark's
+    written instruction, ``SPOKEN_FIRST``), kept only when every value ``_keep`` finds survives (else as written); the
+    written one stays in ``scenario["first_turn_written"]``."""
+
+    def __init__(self, llm, *args, spoken_first: bool = False, **kw):
+        super().__init__(llm, *args, **kw)
+        self.spoken_first = spoken_first
+
+    async def next(self, i, task, convo, **kw):
+        if i == 0 and self.spoken_first and "first_turn_written" not in task.scenario:
+            await self._reword_first(task.scenario)
+        return await super().next(i, task, convo, **kw)
+
+    async def _reword_first(self, sc: dict) -> None:
+        if sc.get("slip") or (sc.get("withheld") and sc.get("cue") != "session") or sc["first_turn"] != sc.get("first_turn_meant", sc["first_turn"]):
+            return  # (a session's held-back value is in a later request's wording or a vague phrase the rewrite may say its own way)
+        text = sc["first_turn"].removeprefix("Hi! ")
+        want = _keep(text)
+        for _ in range(2):
+            try:
+                llm = getattr(self.llm, "inner", self.llm)  # (not one of the call's lines: kept off its record)
+                new = (await llm.chat([{"role": "user", "content": SPOKEN_FIRST.format(text=text)}])).strip().strip('"')
+            except Exception:  # noqa: BLE001 — (e.g. the reasoning used up max_tokens: the request is said as written)
+                continue
+            if new and all(w in new.lower() for w in want):
+                sc["first_turn_written"], sc["first_turn"], sc["first_turn_meant"] = sc["first_turn"], new, new
+                return
 
     def messages(self, task, convo, barge_in=False):
         msgs = super().messages(task, convo, barge_in)
@@ -134,13 +176,17 @@ class CUACaller(oa.AppUser):
     """The caller on any CUA adapter's screen. Staged calls: the next task is asked ``think_ms`` after the screen shows
     the ones asked so far done (and nothing wrong); when all is done they thank and hang up — but a caller waiting for
     a code on the screen (``screen_cues``) stays on the line until the agent has read it out, or ``wait_ms`` after it
-    arrived."""
+    arrived.
+
+    The caller hangs up (``st["hung_up"]``: the time; ``Env`` ends the call there): ``bye_ms`` after the last words
+    once they have said goodbye and the agent's answer, if any, has ended; or, with every request asked, after
+    ``quiet_ms`` in which nobody spoke and the agent did nothing on the screen (done, or given up on). None: never."""
 
     eyes = CheckEyes
 
-    def __init__(self, *args, wait_ms: int = 30_000, lag_ms: int = 10_000, **kw):
+    def __init__(self, *args, wait_ms: int = 30_000, lag_ms: int = 10_000, bye_ms: int | None = None, quiet_ms: int | None = None, **kw):
         super().__init__(*args, **kw)
-        self.wait_ms, self.lag_ms = wait_ms, lag_ms
+        self.wait_ms, self.lag_ms, self.bye_ms, self.quiet_ms = wait_ms, lag_ms, bye_ms, quiet_ms
 
     def init_state(self, task, rng):
         st = super().init_state(task, rng)
@@ -160,7 +206,25 @@ class CUACaller(oa.AppUser):
 
     async def step(self, st, t, inbox):
         st["co"]["agent_t0"] = sorted(s.t0 for s in st["agent"].values())  # (for _see: when the agent spoke)
-        return await super().step(st, t, inbox)
+        frames, wake = await super().step(st, t, inbox)
+        end = self._hang_up_at(st, t)
+        if end is not None and st.get("hung_up") is None:
+            if t >= end:
+                st["hung_up"] = t
+            else:
+                wake = end if wake is None else min(wake, end)
+        return frames, wake
+
+    def _hang_up_at(self, st, t) -> int | None:
+        """When the caller will hang up, as things stand (None: not now)."""
+        c = st["co"]
+        said = [x for x in (*st["mine"].values(), *st["agent"].values()) if getattr(x, "kind", None) is None]  # (its own sounds aside)
+        last = max((x.end for x in said), default=0)
+        if self.bye_ms is not None and st["done"] and not st["pending"]:
+            return last + self.bye_ms  # (after its goodbye, and after an answer of the agent's still playing)
+        if self.quiet_ms is not None and all(s["asked"] for s in c["steps"]) and not self._waiting(c, t):
+            return max(last, c.get("acted_t") or 0) + self.quiet_ms
+        return None
 
     def _see(self, c, t, view):
         # a step not shown done may only be the check lagging until lag_ms after the agent first spoke since it was asked

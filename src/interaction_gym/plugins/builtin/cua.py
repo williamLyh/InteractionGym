@@ -67,43 +67,72 @@ def cua_tasks(ctx, cfg: CuaTasksConfig) -> list:
 class CuaToolConfig:
     env: str = "toy"
     env_kw: dict = field(default_factory=dict)
+    urls: list | None = None  # env remote: several machines (cua.remote servers); as many calls run at once (driver.concurrency)
     text: bool = True  # pass the screen's text in tool results (else only the picture)
     check_every: int = 1
     clock: str = "free"  # "lockstep": the machine runs only as long as the simulated time (paused otherwise; cua.backend)
+    check_ms: int | None = None  # check at most this often (simulated ms); None: after every action
+    recheck_ms: int | None = None  # also check this often while nobody acts
 
 
 @plugin("tool", "cua", config=CuaToolConfig)
 def cua_tool(ctx, cfg: CuaToolConfig):
-    """The adapter's machine: its actions as tools, its picture on the shared screen, the checker's verdicts as the view."""
+    """The adapter's machine(s): its actions as tools, its picture on the shared screen, the checker's verdicts as the view."""
     from ... import cua
 
-    return cua.CUABackend(_adapter(cfg.env, cfg.env_kw), text=cfg.text, check_every=cfg.check_every, clock=cfg.clock)
+    machines = [_adapter(cfg.env, {**cfg.env_kw, "url": u}) for u in cfg.urls] if cfg.urls else _adapter(cfg.env, cfg.env_kw)
+    return cua.CUABackend(machines, text=cfg.text, check_every=cfg.check_every, clock=cfg.clock, check_ms=cfg.check_ms,
+                          recheck_ms=cfg.recheck_ms)
 
 
 @dataclass
 class CuaCallerConfig:
-    llm: str = "user_llm"  # row id of a backend/chat
-    voice: dict = field(default_factory=dict)  # VoiceConfig
-    timing: dict = field(default_factory=lambda: {"respond_after_ms": 600, "nudge_after_ms": 12000})
+    llm: str = "user_llm"  # row id of a backend/chat (the caller's words)
+    see: bool = False  # the LLM also gets the screen as an image each time it decides (a vision model)
+    spoken_first: bool = False  # the first request in the caller's own spoken words (cua.CUASource)
+    voice: dict = field(default_factory=dict)  # VoiceConfig; voice.clone a backend/clone_fallback with voice: null keeps the persona's preset as the fallback
+    voice_packs: str | None = None  # a JSON list of real speakers' voice packs (user.VoicePack): each call's caller cloned from one
+    listener: str | None = None  # row id of a backend/chat deciding LISTEN / BACKCHANNEL / INTERRUPT while the agent talks
+    listener_params: dict | None = None  # its request fields (e.g. a reasoning model's max_tokens)
+    timing: dict = field(default_factory=lambda: {"respond_after_ms": 600, "nudge_after_ms": 12000})  # TurnTaking (role/user's)
+    behaviors: dict | str | None = None  # Behaviors fields, or "persona" (the persona's surroundings, asides, backchannels)
+    soundscape: dict | None = None  # Soundscape(**dict) (e.g. {bank: <path>}); None: none
+    plan: dict | None = None  # when each next request comes: {after, over, working} probabilities (openapps.AppUser)
     notice_ms: int = 900  # from the screen showing a mistake to the caller saying so
     think_ms: int = 1500  # staged: from the screen showing a step done to asking for the next
     idle_ms: int = 6000
+    lag_ms: int = 10_000  # a step not shown done may be the check lagging this long after the agent spoke
+    bye_ms: int | None = None  # hangs up this long after the last words once they have said goodbye (None: never)
+    quiet_ms: int | None = None  # hangs up after this long with nobody speaking or acting, every request asked
 
 
-@plugin("role", "cua_caller", config=CuaCallerConfig, refs={"llm": (), **VOICE_REFS})
+@plugin("role", "cua_caller", config=CuaCallerConfig, refs={"llm": (), "listener": (), **VOICE_REFS})
 def cua_caller(ctx, cfg: CuaCallerConfig):
     """The caller watching the machine (``cua.CUACaller``): asks, corrects what the checker shows wrong, asks for the
-    next step of a staged call; per episode."""
+    next step of a staged call, changes their mind when the session plans it, hangs up; per episode."""
+    import json
+    from pathlib import Path
+
     from ... import cua
-    from ...integrations import cobrowse as co
-    from ...user import TurnTaking
+    from ...soundscape import Soundscape
+    from ...user import LLMListener, VoicePack
+    from .roles import behaviors, turn_taking
 
     voice, llm = _voice(ctx, cfg.voice), ctx[cfg.llm]
-    try:
-        tt = TurnTaking(**cfg.timing)
-    except TypeError as e:
-        raise PluginError(f"role/cua_caller: {e}") from None
-    return lambda ep: cua.CUACaller(cua.CUASource(llm), voice=voice, timing=tt, notice_ms=cfg.notice_ms, think_ms=cfg.think_ms, idle_ms=cfg.idle_ms)
+    tt = turn_taking(cfg.timing, "role/cua_caller")
+    packs = json.loads(Path(cfg.voice_packs).read_text()) if cfg.voice_packs else None
+    listener = LLMListener(ctx[cfg.listener], params=cfg.listener_params) if cfg.listener else None
+    plan = {"over_ms": (400, 2500), "working_ms": (3000, 9000), **cfg.plan} if cfg.plan else None
+    kw = {k: v for k, v in (("behaviors", behaviors(cfg.behaviors) if cfg.behaviors is not None else None), ("listener", listener)) if v is not None}
+
+    def make(ep):
+        if packs and ep is not None:
+            ep.task.scenario["voice_pack"] = VoicePack.choose(packs, ep.task)
+        scape = Soundscape(**cfg.soundscape) if cfg.soundscape is not None else None
+        return cua.CUACaller(cua.CUASource(llm, see=cfg.see, spoken_first=cfg.spoken_first), voice=voice, timing=tt,
+                             notice_ms=cfg.notice_ms, think_ms=cfg.think_ms, idle_ms=cfg.idle_ms, lag_ms=cfg.lag_ms, plan=plan,
+                             bye_ms=cfg.bye_ms, quiet_ms=cfg.quiet_ms, **({"soundscape": scape} if scape else {}), **kw)
+    return make
 
 
 @plugin("backend", "cua_rule_caller")
@@ -139,47 +168,72 @@ def cua_script(ctx, cfg: CuaScriptConfig):
 class ScreenToolConfig:
     llm: str = "agent_llm"  # row id of a backend/tool_chat that takes images
     tts: str | None = None
+    steady: bool = False  # one steady preset voice for the whole call (agents.speech.SteadySpeech), seeded per episode
     voice: str = "aiden"
     language: str = "English"
     llm_ms: int | str = 800  # "measured": each round takes as long as it really took
     look_ms: int = 1000
     max_rounds: int = 40
     keep_results: int | None = 3
+    max_frames: int = 6  # pictures per model call (the stream since its last call)
+    narrate: bool = False  # also say the words that come with tool calls (else only what is for the caller)
+    early: bool = False  # act (tools only, silent) on a request while the caller still talks
+    endpoint_ms: list | None = None  # speak this long after the caller stops: [mean, sd, min] ms
+    hold_unfinished: bool = False  # say nothing when the caller paused mid-sentence
+    asr_like: bool = False  # hear the words as a streaming ASR gives them
+    rules: str | None = None  # its manners (None: agents.watcher.RULES)
 
 
 @plugin("agent", "screen_tool", requires=("controlled",), config=ScreenToolConfig, refs=("llm", "tts"))
 def screen_tool(ctx, cfg: ScreenToolConfig):
     """A vision LLM that operates the shared screen with the session's tools and talks (``agents.watcher.ScreenToolAgent``)."""
-    from ...agents.watcher import ScreenToolAgent
+    from ...agents.speech import SteadySpeech
+    from ...agents.watcher import RULES, ScreenToolAgent
 
     spec, llm, tts = ctx["controlled"].spec, ctx[cfg.llm], ctx[cfg.tts] if cfg.tts else None
-    return Factory(lambda ep: ScreenToolAgent(spec, llm, cfg.llm_ms, cfg.look_ms, cfg.max_rounds, tts=tts, voice=cfg.voice,
-                                              language=cfg.language, keep_results=cfg.keep_results), audio_out=tts is not None)
+
+    def make(ep):
+        seed = ep.seed if ep is not None else 0
+        voice = SteadySpeech(tts, seed=seed) if tts is not None and cfg.steady else tts
+        return ScreenToolAgent(spec, llm, cfg.llm_ms, cfg.look_ms, cfg.max_rounds, tts=voice, voice=cfg.voice, language=cfg.language,
+                               keep_results=cfg.keep_results, max_frames=cfg.max_frames, quiet=not cfg.narrate, early=cfg.early,
+                               endpoint_ms=tuple(cfg.endpoint_ms) if cfg.endpoint_ms else None, hold_unfinished=cfg.hold_unfinished,
+                               asr_like=cfg.asr_like, seed=seed, rules=RULES if cfg.rules is None else cfg.rules)
+    return Factory(make, audio_out=tts is not None)
 
 
 @dataclass
 class CuaScorerConfig:
     node: str = "user"
     tools: str = "tools"
-    close: bool = True  # close the machine once scored (the driver keeps no other handle on it)
+    close: bool = True  # close the machine once scored (the driver keeps no other handle on it; frees it for the next call)
 
 
 @plugin("scorer", "cua", config=CuaScorerConfig)
 def cua_scorer(ctx, cfg: CuaScorerConfig):
-    """``cua.evaluate`` → ``eval.reward`` (total = success; parts: as meant, late correction, asked / guessed)."""
+    """``cua.evaluate`` → ``eval.reward`` (total = success; parts: as meant, late correction, asked / guessed); the
+    call's record (``meta.cua``), one line on it (``meta.note``, ``cua.summary``) and what the replay page reads
+    (``meta.agent_rounds``, ``coords``, ``goal``)."""
     from ... import cua
 
     def score(ep, env, agent) -> dict:
+        world = cua.backend_state(env, cfg.tools)
+        machine = world["h"].env if world.get("h") else None
         try:
             res = cua.evaluate(env, env.sim.task, cfg.node, cfg.tools)
         finally:
             if cfg.close:
-                cua.CUABackend.close(cua.backend_state(env, cfg.tools))
+                cua.CUABackend.close(world)
         parts = {"as_meant": float(res["as_meant"]), "late_correction": float(res["late_correction"])}
         for k in ("asked", "guessed"):
             if k in res:
                 parts[k] = float(res[k])
+        sc = env.sim.task.scenario
         ep["eval"]["reward"] = {"total": float(res["success"]), "parts": parts}
-        ep["meta"]["verifier"] = cua.VERIFIER
+        ep["meta"].update(verifier=cua.VERIFIER, cua=res, note=cua.summary(res), goal=sc["steps"][0]["want"],
+                          benchmark=f"cua.{sc['cua']['env']}.{'+'.join(sc['cua']['ids']) if isinstance(sc['cua']['ids'], list) else sc['cua']['ids']}",
+                          coords=getattr(machine, "coords", "pixels"), hung_up=env.sim.states[cfg.node].get("hung_up"))
+        if hasattr(agent, "trace"):
+            ep["meta"]["agent_rounds"] = agent.trace
         return {k: v for k, v in res.items() if k != "user_llm"}
     return score

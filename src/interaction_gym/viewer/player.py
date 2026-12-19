@@ -213,7 +213,7 @@ def episode_view(ep: dict, root: Path, media_dir: Path, note: str | None, speak:
     audio_name = hashlib.sha1(eid.encode()).hexdigest()[:12] + ".mp3"
     audio = _audio(ep, root, media_dir / audio_name, speak, tmp)
     clock = cua.get("clock") or {}
-    return {"id": eid, "note": note or "", "dur": m["duration_ms"], "end": m.get("end_reason"),
+    return {"id": eid, "note": note or m.get("note") or "", "dur": m["duration_ms"], "end": m.get("end_reason"),
             "goal": m.get("goal") or "", "agent": (m.get("agent") or {}).get("model") or (m.get("agent") or {}).get("name", ""),
             "fps": video.get("fps"), "stream": bool(video),
             "success": cua.get("success"), "clock": {"mode": clock.get("mode"), "max_ahead_ms": clock.get("max_ahead_ms")},

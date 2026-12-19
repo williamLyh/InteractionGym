@@ -292,6 +292,13 @@ class VoicePack:
     clips: dict
     meta: dict
 
+    @staticmethod
+    def choose(packs: list[dict], task: Task) -> dict:
+        """The pack for ``task``'s user: one of the persona's gender (any, if none fits), the same for the same task."""
+        gender = (task.scenario.get("profile") or {}).get("gender")
+        fit = [p for p in packs if p.get("gender") == gender] or packs
+        return fit[sum(map(ord, task.id)) % len(fit)]
+
     @classmethod
     def load(cls, spec: dict, sr: int) -> "VoicePack":
         def read(path: str) -> Audio:

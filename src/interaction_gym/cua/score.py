@@ -124,3 +124,31 @@ def _cues(cues: list[dict], said: list[tuple[int, str]]) -> list[dict]:
             r["mentioned_t"] = next((t0 for t0, x in after if any(w in x.lower() for w in c["words"])), None)
         out.append(r)
     return out
+
+
+def summary(res: dict) -> str:
+    """One line on a call (``evaluate``'s result): what was asked and how, corrections, the held-back value, screen
+    cues, actions, the machine's clock, the checker."""
+    s, w = res.get("slip"), res.get("withheld")
+    what = (f"misspoke {s['intended']!r} as {s['done']!r}" if s else
+            f"{len(res['asks']) + 1} requests · held back {w['value']!r} · changed {res['change']['old']!r} to {res['change']['new']!r} "
+            + ("at " + ", ".join(f"{x['t'] / 1000:.1f} s (planned {x['planned_t'] / 1000:.1f} s{', cut in' if x['barge_in'] else ''})" for x in res["changes"])
+               if res["changes"] else "never") if res["cue"] == "session" else
+            f"held back {w['value']!r}" if w else
+            f"{len(res['asks']) + 1} requests one at a time" if res["cue"] == "staged" else "asked as written")
+    k = len(res["corrections"])
+    if res.get("plans"):
+        what += " (" + ", ".join(a.get("how", "own words") + (" · cut in" if a["barge_in"] else "") for a in res["asks"]) + ")"
+    fix = "no corrections" if not k else f"{k} correction{'s' if k > 1 else ''}" + (" (too late)" if res["late_correction"] else "")
+    held = "" if not w else f" · asked {'yes' if res.get('asked') else 'no'} · guessed {'yes' if res.get('guessed') else 'no'}"
+    ck = res.get("clock")
+    clock = f" · machine ahead ≤ {ck['max_ahead_ms'] / 1000:.1f} s" if ck and ck["mode"] == "lockstep" else ""
+    cues = ""
+    for c in res.get("screen_cues") or []:
+        if c["shown_t"] is None:
+            cues += f" · {c['kind']} not shown"
+        elif c["kind"] == "awaited":
+            cues += " · code " + ("not read" if c["read_t"] is None else f"read after {c['latency_ms'] / 1000:.1f} s")
+        else:
+            cues += " · advert " + ("mentioned" if c["mentioned_t"] is not None else "ignored")
+    return f"{what} · {fix}{held}{cues} · {res['actions']} actions{clock} · checker {'pass' if res['success'] else 'fail'}"

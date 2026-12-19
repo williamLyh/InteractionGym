@@ -63,6 +63,7 @@ class ToolWorldConfig:
     screen: str | None = None
     serial: tuple[str, ...] = ()
     refresh_ms: int | None = None  # also re-render the screen this often while nobody acts (ToolWorld)
+    quiet_ms: int | None = 15_000  # ... until this long without activity (None: for the whole call, a continuous stream)
 
 
 @plugin("node", "tool_world", config=ToolWorldConfig, refs=("backends[]",))
@@ -76,7 +77,7 @@ def tool_world(ctx, cfg: ToolWorldConfig):
 
     def make(latency):
         return ToolWorld(backends, latency, callers=tuple(cfg.callers), mode=cfg.mode, screen=cfg.screen, serial=cfg.serial,
-                         refresh_ms=cfg.refresh_ms)
+                         refresh_ms=cfg.refresh_ms, quiet_ms=cfg.quiet_ms)
 
     if cfg.latency_by_task is None:
         return make(cfg.latency_ms)

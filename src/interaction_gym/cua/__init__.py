@@ -20,10 +20,10 @@ Notes: docs/notes/CUA_DUPLEX.md.
 from .adapter import CUAEnv, Obs, Slot, TaskSpec, auto_slots, get, names, register
 from .backend import CUABackend, backend_state, tool_world
 from .caller import CheckEyes, CUACaller, CUASource, RuleCaller
-from .score import VERIFIER, evaluate
+from .score import VERIFIER, evaluate, summary
 from .remote import RemoteEnv
 from .script import ScriptedAgent
 from .spoken import CUES, make_task
 
 __all__ = ["CUAEnv", "Obs", "Slot", "TaskSpec", "auto_slots", "get", "names", "register", "CUABackend", "backend_state", "tool_world",
-           "CheckEyes", "CUACaller", "CUASource", "RuleCaller", "ScriptedAgent", "RemoteEnv", "VERIFIER", "evaluate", "CUES", "make_task"]
+           "CheckEyes", "CUACaller", "CUASource", "RuleCaller", "ScriptedAgent", "RemoteEnv", "VERIFIER", "evaluate", "summary", "CUES", "make_task"]

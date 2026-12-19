@@ -553,3 +553,58 @@ def test_osworld_file_names_are_slots_the_checker_follows():
     assert moved["result"]["path"] == "/home/user/Desktop/price_final.docx" and moved["expected"] == ev["expected"]
     from interaction_gym.cua.spoken import worded
     assert worded(OSWorld(), spec, s, None, said=s.vague) == "Save the document as a name I'll give you on the desktop."
+
+
+class Rewording(CallerLLM):
+    def __init__(self, reply):
+        self.reply, self.asked = reply, 0
+
+    async def chat(self, msgs, **kw):
+        if "Rewrite this request" in msgs[-1]["content"]:
+            self.asked += 1
+            return self.reply
+        return await super().chat(msgs, **kw)
+
+
+def test_the_caller_says_the_first_request_in_their_own_words_keeping_every_value():
+    tk = cua.make_task(ToyPhone(), "message", "none")
+    written = tk.scenario["first_turn"]
+    src = cua.CUASource(Rewording("hey, can you text Bob I'm running ten minutes late?"), spoken_first=True)
+    turn = asyncio.run(src.next(0, tk, []))
+    assert turn.text.startswith("hey, can you text Bob") and tk.scenario["first_turn_written"] == written
+    assert tk.scenario["first_turn_meant"] == turn.text
+    tk = cua.make_task(ToyPhone(), "message", "none")  # a rewording that drops the name is not used
+    llm = Rewording("hey, can you text them I'm late?")
+    turn = asyncio.run(cua.CUASource(llm, spoken_first=True).next(0, tk, []))
+    assert turn.text == tk.scenario["first_turn"] and "first_turn_written" not in tk.scenario and llm.asked == 2
+
+
+def test_the_caller_hangs_up_after_goodbye_or_when_nothing_happens():
+    tk = cua.make_task(ToyPhone(), "alarm", "none")
+    user = cua.CUACaller(cua.CUASource(CallerLLM()), timing=TurnTaking(respond_after_ms=500), bye_ms=1500)
+    spec = AgentSpec(chunk_ms=200, obs=("user.speech", SCREEN, "tool.result"))
+    env = Env({"user": user, "tools": cua.tool_world(ToyPhone(), latency_ms=300, refresh_ms=1000, quiet_ms=None)}, spec, max_ms=60_000)
+    agent = Script(spec, lambda h, t: timed(alarm("2026-12-18"), t) + [(t + 7000, "say", "Your alarm is set for 7:30 on the 18th.")])
+
+    async def go(env):
+        obs, done = await env.reset(tk, seed=0), False
+        while not done:
+            obs, _, done = await env.step(await agent.act(env.t, obs))
+    try:
+        asyncio.run(go(env))
+    finally:
+        cua.CUABackend.close(cua.backend_state(env))
+    st = env.sim.states["user"]
+    last = max(x.end for x in (*st["mine"].values(), *st["agent"].values()) if x.kind is None)  # (the agent answered the goodbye)
+    assert st["done"] and st["hung_up"] is not None and 0 <= st["hung_up"] - last - 1500 <= 400 and env.t < 30_000
+    # an agent that never answers: with the request asked and nothing happening, the caller gives up
+    user = cua.CUACaller(cua.CUASource(CallerLLM()), timing=TurnTaking(respond_after_ms=500, nudge_after_ms=10**9), quiet_ms=8000)
+    env = Env({"user": user, "tools": cua.tool_world(ToyPhone(), latency_ms=300, refresh_ms=1000, quiet_ms=None)}, spec, max_ms=60_000)
+    agent = Script(spec, lambda h, t: [])
+    try:
+        asyncio.run(go(env))
+    finally:
+        cua.CUABackend.close(cua.backend_state(env))
+    st = env.sim.states["user"]
+    first = max(x.end for x in st["mine"].values() if x.kind is None)
+    assert st["hung_up"] is not None and 0 <= st["hung_up"] - first - 8000 <= 1200 and env.t < 30_000

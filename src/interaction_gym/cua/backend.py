@@ -34,8 +34,8 @@ INSTRUCTIONS = (  # what is operated and how; the assistant's manners are its ow
 class _Handle:
     """One open environment and the thread all its calls run on."""
 
-    def __init__(self, env: CUAEnv, specs: list[TaskSpec], seed: int):
-        self.env, self.specs = env, specs
+    def __init__(self, env: CUAEnv, specs: list[TaskSpec], seed: int, release=None):
+        self.env, self.specs, self.release = env, specs, release
         self.pool = ThreadPoolExecutor(1, thread_name_prefix=f"cua-{env.name}")
         self.h = self.pool.submit(env.open, specs, seed).result()
         self.ran_ms, self.since = 0.0, time.monotonic()  # the machine's own clock: time run while paused, and since when it runs
@@ -61,10 +61,13 @@ class _Handle:
             self.pool.submit(self.env.close, self.h).result()
         finally:
             self.pool.shutdown(wait=False)
+            if self.release is not None:
+                self.release(self.env)
 
 
 class CUABackend(ToolBackend):
-    """``adapter``: a ``CUAEnv``. ``text``: pass the screen's text (accessibility tree / UI dump) in tool results (else
+    """``adapter``: a ``CUAEnv``, or several of the same kind (machines: an episode takes a free one and gives it back
+    when closed, so as many calls as machines run at once). ``text``: pass the screen's text (accessibility tree / UI dump) in tool results (else
     only the picture). ``check_every``: check the variants after every n-th action (the true config after every one).
     ``clock``: ``"lockstep"`` (the machine runs as long as the simulated time, see the module docstring) or ``"free"``
     (it runs in real time, whatever the episode's clock says). ``check_ms``: check at most this often in simulated time
@@ -74,6 +77,9 @@ class CUABackend(ToolBackend):
     def __init__(self, adapter: CUAEnv, text: bool = True, check_every: int = 1, max_text: int = 6000, clock: str = "free",
                  check_ms: int | None = None, recheck_ms: int | None = None):
         assert clock in ("free", "lockstep"), clock
+        self.machines = list(adapter) if isinstance(adapter, (list, tuple)) else [adapter]
+        self.free = list(self.machines)
+        adapter = self.machines[0]
         self.adapter, self.text, self.check_every, self.max_text, self.clock_mode = adapter, text, check_every, max_text, clock
         self.check_ms, self.recheck_ms = check_ms, recheck_ms  # recheck: also check this often with nobody acting (an app
         # may write its state a few seconds after the change: Chrome saves its preferences late)
@@ -89,8 +95,10 @@ class CUABackend(ToolBackend):
     def reset(self, task: Task, rng) -> dict:
         steps = task.scenario["steps"]
         specs = [TaskSpec.from_dict(s["spec"]) for s in steps]
-        h = _Handle(self.adapter, specs, task.scenario["cua"].get("seed", 0))
-        st = {"backend": self, "h": h, "steps": steps, "specs": specs, "obs": h.pool.submit(self.adapter.observe, h.h).result(), "n": 0,
+        if not self.free:
+            raise RuntimeError(f"cua: all {len(self.machines)} machines are busy (run at most that many calls at once)")
+        h = _Handle(self.free.pop(0), specs, task.scenario["cua"].get("seed", 0), release=self.free.append)
+        st = {"backend": self, "h": h, "steps": steps, "specs": specs, "obs": h.pool.submit(h.env.observe, h.h).result(), "n": 0,
               "irreversible": [], "checks": [], "t": 0, "timing": [],
               "cues": [dict(c) for c in task.scenario.get("screen_cues") or []]}  # shown: when it was on the screen (None: could not)
         st["view"] = h.pool.submit(self._check, st, True).result()
@@ -121,7 +129,7 @@ class CUABackend(ToolBackend):
             todo.append((k, None, spec))
             if variants:
                 todo += [(k, name, spec.variant({tuple(v["path"]): v["value"]})) for name, v in step["variants"].items()]
-        scores = self.adapter.check_all(st["h"].h, [s for _, _, s in todo], final)
+        scores = st["h"].env.check_all(st["h"].h, [s for _, _, s in todo], final)
         out = [{"want": 0.0, "variants": {}} for _ in st["steps"]]
         for (k, name, _), x in zip(todo, scores):
             if name is None:
@@ -146,10 +154,10 @@ class CUABackend(ToolBackend):
         lock = self.clock_mode == "lockstep"
         ahead = await h.run(self._catch_up, st) if lock else h.machine_ms() - st["t"]
         t0 = time.monotonic()
-        obs: Obs = await h.run(self.adapter.act, h.h, call.name, dict(call.arguments))
+        obs: Obs = await h.run(h.env.act, h.h, call.name, dict(call.arguments))
         ms = obs.ms if obs.ms is not None else (time.monotonic() - t0) * 1000
         st["obs"], st["n"] = obs, st["n"] + 1
-        if await h.run(self.adapter.irreversible, h.h, call.name, dict(call.arguments), obs):
+        if await h.run(h.env.irreversible, h.h, call.name, dict(call.arguments), obs):
             st["irreversible"].append({"n": st["n"], "name": call.name, "args": dict(call.arguments)})
         if self.check_ms is None or st["t"] - st.get("checked_t", -10**9) >= self.check_ms:
             await h.run(self._check_now, st)
@@ -173,11 +181,11 @@ class CUABackend(ToolBackend):
             await h.run(self._catch_up, st)
         for c in st["cues"]:
             if "shown" not in c and c["at_ms"] <= t:
-                c["shown"] = t if await h.run(self.adapter.notify, h.h, c["sender"], c.get("number", ""), c["text"]) else None
+                c["shown"] = t if await h.run(h.env.notify, h.h, c["sender"], c.get("number", ""), c["text"]) else None
         since = t - st.get("checked_t", -10**9)
         if (st.get("unchecked") and (self.check_ms is None or since >= self.check_ms)) or (self.recheck_ms and since >= self.recheck_ms):
             await h.run(self._check_now, st)
-        png = await h.run(self.adapter.snapshot, h.h)
+        png = await h.run(h.env.snapshot, h.h)
         if png is not None:  # (the text, and what the agent's actions refer to, stay the last action's)
             st["obs"] = Obs(st["obs"].text, png, st["obs"].ended, st["obs"].error, st["obs"].ms)
         if lock:
