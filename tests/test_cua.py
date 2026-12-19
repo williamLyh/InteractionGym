@@ -3,6 +3,8 @@ scripted agents (``tests.test_cobrowse.Script``)."""
 
 import asyncio
 
+import pytest
+
 from interaction_gym import AgentSpec, Env, cua
 from interaction_gym.cua.adapters.toy import ToyPhone
 from interaction_gym.integrations import cobrowse as co
@@ -656,31 +658,28 @@ def test_live_bundle_runs_on_the_toy_phone_without_models(tmp_path, monkeypatch)
     assert all("checker pass" in n for n in notes.values())
 
 
-def test_osworld_checks_run_the_machine_only_while_reading_from_it():
+def test_osworld_checks_run_the_machine_only_while_reading_from_it(monkeypatch):
     import time
     import types
+
+    requests = pytest.importorskip("requests")
     from interaction_gym.cua.adapters import osworld
 
     state, seen = ["run"], []
 
-    class Ctl:
-        http_server = "http://vm"
+    def fake(session, method, url, *a, **kw):  # (any request: to the machine, or elsewhere)
+        seen.append((url.split("/")[2], state[0]))
+        time.sleep(0.02)
 
-        def get_file(self, path):
-            seen.append(state[0])
-            time.sleep(0.02)
-
-        def get_vm_thing(self):  # (a controller call made of another one)
-            seen.append(state[0])
-            return self.get_file("x")
-
+    monkeypatch.setattr(requests.Session, "request", fake)
     env = osworld.OSWorld.__new__(osworld.OSWorld)
     env.pause = lambda h: (state.__setitem__(0, "paused"), True)[1]
     env.resume = lambda h: state.__setitem__(0, "run")
-    h = {"env": types.SimpleNamespace(controller=Ctl())}
+    h = {"env": types.SimpleNamespace(controller=types.SimpleNamespace(http_server="http://10.0.0.5:5000"))}
     restore = env._run_only_to_talk(h)
     time.sleep(0.1)  # (the checker comparing files: paused)
-    h["env"].controller.get_vm_thing()
-    assert state[0] == "paused" and seen == ["run", "run"]
+    requests.get("http://10.0.0.5:5000/terminal")  # (a getter's own request, not the controller's)
+    requests.get("https://huggingface.co/x")  # (an expected file: the machine stays paused)
+    assert state[0] == "paused" and seen == [("10.0.0.5:5000", "run"), ("huggingface.co", "paused")]
     restore()
-    assert state[0] == "run" and "get_file" not in h["env"].controller.__dict__ and 100 <= env.held_ms(h) < 250
+    assert state[0] == "run" and requests.Session.request is fake and 100 <= env.held_ms(h) < 250

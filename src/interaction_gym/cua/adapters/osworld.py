@@ -521,39 +521,42 @@ class OSWorld(CUAEnv):
             getters.get_vm_file, ctl.get_file = orig, get_file
 
     def _run_only_to_talk(self, h):
-        """During in-call checks the machine runs only while the checker talks to it (a controller call: a file, a
-        command): fetching the expected files and comparing (a docx's images, say) happen with it paused — 2026-12-19,
-        with it running, ~14-50 s of machine time per check put the machine up to 323 s ahead. The time paused adds to
-        ``held_ms``. Returns what puts things back (None: this machine cannot be paused)."""
-        ctl = h["env"].controller
-        if not self.pause(h):
+        """During in-call checks the machine runs only while the checker talks to it (any HTTP request to the machine's
+        host: the controller's, a getter's own, the setup controller's connection check): fetching the expected files and
+        comparing (a docx's images, say) happen with it paused — 2026-12-19, with it running, ~14-50 s of machine time
+        per check put the machine up to 323 s ahead. The time paused adds to ``held_ms``. Returns what puts things back
+        (None: this machine cannot be paused)."""
+        import urllib.parse
+
+        import requests
+
+        host = urllib.parse.urlsplit(h["env"].controller.http_server).hostname
+        if not host or not self.pause(h):
             return None
-        names = [n for n in dir(ctl) if not n.startswith("_") and callable(getattr(ctl, n, None))]
-        since, depth = [time.monotonic()], [0]  # (paused since; controller calls under way, one inside another)
+        orig = requests.Session.request
+        since, depth = [time.monotonic()], [0]  # (paused since; requests under way, one inside another)
 
         def held():
             h["held_ms"] = h.get("held_ms", 0.0) + (time.monotonic() - since[0]) * 1000
 
-        def running(fn):
-            def call(*a, **kw):
+        def request(session, method, url, *a, **kw):
+            if urllib.parse.urlsplit(str(url)).hostname != host:
+                return orig(session, method, url, *a, **kw)
+            if depth[0] == 0:
+                held()
+                self.resume(h)
+            depth[0] += 1
+            try:
+                return orig(session, method, url, *a, **kw)
+            finally:
+                depth[0] -= 1
                 if depth[0] == 0:
-                    held()
-                    self.resume(h)
-                depth[0] += 1
-                try:
-                    return fn(*a, **kw)
-                finally:
-                    depth[0] -= 1
-                    if depth[0] == 0:
-                        self.pause(h)
-                        since[0] = time.monotonic()
-            return call
-        for n in names:
-            setattr(ctl, n, running(getattr(ctl, n)))
+                    self.pause(h)
+                    since[0] = time.monotonic()
+        requests.Session.request = request
 
         def restore():
-            for n in names:
-                ctl.__dict__.pop(n, None)
+            requests.Session.request = orig
             held()
             self.resume(h)
         return restore
