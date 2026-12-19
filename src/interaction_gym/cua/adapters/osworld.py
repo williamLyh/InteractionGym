@@ -26,8 +26,10 @@ as a table of accessible elements with their positions (OSWorld's linearised acc
 from __future__ import annotations
 
 import copy
+import dataclasses
 import json
 import os
+import re
 import shlex
 import socket
 import subprocess
@@ -35,7 +37,7 @@ import time
 from pathlib import Path
 
 from ...tools import ToolSpec
-from ..adapter import CUAEnv, Obs, TaskSpec, register
+from ..adapter import VAGUE, CUAEnv, Obs, Slot, TaskSpec, alternatives, auto_slots, get_path, register
 
 ACTIONS = ("Actions (screen coordinates in pixels, from the element table): click(x, y), double_click(x, y), right_click(x, y), "
            "move(x, y), drag(x1, y1, x2, y2), type(text), key(keys) with keys like 'ctrl+s' or 'enter', scroll(x, y, clicks) "
@@ -200,6 +202,30 @@ ACTIONS_1000 = ("Actions (coordinates on a 0-1000 scale of the screen: (0, 0) to
                 "when the task cannot be done (say why). Each returns the screen as a table of elements (tag, name, text, position, size).")
 
 
+def _vm_files(ev) -> list[str]:
+    """The base names of the files on the machine that an evaluator reads (``{"type": "vm_file", "path": ...}``)."""
+    if isinstance(ev, list):
+        return [n for x in ev for n in _vm_files(x)]
+    if not isinstance(ev, dict):
+        return []
+    own = [os.path.basename(ev["path"])] if ev.get("type") == "vm_file" and isinstance(ev.get("path"), str) else []
+    return own + [n for v in ev.values() for n in _vm_files(v)]
+
+
+def _renamed(ev, names: dict):
+    """The evaluator reading each file under the name the caller wants (``names``: {the task's name: the wanted one})."""
+    if isinstance(ev, list):
+        return [_renamed(x, names) for x in ev]
+    if not isinstance(ev, dict):
+        return ev
+    out = {k: _renamed(v, names) for k, v in ev.items()}
+    if out.get("type") == "vm_file" and isinstance(out.get("path"), str):
+        d, n = os.path.split(out["path"])
+        if names.get(n, n) != n:
+            out["path"] = os.path.join(d, names[n])
+    return out
+
+
 @register
 class OSWorld(CUAEnv):
     name, device, chainable = "osworld", "computer", True  # (chained tasks: each one's setup runs on the same machine)
@@ -243,7 +269,24 @@ class OSWorld(CUAEnv):
     def load(self, task_id, seed=0):
         t = self._task(task_id)
         ev = {k: v for k, v in t["evaluator"].items() if k != "postconfig"}
-        return TaskSpec(self.name, task_id, t["instruction"], {"evaluator": ev}, meta={"apps": t.get("related_apps", []), "infeasible": ev.get("func") == "infeasible"})
+        cfg = {"evaluator": ev}
+        names = {n: n for n in _vm_files(ev) if re.search(r"(?<![\w.])" + re.escape(n) + r"(?![\w])", t["instruction"])}
+        if names:  # the files the checker reads that the instruction names: a caller may say another name (``check``)
+            cfg["names"] = names
+        return TaskSpec(self.name, task_id, t["instruction"], cfg, meta={"apps": t.get("related_apps", []), "infeasible": ev.get("func") == "infeasible"})
+
+    def slots(self, spec):
+        """``auto_slots``, but a file name is the one in ``names`` (kind "file"), not the checker's own copy of it."""
+        names = spec.config.get("names", {})
+        first = dataclasses.replace(spec, config={"names": names, **spec.config})  # (the same value found twice: the first one's)
+        out = []
+        for s in auto_slots(first):
+            if s.path[0] == "evaluator" and str(get_path(spec.config, s.path)) in names:
+                continue
+            if s.path[0] == "names":
+                s = Slot(s.path, s.text, "file", alternatives("file", s.text), VAGUE["file"])
+            out.append(s)
+        return out
 
     # ---- the VM
 
@@ -426,7 +469,7 @@ class OSWorld(CUAEnv):
 
     def check(self, h, spec, final: bool = False):
         env = h["env"]
-        ev = copy.deepcopy(spec.config["evaluator"])
+        ev = _renamed(copy.deepcopy(spec.config["evaluator"]), spec.config.get("names", {}))
         own = h.get("tasks", {}).get(spec.id, h["task"])  # (in a chain, each task's own postconfig)
         ev["postconfig"] = own["evaluator"].get("postconfig", []) if final else []
         saved, ctl = env.evaluator, env.controller

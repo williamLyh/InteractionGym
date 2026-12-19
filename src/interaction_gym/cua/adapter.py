@@ -250,7 +250,7 @@ NAMES = ["Alice", "Alison", "Bob", "Rob", "Carol", "Caroline", "David", "Dave", 
 PERSON_KEYS = {"to", "from", "contact", "contact_name", "recipient", "person", "sender", "assignee", "caller", "name", "first_name",
                "full_name", "user", "username", "attendee", "invitee"}
 PLACE_KEYS = {"city", "address", "location", "place", "destination", "origin", "from_city", "to_city"}
-VAGUE = {"phone": "a number I'll give you", "person": "someone", "name": "a name I'll give you", "date": "a date", "time": "a time", "number": "a certain number of",
+VAGUE = {"file": "a name I'll give you", "phone": "a number I'll give you", "person": "someone", "name": "a name I'll give you", "date": "a date", "time": "a time", "number": "a certain number of",
          "place": "somewhere", "text": "something"}
 
 
@@ -300,6 +300,10 @@ def alternatives(kind: str, value: Any, rng=None) -> list:
     if kind == "time":
         h, m = (int(x) for x in str(value).split(":")[:2])
         return [f"{(h + 1) % 24:02d}:{m:02d}", f"{h:02d}:{(m + 30) % 60:02d}"]
+    if kind == "file":  # a file name: the same name, kept apart ("report_final.docx" for "report.docx")
+        stem, dot, ext = str(value).rpartition(".")
+        stem, ext = (stem, dot + ext) if stem else (str(value), "")
+        return [f"{stem}_final{ext}", f"{stem}_v2{ext}"]
     if kind == "person":
         first, _, rest = str(value).partition(" ")
         near = ([n for n in NAMES if n != first and (n[0] == first[:1] or n[-2:].lower() == first[-2:].lower())]

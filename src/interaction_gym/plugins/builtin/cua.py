@@ -50,7 +50,7 @@ def cua_tasks(ctx, cfg: CuaTasksConfig) -> list:
     out = []
     for i in ids:
         for cue in cfg.cues:
-            if cue == "staged" and not isinstance(i, list):
+            if cue in ("staged", "session") and not isinstance(i, list):
                 continue
             for seed in cfg.seeds:
                 try:

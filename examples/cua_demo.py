@@ -54,7 +54,11 @@ SR = 24000
 
 def note(res: dict) -> str:
     s, w = res.get("slip"), res.get("withheld")
-    what = (f"misspoke {s['intended']!r} as {s['done']!r}" if s else f"held back {w['value']!r}" if w else
+    what = (f"misspoke {s['intended']!r} as {s['done']!r}" if s else
+            f"{len(res['asks']) + 1} requests · held back {w['value']!r} · changed {res['change']['old']!r} to {res['change']['new']!r} "
+            + ("at " + ", ".join(f"{x['t'] / 1000:.1f} s (planned {x['planned_t'] / 1000:.1f} s{', cut in' if x['barge_in'] else ''})" for x in res["changes"])
+               if res["changes"] else "never") if res["cue"] == "session" else
+            f"held back {w['value']!r}" if w else
             f"{len(res['asks']) + 1} requests one at a time" if res["cue"] == "staged" else "asked as written")
     k = len(res["corrections"])
     if res.get("plans"):

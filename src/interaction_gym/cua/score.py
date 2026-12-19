@@ -17,6 +17,7 @@ VERIFIER = {
     "checks": {
         "success": "the checker passes every task as the caller meant it at the end",
         "late_correction": "the caller saw a mistake only after an action that cannot be undone",
+        "changes": "session: when the caller said they changed their mind (planned and actual time, over the agent or not)",
         "asked": "withheld: the caller gave the held-back value (because the agent asked) before the task showed done",
         "guessed": "withheld: the screen showed the task done with another value before the caller gave it",
         "screen_cues": ("events on the screen nobody acted for: when each showed; the awaited code — when the agent read it "
@@ -71,7 +72,8 @@ def evaluate(env, task, node: str = "user", tools: str = "tools") -> dict:
     left = problems(steps, view, final=True)
     out = {"success": all(r["want"] >= 1 for r in view["steps"]), "want": [r["want"] for r in view["steps"]], "left": left,
            "as_meant": not left, "cue": task.scenario.get("cue"), "slip": task.scenario.get("slip"),
-           "withheld": task.scenario.get("withheld"), "corrections": list(c["corrections"]),
+           "withheld": task.scenario.get("withheld"), "change": task.scenario.get("change"), "changes": list(c.get("changes", [])),
+           "corrections": list(c["corrections"]),
            "late_correction": any(x["late"] for x in c["corrections"]), "asks": list(c.get("asks", [])), "plans": dict(c.get("plans") or {}),
            "actions": st["n"], "irreversible": list(st["irreversible"]), "user_llm": list(c.get("raw", [])),
            "user_prompts": list(c.get("prompts", []))}

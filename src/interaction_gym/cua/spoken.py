@@ -9,6 +9,10 @@ into an ``interaction_gym`` ``Task`` for ``cua.caller.CUACaller``. Cues (``CUES`
 - **withheld**: they leave one slot out ("send a message to someone ...") and give it only when asked; an agent
   that guesses instead of asking shows a decoy done;
 - **staged**: two or more tasks, asked one at a time: the next once the screen shows the last one done.
+- **session**: staged, and on two of its requests the caller holds one value back (as ``withheld``) and changes
+  their mind about another: a planned time after asking for it (``Change.ms``), whether the assistant is still at it
+  or done, they say they now want another value (one of the slot's ``alts``). Until then the screen showing the old
+  value is what they want; after it, it is a mistake to fix.
 
 ``notify=True`` adds events on the screen that nobody acted for (``screen_cues``, any cue): a distractor (an
 advert) and then the text the caller is waiting for, with a code they asked the assistant to read out when it comes
@@ -28,8 +32,8 @@ from typing import Any
 from ..core import Task
 from .adapter import CUAEnv, Slot, TaskSpec, get_path
 
-CUES = ("none", "misspoke", "withheld", "staged")
-HOLDABLE = ("person", "phone", "date", "time", "number", "place")  # a value a caller can leave out and give when asked
+CUES = ("none", "misspoke", "withheld", "staged", "session")
+HOLDABLE = ("person", "phone", "date", "time", "number", "place", "file")  # a value a caller can leave out and give when asked
 MAX_DECOYS = 3
 
 USER = (
@@ -49,6 +53,9 @@ HOW = {"all": "You have already asked for all of it.",
                   "note tells you to ask for the next one.")}
 HELD = (" When you asked, you did not say {vague_said} yet: it is {value}. Do not offer it on your own; if the assistant "
         "asks for it, or is about to do it without knowing it, tell it {value}.")
+HELD_LATER = (" When you ask for this — {want} — you do not say {value} yet (you say {vague_said} instead). Do not offer "
+              "it on your own; if the assistant asks for it, or is about to do it without knowing it, tell it {value}.")
+CHANGE_MS = (6_000, 14_000)  # when a session's caller changes their mind: this long after asking for that request
 SLIPPED = " (as you meant it: when you asked, you said one thing wrong without noticing)"
 WAITING = (" You are also waiting for {message} from {sender} with a verification code, and you cannot read your {device}'s "
            "notifications from where you sit: you asked the assistant to read the code out to you when it arrives. You do "
@@ -118,6 +125,10 @@ def worded(env: CUAEnv, spec: TaskSpec, slot: Slot, value: Any, said: str | None
     """The instruction with ``slot`` set to ``value`` (the benchmark's own wording if it has one), or, with ``said``,
     with the slot's words replaced by ``said`` (a held-back value: no benchmark wording has a blank)."""
     own = env.instruction_for(spec, {slot.path: value}) if said is None else None
+    if said is not None:  # (a quoted value is left out with its quotes: 'save it as "a name I'll give you"' reads wrong)
+        q = re.search(r"([\"'“‘])" + re.escape(slot.text) + r"([\"'”’])", spec.instruction)
+        if q:
+            return spec.instruction.replace(q.group(0), said, 1)
     return own if own else _replace(spec.instruction, slot.text, said if said is not None else _say(value, slot))
 
 
@@ -172,10 +183,10 @@ def make_task(env: CUAEnv, ids: str | list[str], cue: str = "none", seed: int = 
     ids = [ids] if isinstance(ids, str) else list(ids)
     if len(ids) > 1 and not env.chainable:
         raise ValueError(f"{env.name}: tasks cannot be chained on one machine")
-    if cue == "staged" and len(ids) < 2:
-        raise ValueError("staged calls need two or more tasks")
+    if cue in ("staged", "session") and len(ids) < 2:
+        raise ValueError(f"{cue} calls need two or more tasks")
     specs = [env.load(i, seed) for i in ids]
-    steps = [step_of(env, s, k if cue == "staged" else 0) for k, s in enumerate(specs)]
+    steps = [step_of(env, s, k if cue in ("staged", "session") else 0) for k, s in enumerate(specs)]
     rng = random.Random(f"{env.name}:{'+'.join(ids)}:{cue}:{seed}")
     slip = held = None
     extra = ""
@@ -199,6 +210,30 @@ def make_task(env: CUAEnv, ids: str | list[str], cue: str = "none", seed: int = 
             st["said"] = spoken(worded(env, spec, s, None, said=s.vague))
             held = {"step": 0, "slot": i, "kind": s.kind, "value": s.text, "vague": s.vague, "path": list(s.path), "true": true}
             extra = HELD.format(vague_said=repr(s.vague), value=speakable(s.text))
+    change = None
+    if cue == "session":
+        slots = [[Slot.from_dict(x) for x in st["slots"]] for st in steps]
+        holds = [(k, i) for k, ss in enumerate(slots) for i, x in enumerate(ss) if x.vague and x.kind in HOLDABLE]
+        changes = [(k, i) for k, ss in enumerate(slots) for i, x in enumerate(ss) if x.alts]
+        pairs = [(a, b) for a in holds for b in changes if a[0] != b[0]]
+        if not pairs:
+            raise ValueError(f"{env.name} {'+'.join(ids)}: no two requests with a value to hold back and one to change")
+        (hk, hi), (ck, ci) = rng.choice(pairs)
+        st, spec, x = steps[hk], specs[hk], slots[hk][hi]
+        st["said"] = spoken(worded(env, spec, x, None, said=x.vague))
+        held = {"step": hk, "slot": hi, "kind": x.kind, "value": x.text, "vague": x.vague, "path": list(x.path),
+                "true": get_path(spec.config, x.path)}
+        extra = HELD_LATER.format(want=st["want"], vague_said=repr(x.vague), value=speakable(x.text))
+        st, spec, x = steps[ck], specs[ck], slots[ck][ci]
+        new, old = rng.choice(x.alts), get_path(spec.config, x.path)
+        st["spec"] = spec.variant({x.path: new}).as_dict()  # (what the caller wants in the end: the checker's true config)
+        st["variants"] = {k: v for k, v in st["variants"].items() if v["value"] != new}
+        st["variants"]["before"] = {"path": list(x.path), "value": old, "slot": ci}
+        st["slots"][ci]["text"] = str(new)
+        r = random.Random(f"change:{env.name}:{'+'.join(ids)}:{seed}")
+        change = {"step": ck, "slot": ci, "kind": x.kind, "old": x.text, "new": str(new), "path": list(x.path),
+                  "ms": r.randint(*CHANGE_MS), "want_new": spoken(worded(env, spec, x, new))}
+        st["change"] = dict(change)
     first = "Hi! " + request(_join([s["said"] for s in steps if s["stage"] == 0]))
     meant = "Hi! " + request(_join([s["want"] for s in steps if s["stage"] == 0]))  # (what the caller's LLM believes it said)
     cues = screen_cues(random.Random(f"cues:{env.name}:{'+'.join(ids)}:{seed}")) if notify else []
@@ -214,11 +249,11 @@ def make_task(env: CUAEnv, ids: str | list[str], cue: str = "none", seed: int = 
     return Task(
         id=tid,
         scenario={**persona, "cua": {"env": env.name, "ids": ids, "seed": seed}, "first_turn": first, "first_turn_meant": meant if slip else first, "mode": "drive", "cue": cue,
-                  "screen_cues": cues, "steps": steps, "slip": slip, "withheld": held,
+                  "screen_cues": cues, "steps": steps, "slip": slip, "withheld": held, "change": change,
                   "persona": f"Someone who asked an assistant to use their {env.device} for them, watching on a shared screen.",
-                  "instructions": USER.format(device=env.device, what=what, how=HOW["staged" if cue == "staged" else "all"]),
+                  "instructions": USER.format(device=env.device, what=what, how=HOW["staged" if cue in ("staged", "session") else "all"]),
                   "categories": ["screen_share", "co_browse", "cua", env.name]},
-        initial_state={"seed": seed}, criteria={"reward": env.name, "slip": slip, "withheld": held})
+        initial_state={"seed": seed}, criteria={"reward": env.name, "slip": slip, "withheld": held, "change": change})
 
 
 def _join(parts: list[str]) -> str:

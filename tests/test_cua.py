@@ -481,3 +481,75 @@ def test_a_step_counts_as_lagging_only_shortly_after_the_agent_reported_on_it():
     user._see(c, 30_000, view)
     assert c["view"]["lagging"] == {1}  # (the first was reported 18 s ago: not done, not lagging)
     assert "add a contact named Alice Smith with the phone number 555-0101: not done yet" in cua.CheckEyes.describe(c["steps"], c["view"])
+
+
+class SessionLLM(AskingLLM):
+    """``AskingLLM`` that gives a held-back value when asked and says a changed mind when told to."""
+
+    async def chat(self, msgs, **kw):
+        import re
+        last = msgs[-1]["content"]
+        if "You have just changed your mind" in last:
+            new, old = re.search(r"you now want '([^']*)' instead of '([^']*)'", last).groups()
+            return f"Oh, actually, make it {new} instead of {old}."
+        held = re.search(r"you do not say (\S+) yet", msgs[0]["content"])
+        if held and "who should" in last.lower():
+            return f"It's for {held.group(1)}."
+        return await super().chat(msgs, **kw)
+
+
+def test_session_holds_one_value_back_and_changes_its_mind_on_another():
+    tk = cua.make_task(ToyPhone(), ["message", "alarm"], "session", seed=4)
+    held, ch = tk.scenario["withheld"], tk.scenario["change"]
+    assert (held["step"], held["value"], ch["step"], ch["old"], ch["new"]) == (0, "Bob", 1, "07:30", "08:30")
+    assert "someone" in tk.scenario["first_turn"] and "Bob" not in tk.scenario["first_turn"]
+
+    def first(heard, t):
+        return [(t + 500, "say", "Sure, who should I send it to?")]
+
+    def later(heard, t):
+        if "08:30" in heard:
+            return [(t + 500 + 1500 * k, n, a) for k, (n, a) in enumerate(alarm("2026-12-18"))][:1] + [
+                (t + 2000, "type", {"field": "time", "text": "08:30"}), (t + 3500, "type", {"field": "date", "text": "2026-12-18"}),
+                (t + 5000, "tap", {"button": "save"}), (t + 5800, "say", "Done, it's set for 8:30.")]
+        if "alarm" in heard:
+            return timed(alarm("2026-12-18"), t) + [(t + 7000, "say", "Your alarm is set for 7:30.")]
+        if "Bob" in heard:
+            return timed(message("Bob"), t) + [(t + 7000, "say", "Sent it to Bob.")]
+        return []
+    spec = AgentSpec(chunk_ms=200, obs=("user.speech", SCREEN, "tool.result"))
+    user = cua.CUACaller(cua.CUASource(SessionLLM()), timing=TurnTaking(respond_after_ms=500), plan={"after": 1.0})
+    env = Env({"user": user, "tools": cua.tool_world(ToyPhone(), latency_ms=300)}, spec, max_ms=90_000)
+    agent = Script(spec, first, later)
+
+    async def go():
+        obs, done = await env.reset(tk, seed=0), False
+        while not done:
+            obs, _, done = await env.step(await agent.act(env.t, obs))
+    try:
+        asyncio.run(go())
+    finally:
+        cua.CUABackend.close(cua.backend_state(env))
+    res = cua.evaluate(env, tk)
+    assert res["asked"] and not res["guessed"], res
+    (c,) = res["changes"]
+    assert c["step"] == 1 and c["how"] == "own words" and c["t"] - c["planned_t"] < 1000 and "08:30" in c["said"], c
+    assert res["success"] and [a["stage"] for a in res["asks"]] == [1], res
+    assert not any("07:30 where" in str(p) for f in env.sim.states["user"]["co"]["frames"] for p in f["problems"]
+                   if f["t"] < c["t"]), "the old value counted as wanted until the change"
+    assert said(env)[-1].startswith("Great, thanks")
+
+
+def test_osworld_file_names_are_slots_the_checker_follows():
+    from interaction_gym.cua.adapter import TaskSpec
+    from interaction_gym.cua.adapters.osworld import OSWorld, _renamed, _vm_files
+    ev = {"func": "compare_docx_tables", "result": {"type": "vm_file", "path": "/home/user/Desktop/price.docx", "dest": "price.docx"},
+          "expected": {"type": "cloud_file", "path": "https://x/price.docx", "dest": "price_Gold.docx"}}
+    assert _vm_files(ev) == ["price.docx"]
+    spec = TaskSpec("osworld", "multi_apps/x", 'Save the document as "price.docx" on the desktop.', {"evaluator": ev, "names": {"price.docx": "price.docx"}})
+    (s,) = OSWorld().slots(spec)
+    assert (s.path, s.kind, s.alts) == (("names", "price.docx"), "file", ["price_final.docx", "price_v2.docx"])
+    moved = _renamed(ev, spec.variant({s.path: "price_final.docx"}).config["names"])
+    assert moved["result"]["path"] == "/home/user/Desktop/price_final.docx" and moved["expected"] == ev["expected"]
+    from interaction_gym.cua.spoken import worded
+    assert worded(OSWorld(), spec, s, None, said=s.vague) == "Save the document as a name I'll give you on the desktop."

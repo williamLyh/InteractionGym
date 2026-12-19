@@ -28,20 +28,31 @@ def _value(step: dict, name: str) -> tuple[str, str]:
     return str(v["value"]), slot["text"]
 
 
+def _row(step: dict, row: dict) -> tuple[float, dict]:
+    """(how far the screen shows the step as the caller wants it now, the variants that would be a mistake): until a
+    session's caller has changed their mind (``spoken``'s "session"), the old value is what they want."""
+    ch = step.get("change")
+    if ch and ch.get("told_t") is None:
+        return row["variants"].get("before", 0.0), {}
+    return row["want"], row["variants"]
+
+
 def problems(steps: list[dict], view: dict, final: bool = False) -> list[str]:
     out = []
     for k, (step, row) in enumerate(zip(steps, view["steps"])):
-        if not step.get("asked", True) or row["want"] >= 1:
+        want, variants = _row(step, row)
+        if not step.get("asked", True) or want >= 1:
             continue
-        for name, score in row["variants"].items():
+        for name, score in variants.items():
             if score >= 1:
                 shown, want = _value(step, name)
                 p = Problem(f"the screen shows it done with {shown!r} where you want {want!r} ({step['want']})")
-                p.final = bool(view.get("irreversible"))
+                at = row.get("since", {}).get(name)  # (only an irreversible action since it showed makes it too late)
+                p.final = any(at is None or i["n"] >= at for i in view.get("irreversible") or ())
                 out.append(p)
     if final:
-        out += [Problem(f"not done: {s['want']}") for s, row in zip(steps, view["steps"]) if s.get("asked", True) and row["want"] < 1
-                and not any(v >= 1 for v in row["variants"].values())]
+        out += [Problem(f"not done: {s['want']}") for s, row in zip(steps, view["steps"]) if s.get("asked", True) and _row(s, row)[0] < 1
+                and not any(v >= 1 for v in _row(s, row)[1].values())]
     return out
 
 
@@ -52,8 +63,9 @@ def describe(steps: list[dict], view: dict | None) -> str:
     for k, (step, row) in enumerate(zip(steps, view["steps"])):
         if not step.get("asked", True):
             continue
-        lines.append(f"- {step['want']}: " + ("done, as you want it" if row["want"] >= 1 else
-                                                "done, but not as you want it" if any(v >= 1 for v in row["variants"].values()) else
+        want, variants = _row(step, row)
+        lines.append(f"- {step['want']}: " + ("done, as you want it" if want >= 1 else
+                                                "done, but not as you want it" if any(v >= 1 for v in variants.values()) else
                                                 "not shown done yet (the check can lag a few seconds behind the screen)"
                                                 if k in view.get("lagging", ()) else "not done yet"))
     return "The shared screen shows:\n" + "\n".join(lines)
@@ -67,7 +79,7 @@ class CheckEyes:
 
     @staticmethod
     def satisfied(step: dict, view: dict) -> bool:
-        return view["steps"][step["stage_index"]]["want"] >= 1
+        return _row(step, view["steps"][step["stage_index"]])[0] >= 1
 
     @staticmethod
     def want(steps: list[dict]) -> str:
@@ -92,6 +104,11 @@ class CUASource(co.CoSource):
 
     def messages(self, task, convo, barge_in=False):
         msgs = super().messages(task, convo, barge_in)
+        co_ = co._EYES.get(None)
+        for st in (co_ or {}).get("steps", ()):  # (a changed mind: what they want is the new value from then on)
+            ch = st.get("change")
+            if ch and ch.get("told_t") is not None and isinstance(msgs[0]["content"], str):
+                msgs[0] = {**msgs[0], "content": msgs[0]["content"].replace(ch["want_old"], ch["want_new"])}
         said, meant = task.scenario.get("first_turn"), task.scenario.get("first_turn_meant")
         if said and meant and said != meant:
             for m in msgs[1:]:
@@ -100,6 +117,10 @@ class CUASource(co.CoSource):
                     break
         return msgs
 
+
+CHANGE_NOTE = ("(You have just changed your mind: you now want {new!r} instead of {old!r} — {want}. Tell the assistant "
+               "right now, briefly and in your own words, whatever it is doing, even if it has already done it the old way.)")
+CHANGE_SAID = "Oh wait, actually, could you make that {new} instead of {old}?"
 
 STILL_WAITING = ("(What you asked for is done on the shared screen, but nobody has read the verification code out to you "
                  "yet: you stay on the line and wait for it.)")
@@ -123,8 +144,11 @@ class CUACaller(oa.AppUser):
 
     def init_state(self, task, rng):
         st = super().init_state(task, rng)
+        st["co"]["changes"] = []
         for k, s in enumerate(st["co"]["steps"]):
             s["stage_index"] = k
+            if s.get("change"):
+                s["change"]["want_old"] = s["want"]
         awaited = [c for c in task.scenario.get("screen_cues") or [] if c["kind"] == "awaited"]
         st["co"]["awaited"] = {"code": awaited[0]["code"], "until": awaited[0]["at_ms"] + self.wait_ms, "heard_t": None} if awaited else None
         return st
@@ -146,7 +170,12 @@ class CUACaller(oa.AppUser):
             spoke = next((x for x in c.get("agent_t0", ()) if asked_t is not None and x > asked_t), None)
             if asked_t is not None and (spoke is None or t - spoke < self.lag_ms):
                 lagging.add(k)
-        view = {**view, "lagging": lagging}
+        rows = list(view["steps"])
+        for k, s in enumerate(c["steps"]):  # a changed mind: the old value on the screen is a mistake only lag_ms after saying so
+            told = (s.get("change") or {}).get("told_t")
+            if told is not None and t - told < self.lag_ms and rows[k]["variants"].get("before", 0) >= 1:
+                rows[k] = {**rows[k], "variants": {**rows[k]["variants"], "before": 0.0}}
+        view = {**view, "steps": rows, "lagging": lagging}
         super()._see(c, t, view)
         if c["all_done_t"] is not None and self._waiting(c, t):
             c["extra"] = "\n\n" + STILL_WAITING
@@ -179,7 +208,63 @@ class CUACaller(oa.AppUser):
         if all(s["asked"] for s in c["steps"]) and c.get("next_at") is not None and c.get("all_done_t") is None:
             c["next_at"] = None
 
+    def _change_due(self, st) -> tuple[int, int] | None:
+        """(step, when) of a change of mind still to come: ``ms`` after the caller started asking for that step."""
+        c = st["co"]
+        for k, s in enumerate(c["steps"]):
+            ch = s.get("change")
+            if not ch or ch.get("told_t") is not None or not s["asked"]:
+                continue
+            if s["stage"] == 0:
+                first = min((x for x in st["mine"].values() if x.kind is None), key=lambda x: x.t0, default=None)
+                t0 = None if first is None else first.t0
+            else:
+                t0 = next((a["t"] for a in c["asks"] if a["stage"] == s["stage"]), None)
+            if t0 is not None:
+                return k, t0 + ch["ms"]
+        return None
+
+    async def _change(self, st, t, k):
+        """The caller says they now want the new value (the LLM words it; the scripted line if it says nothing)."""
+        c = st["co"]
+        s, ch = c["steps"][k], c["steps"][k]["change"]
+        agent = self._latest(st["agent"], t)
+        talking = agent is not None and agent.active(t)
+        c["extra"] = "\n\n" + CHANGE_NOTE.format(new=ch["new"], old=ch["old"], want=ch["want_new"])
+        frames, wake = await self._speak(st, t, t, barge_in=talking, intent="other")
+        how = "own words"
+        if not any(x.kind is None and x.t0 >= t and (x.text or "").strip() for x in st["mine"].values()):
+            more, wake = await self._speak(st, t, t, oa.UserTurn(CHANGE_SAID.format(new=ch["new"], old=ch["old"])), barge_in=talking, intent="other")
+            frames, how = frames + more, "scripted"
+        said = min((x for x in st["mine"].values() if x.kind is None and x.t0 >= t), key=lambda x: x.t0, default=None)
+        c["extra"], ch["told_t"], s["want"] = "", t, ch["want_new"]
+        c["all_done_t"] = None
+        c["changes"].append({"step": k, "t": t, "planned_t": self._planned_change_t(st, k), "barge_in": talking, "how": how,
+                             "said": said.text if said is not None else None, "old": ch["old"], "new": ch["new"]})
+        return frames, wake
+
+    def _planned_change_t(self, st, k):
+        ch = st["co"]["steps"][k]["change"]
+        told, ch["told_t"] = ch["told_t"], None
+        due = self._change_due(st)
+        ch["told_t"] = told
+        return due[1] if due is not None else None
+
     async def _notice(self, st, t):
+        c = st["co"]
+        due = self._change_due(st)
+        if due is not None:  # a planned change of mind: at its time, or before hanging up if all is done sooner
+            k, at = due
+            if t >= at or c["all_done_t"] is not None:
+                mine = self._mine(st)
+                if c.get("note") is None and st["planned"] is None and not st["pending"] and not (mine is not None and mine.end > t):
+                    return await self._change(st, t, k)
+                return [], t + 300
+            frames, wake = await self._notice_rest(st, t)
+            return frames, min((w for w in (wake, at) if w is not None), default=None)
+        return await self._notice_rest(st, t)
+
+    async def _notice_rest(self, st, t):
         self._asked_already(st)
         c, a = st["co"], st["co"].get("awaited")
         if a is not None and a["heard_t"] is None:
@@ -212,6 +297,9 @@ class RuleCaller:
         if "Tell the assistant right away" in last:
             m = re.search(r"where you want '([^']*)'", last)
             return f"Wait, that's wrong: it should be {m.group(1)}." if m else "Wait, that's not what I wanted."
+        if "You have just changed your mind" in last:
+            m = re.search(r"you now want '([^']*)' instead of '([^']*)'", last)
+            return f"Oh, actually, make it {m.group(1)} instead of {m.group(2)}." if m else "[silent]"
         if "Everything you wanted is now done" in last:
             return "Great, thanks! ###STOP###"
         held = re.search(r"it is (.+?)\. Do not offer it", system)

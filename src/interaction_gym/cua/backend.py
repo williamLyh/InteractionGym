@@ -137,6 +137,14 @@ class CUABackend(ToolBackend):
         if not variants and st.get("view"):
             for k, row in enumerate(out):
                 row["variants"] = dict(st["view"]["steps"][k]["variants"])
+        since = st.setdefault("since", {})  # (step, variant) -> the action after which it first showed (and still shows)
+        for k, row in enumerate(out):
+            for name, x in row["variants"].items():
+                if x >= 1:
+                    since.setdefault(f"{k}:{name}", st["n"])
+                else:
+                    since.pop(f"{k}:{name}", None)
+            row["since"] = {name: since[f"{k}:{name}"] for name in row["variants"] if f"{k}:{name}" in since}
         return {"steps": out, "ended": st["obs"].ended, "irreversible": list(st["irreversible"]), "n": st["n"]}
 
     async def call(self, st: dict, caller: str, call: ToolCall) -> ToolResult:
