@@ -134,7 +134,7 @@ async def run(env_, tid, cue, seed, args, llm, vlm, tts, media):
                      else Behaviors(noise_per_min=args.noise_per_min or 0.0, aside_per_min=args.aside_per_min or 0.0))
         user = cua.CUACaller(cua.CUASource(llm, see=args.user_see), voice=Voice(first, clone=clone),
                              timing=TurnTaking(response_delay=ResponseDelay(), nudge_after_ms=15000),
-                             behaviors=behaviors, listener=LLMListener(llm), soundscape=Soundscape(bank=getenv("IG_SOUNDBANK", "synthetic")),
+                             behaviors=behaviors, listener=LLMListener(llm, params={"temperature": 0.0, "max_tokens": 1000} if args.user_effort else None), soundscape=Soundscape(bank=getenv("IG_SOUNDBANK", "synthetic")),
                              plan=plan)
     else:
         voice = Voice(tts, voice=args.caller_voice) if tts else Voice()
@@ -251,7 +251,8 @@ async def main():
                     print(f"-- {tid} {cue}: {e}")
                     continue
                 except Exception as e:  # noqa: BLE001 — one broken call (a server error) does not lose the batch
-                    print(f"!! {tid} {cue} seed {seed}: {type(e).__name__}: {str(e)[:500]}")
+                    import traceback
+                    print(f"!! {tid} {cue} seed {seed}: {type(e).__name__}: {str(e)[:500]}\n" + "".join(traceback.format_exc().splitlines(True)[-12:]))
                     continue
                 eid = ep["meta"]["episode_id"]
                 eps.append(ep)

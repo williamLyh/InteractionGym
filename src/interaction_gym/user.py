@@ -937,7 +937,12 @@ class LLMListener:
         p = self.prompt(task, convo, options, style, sounds, moment)
         if p not in self._memo:
             self.calls += 1
-            self._memo[p] = await self.llm.chat([{"role": "user", "content": p}], **self.params)
+            try:
+                self._memo[p] = await self.llm.chat([{"role": "user", "content": p}], **self.params)
+            except Exception as e:  # noqa: BLE001 — (e.g. a reasoning model over max_tokens) a failed look keeps listening
+                self.errors = getattr(self, "errors", 0) + 1
+                self.last_error = f"{type(e).__name__}: {str(e)[:200]}"
+                return parse_decision("", options)
         return parse_decision(self._memo[p], options)
 
     async def __call__(self, task: Task, convo: list[Utterance]) -> bool:
