@@ -608,6 +608,16 @@ def test_the_caller_hangs_up_after_goodbye_or_when_nothing_happens():
     st = env.sim.states["user"]
     first = max(x.end for x in st["mine"].values() if x.kind is None)
     assert st["hung_up"] is not None and 0 <= st["hung_up"] - first - 8000 <= 1200 and env.t < 30_000
+    # an agent at work (one slow action, 20 s): not quiet while it runs, so the caller hangs up only quiet_ms after it
+    slow = lambda call: 20_000 if call.name == "open_app" else 300
+    env = Env({"user": user, "tools": cua.tool_world(ToyPhone(), latency_ms=slow, refresh_ms=1000, quiet_ms=None)}, spec, max_ms=60_000)
+    agent = Script(spec, lambda h, t: timed([("open_app", {"app": "notes"})], t))
+    try:
+        asyncio.run(go(env))
+    finally:
+        cua.CUABackend.close(cua.backend_state(env))
+    st = env.sim.states["user"]
+    assert st["hung_up"] is not None and 0 <= st["hung_up"] - st["co"]["acted_t"] - 8000 <= 1200 and st["co"]["acted_t"] >= 20_000
 
 
 LIVE_ON_TOY = """

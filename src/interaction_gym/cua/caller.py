@@ -13,6 +13,7 @@ import re
 
 from ..integrations import cobrowse as co
 from ..integrations import openapps as oa
+from ..tools import CALL, RESULT
 
 
 class Problem(str):
@@ -180,13 +181,15 @@ class CUACaller(oa.AppUser):
 
     The caller hangs up (``st["hung_up"]``: the time; ``Env`` ends the call there): ``bye_ms`` after the last words
     once they have said goodbye and the agent's answer, if any, has ended; or, with every request asked, after
-    ``quiet_ms`` in which nobody spoke and the agent did nothing on the screen (done, or given up on). None: never."""
+    ``quiet_ms`` in which nobody spoke and the agent did nothing on the screen (done, or given up on) — never while an
+    action of the agent's is still under way (typing a long text, say: they see it at work). None: never."""
 
     eyes = CheckEyes
 
     def __init__(self, *args, wait_ms: int = 30_000, lag_ms: int = 10_000, bye_ms: int | None = None, quiet_ms: int | None = None, **kw):
         super().__init__(*args, **kw)
         self.wait_ms, self.lag_ms, self.bye_ms, self.quiet_ms = wait_ms, lag_ms, bye_ms, quiet_ms
+        self.reads = self.reads + (CALL["agent"], RESULT["agent"])  # (only to see when the agent is at work on the screen)
 
     def init_state(self, task, rng):
         st = super().init_state(task, rng)
@@ -205,7 +208,16 @@ class CUACaller(oa.AppUser):
         return a is not None and a["heard_t"] is None and t < a["until"]
 
     async def step(self, st, t, inbox):
-        st["co"]["agent_t0"] = sorted(s.t0 for s in st["agent"].values())  # (for _see: when the agent spoke)
+        c = st["co"]
+        c["agent_t0"] = sorted(s.t0 for s in st["agent"].values())  # (for _see: when the agent spoke)
+        work = c.setdefault("working", set())
+        for f in inbox:
+            if f.stream == CALL["agent"]:
+                work.add(f.data.id)
+            elif f.stream == RESULT["agent"]:
+                work.discard(f.data.id)
+                c["acted_t"] = max(c.get("acted_t") or 0, f.t)
+        inbox = [f for f in inbox if f.stream not in (CALL["agent"], RESULT["agent"])]
         frames, wake = await super().step(st, t, inbox)
         end = self._hang_up_at(st, t)
         if end is not None and st.get("hung_up") is None:
@@ -222,7 +234,7 @@ class CUACaller(oa.AppUser):
         last = max((x.end for x in said), default=0)
         if self.bye_ms is not None and st["done"] and not st["pending"]:
             return last + self.bye_ms  # (after its goodbye, and after an answer of the agent's still playing)
-        if self.quiet_ms is not None and all(s["asked"] for s in c["steps"]) and not self._waiting(c, t):
+        if self.quiet_ms is not None and all(s["asked"] for s in c["steps"]) and not self._waiting(c, t) and not c.get("working"):
             return max(last, c.get("acted_t") or 0) + self.quiet_ms
         return None
 
