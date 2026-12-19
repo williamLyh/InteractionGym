@@ -490,20 +490,32 @@ class OSWorld(CUAEnv):
 
     def check_all(self, h, specs, final=False):
         """``check`` of each spec, with each file read from the machine once (a step's true config and its variants read
-        the same files: the machine runs while they are read, ahead of the simulated time)."""
+        the same files: the machine runs while they are read, ahead of the simulated time), and a file that is not
+        there absent at once: OSWorld's ``get_file`` retries a missing one 3 × 5 s — 15 s of the machine running for
+        each variant's file name nobody wrote (2026-12-19: 129 such misses, the machine 354 s ahead)."""
         from desktop_env.evaluators import getters
         orig, memo = getters.get_vm_file, {}
+        ctl = h["env"].controller
+        get_file = ctl.get_file
 
         def once(env, config):
             key = json.dumps(config, sort_keys=True, default=str)
             if key not in memo:
                 memo[key] = orig(env, config)
             return memo[key]
-        getters.get_vm_file = once
+
+        def strict(path, **kw):
+            try:
+                return get_file(path, strict=True)
+            except TypeError:  # (an OSWorld without strict mode)
+                return get_file(path, **kw)
+            except Exception:  # noqa: BLE001 — a transport error: the usual retries
+                return get_file(path, **kw)
+        getters.get_vm_file, ctl.get_file = once, strict
         try:
             return [self.check(h, s, final) for s in specs]
         finally:
-            getters.get_vm_file = orig
+            getters.get_vm_file, ctl.get_file = orig, get_file
 
     def irreversible(self, h, name, args, obs):
         return False
