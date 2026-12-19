@@ -223,6 +223,8 @@ def _renamed(ev, names: dict):
         d, n = os.path.split(out["path"])
         if names.get(n, n) != n:
             out["path"] = os.path.join(d, names[n])
+            if out.get("dest") == n:  # (its own local copy: the old name's is read in the same round, ``check_all``)
+                out["dest"] = names[n]
     return out
 
 
@@ -485,6 +487,23 @@ class OSWorld(CUAEnv):
         finally:
             env._set_evaluator_info({"evaluator": saved})
             ctl.retry_times, ctl.retry_interval = tries
+
+    def check_all(self, h, specs, final=False):
+        """``check`` of each spec, with each file read from the machine once (a step's true config and its variants read
+        the same files: the machine runs while they are read, ahead of the simulated time)."""
+        from desktop_env.evaluators import getters
+        orig, memo = getters.get_vm_file, {}
+
+        def once(env, config):
+            key = json.dumps(config, sort_keys=True, default=str)
+            if key not in memo:
+                memo[key] = orig(env, config)
+            return memo[key]
+        getters.get_vm_file = once
+        try:
+            return [self.check(h, s, final) for s in specs]
+        finally:
+            getters.get_vm_file = orig
 
     def irreversible(self, h, name, args, obs):
         return False
