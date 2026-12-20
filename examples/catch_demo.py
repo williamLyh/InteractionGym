@@ -28,13 +28,15 @@ def label(ms: int) -> str:
     return "World paused while the agent thinks (data mode)" if ms == 0 else f"World keeps running: {ms / 1000:g} s per decision (eval mode)"
 
 
-def stack(videos: list[tuple[Path, str, bool]], out: Path, start_s: float, verdicts=("caught", "missed")) -> None:
-    """The recordings one above the other, each with its label, its verdict and the world's clock."""
+def stack(videos: list[tuple[Path, str, bool]], out: Path, start_s: float, verdicts=("caught", "missed"),
+          end_s: float | None = None) -> None:
+    """The recordings one above the other, each with its label, its verdict and the world's clock (from ``start_s``
+    to ``end_s``, the end if None)."""
     from interaction_gym.cua.adapters.catch import _encoder
     font = f"fontfile={FONT}:" if Path(FONT).exists() else ""
     ins, parts = [], []
     for i, (v, text, ok) in enumerate(videos):
-        ins += ["-ss", str(start_s), "-i", str(v)]
+        ins += ["-ss", str(start_s), *(["-t", str(end_s - start_s)] if end_s else []), "-i", str(v)]
         verdict = verdicts[0] if ok else verdicts[1]
         color = "0x1b7a2f" if ok else "0xb3261e"
         text = text.replace(":", "\\:")  # (drawtext's option separator)

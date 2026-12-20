@@ -1,20 +1,27 @@
-"""Two robot arms passing several balls back and forth, in MuJoCo: a sustained real-time task as a CUA environment.
+"""Juggling with two robot arms, in MuJoCo: a sustained real-time task as a CUA environment.
 
-Two Franka Pandas stand 2 m apart, facing each other, each holding a basket; two or three juggling balls (beanbags,
-which hardly bounce) start in the baskets.
-The agent keeps them going: ``toss(arm)`` throws a ball resting in that arm's basket toward the other arm's rest
-point (a throwing skill: the basket scoops up and the ball leaves it with the aimed velocity, give or take a few per
-cent in speed and a few degrees in direction — up to 15 % (long or short: off along the lane, which keeps the lanes apart) and 3° — a basket left
-where it is misses many, so a run of catches needs catching), and ``move_basket(arm, x, y, z)`` puts a
-basket under a ball that is coming. With three balls there is always one in the air, a catch to make while the next
-toss is due: the high-frequency side of real time. A ball on the floor ends the run.
+Two Franka Pandas stand side by side, facing the same way, as a juggler's two hands; each holds a small cup. The
+pattern is the cascade: each hand throws from the inside across to the other hand, which catches on the outside,
+carries the ball in and throws it back, so the balls cross in the middle and trace a figure eight (the two ways fly
+8 cm apart in depth, as a juggler's do a little). Three balls are the classic cascade: one always in the air, a throw
+due every ~0.33 s, each timed to the ball coming down. Two balls are an exchange.
+
+The throws are physical: ``toss(hand)`` drives the cup up along the throw's direction with a constant acceleration
+and pulls it back down at the release point harder than gravity, so the ball flies out of the cup on its own contact
+dynamics — at the cup's speed, give or take the stroke's own error (a few per cent in speed, a few degrees in
+direction), so a hand that does not move to the ball misses many. A cup carrying a ball never accelerates downward
+faster than 0.9 g (it would leave the ball behind). The third ball comes in from a feeder above the left hand
+(``feed()``), falling as a ball from the top of its arc would.
 
 The clock is ``catch``'s (``_Machine``): exact under ``pause`` / ``resume``, so lockstep runs the world only as long
 as the simulated time — frozen while the assistant thinks in IG's data mode, running in eval mode.
 
-Tasks: ``pass_two`` (two balls, ten catches), ``juggle_three`` (three balls, twelve), ``juggle_three_fast`` (three
-balls on flatter, quicker tosses, fifteen). Coordinates: metres, x from arm ``a`` toward arm ``b``, y to ``a``'s left,
-z up. Needs ``mujoco`` and the Panda's model (``IG_PANDA_DIR``), as ``catch`` does.
+Tasks: ``juggle_two`` (two balls, twelve catches), ``juggle_three`` (three, fifteen), ``juggle_three_fast`` (three
+on lower, quicker throws, fifteen). Coordinates: metres, x forward (the way both arms face), y to the left, z up.
+The arms are Pandas in shape, but faster: a juggling throw leaves the cup at ~2.8-2.9 m/s, and a Panda's joints
+(and its 1.7 m/s Cartesian limit) give an upright cup ~1.3-1.7 m/s, so the joints run at 3.5x a Panda's
+speed limits, a fast small industrial arm's (``JOINT_SPEED``). Needs ``mujoco`` and the Panda's model
+(``IG_PANDA_DIR``), as ``catch`` does.
 """
 
 from __future__ import annotations
@@ -29,61 +36,93 @@ from pathlib import Path
 
 from ...tools import ToolSpec
 from ..adapter import CUAEnv, Obs, TaskSpec, register
-from .catch import (
-    A_MAX,
-    BALL_R,
-    BASKET_H,
-    BASKET_OFF,
-    BASKET_R,
-    COLORS,
-    DT,
-    FPS,
-    PEDESTAL,
-    QD_MAX,
-    SIZE,
-    V_MAX,
-    G,
-    _clamp,
-    _Machine,
-)
+from .catch import BALL_R, COLORS, DT, FPS, PEDESTAL, QD_MAX, SIZE, G, _clamp, _Machine
 
-GAP = 2.0  # between the two arms' bases (m)
-BASES = {"a": (0.0, 0.0), "b": (GAP, 0.0)}  # x, yaw (deg): a faces +x, b faces -x
-LANE = 0.09  # catch on one side, throw from the other, as passing jugglers do: a -> b flies along y = +LANE, b -> a
-# along y = -LANE, so balls going opposite ways never meet in the air
-HOMES = {"a": (0.5, -LANE, 1.05), "b": (GAP - 0.5, LANE, 1.05)}  # the catch points (rest points): tosses aim here
-THROWS = {"a": (0.5, LANE, 1.05), "b": (GAP - 0.5, -LANE, 1.05)}  # the throw points
-REACH = {"a": {"x": (0.25, 0.75), "y": (-0.45, 0.45), "z": (0.75, 1.30)},
-         "b": {"x": (GAP - 0.75, GAP - 0.25), "y": (-0.45, 0.45), "z": (0.75, 1.30)}}
-Q_UP = (1.355, 0.954, -1.349, -2.299, -1.945, 1.025, 1.214)  # the basket upright at the rest point, every joint ≥ 0.77 rad
-# from its limits (the best of 60 random-start IK solutions): the start and the rest posture of both arms
-BALL_M = 0.12  # juggling balls: beanbags (~120 g, 68 mm), which hardly bounce — a ball landing on another in a basket stays
-BALL_SOLREF = ".01 2"  # (overdamped contact: no bounce)
-SCOOP_S, SCOOP_UP = 0.12, 0.03  # a toss: the basket bobs up this far (gently: a second ball in it stays), and the
-# tossed ball leaves it at the top (the throwing skill launches it)
+HANDS = ("right", "left")  # the right hand throws first
+BASE_Y = 0.36  # the arms' bases at y = -/+ this (right / left), x = 0, on pedestals
+CUP_R, CUP_B = 0.045, 0.012  # the cup: a 45° funnel, as juggling robots' are (mouth and floor radius, m): a ball
+CUP_H = CUP_R - CUP_B  # landing in the mouth slides down to sit in the cone, centred with no play, for the throw
+CUP_OFF = 0.115  # the cup's bottom along the hand's axis, past the fingertips (m)
+PLANE = {"right": 0.46, "left": 0.54}  # x of the plane each hand's throws fly in: the two ways 8 cm apart in depth (more
+# than a ball and a cup's mouth), as a juggler's are a little: a ball going up never meets one coming down where the
+# arcs cross
+CATCH = {"right": (PLANE["left"], -0.18, 0.90), "left": (PLANE["right"], 0.18, 0.90)}  # the catch points (outside)
+THROW = {"right": (PLANE["right"], -0.14, 0.90), "left": (PLANE["left"], 0.14, 0.90)}  # the throw points (inside)
+# (level with the catch: between a catch and the throw there is only a short step in; a three-ball cascade gives a
+# hand about half a flight from its throw to its next catch, and as long again to throw)
+STROKE = 0.10  # the throw stroke's length (m): from the throw point up to the release
+AIM_UP = BALL_R + 0.05  # a throw aims the ball's centre this far above the catching cup's bottom (above its rim)
+V_MAX, A_MAX = 2.2, 30.0  # a hand's moves: top speed (m/s), acceleration (m/s²)
+BRAKE = 4.0 * G  # after the release the cup brakes its upward motion this hard (> g: the ball flies on out of it),
+# keeping its sideways motion (the ball's), until the ball is clear of the rim; then it heads for its catch point
+JOINT_SPEED = 3.5  # x the Panda's joint speed limits (7.6 rad/s for joints 1-4, 9.1 for 5-7): a fast small industrial
+# arm's (ABB IRB 1100: 280-750 °/s, 4.9-13.1 rad/s); a Panda's own give an upright cup ~1.3-1.7 m/s, half a juggling throw
+CARRY_DOWN, CARRY_SIDE = 0.9 * G, 0.85 * G  # a cup holding a ball accelerates at most this much downward and sideways
+REACH = {"x": (0.35, 0.65), "z": (0.80, 1.25)}
+Y_REACH = {"right": (-0.40, 0.02), "left": (-0.02, 0.40)}
+FEEDER = (CATCH["left"][0], CATCH["left"][1], CATCH["left"][2] + AIM_UP + 0.60)  # where the feeder holds the third ball
+Q_REST = (1.382, 0.841, -1.092, -2.244, -2.005, 0.817, 0.89)  # the right arm's posture (the left one mirrors it): cup upright at
+# (0.5, -0.24, 1.0), every joint ≥ 0.64 rad from its limits there and across the hand's workspace (the best of 80
+# random-start IK solutions): the posture the arm stays near (IK's null space) while it moves
+BALL_M = 0.12  # beanbags (~120 g, 68 mm), which hardly bounce
+BALL_SOLREF = ".004 1.5"  # (stiff enough to stay in a cup at 4 g, overdamped: no bounce)
 COLORS = {**COLORS, "green": (0.15, 0.65, 0.25)}
 
 TASKS = {  # id -> (instruction, config)
-    "pass_two": ("Keep the two balls going back and forth between the two arms. Ten catches, and don't drop any.",
-                 {"balls": ["red", "blue"], "passes": 10, "flight_s": 0.8, "gap_s": 0.6}),
-    "juggle_three": ("Now three balls: keep them all going between the arms, twelve catches without a drop.",
-                     {"balls": ["red", "blue", "yellow"], "passes": 12, "flight_s": 0.9, "gap_s": 0.45}),
-    "juggle_three_fast": ("Three balls again, but quicker and flatter throws this time. Fifteen catches, no drops.",
-                          {"balls": ["red", "blue", "yellow"], "passes": 15, "flight_s": 0.65, "gap_s": 0.45}),
+    "juggle_two": ("Juggle the two balls between the two hands: twelve catches, and don't drop any.",
+                   {"balls": ["red", "blue"], "catches": 12, "flight_s": 0.6, "back_s": 0.25, "beat_s": 0.3, "spread": 0.05, "turn": 3.0}),
+    "juggle_three": ("Now a three-ball cascade: feed in the third ball and keep all three going, fifteen catches with all three up, no drops.",
+                     {"balls": ["red", "blue", "yellow"], "catches": 15, "flight_s": 0.6, "back_s": 0.25, "beat_s": 0.3, "spread": 0.05, "turn": 3.0}),
+    "juggle_three_fast": ("Three balls again, lower and quicker this time. Fifteen catches, no drops.",
+                          {"balls": ["red", "blue", "yellow"], "catches": 15, "flight_s": 0.56, "back_s": 0.24, "beat_s": 0.28, "spread": 0.05, "turn": 3.0}),
 }
 
+
+def _fmt(p) -> str:
+    return ", ".join(f"{x:g}" for x in p)
+
+
 INSTRUCTIONS = (
-    "You control two robot arms, a and b, standing 2 m apart and facing each other; each holds a basket (20 cm wide, "
-    "10 cm deep); the balls are juggling beanbags. The picture shows both. Coordinates are metres: x from arm a toward arm b, y to arm a's left, z up from "
-    "the floor. toss(arm) throws a ball resting in that arm's basket to the other arm (aimed at its rest point, not "
-    "exactly: watch where it goes); move_basket(arm, x, y, z) sends that basket's bottom centre there (arm a: x 0.25..0.75, "
-    "arm b: x 1.25..1.75; y -0.45..0.45; z 0.75..1.30; top speed {v} m/s) and returns at once while it moves; hold(arm) "
-    "stops it; wait(ms) lets the world run. A toss aims at the other arm's catch point: a ({ac}), b ({bc}). Two balls "
-    "flying along the same line collide, so throw from the other side, as jugglers do: a from ({at}), b from ({bt}). A ball "
+    "You control two robot arms standing side by side as a juggler's right and left hands; each holds a funnel-shaped "
+    "cup (9 cm across the mouth, 3.3 cm deep) that takes one ball. The balls are beanbags. The picture is the view from the front. "
+    "Coordinates are metres: x forward (the way the arms face), y to the left, z up from the floor. Juggle a cascade: "
+    "each hand throws from its throw point, inside (right ({rt}), left ({lt})), across to the other hand's catch "
+    "point, outside (right ({rc}), left ({lc})); toss(hand) makes that throw with the ball in the cup: the cup must be "
+    "still, the ball settled in it; the cup swings up {s} m and the ball flies off it about 0.1 s after the call, aimed "
+    "at the other catch point, not exactly: watch where it goes. move_hand(hand, x, y, z) sends that cup's bottom "
+    "centre there (x {x0}..{x1}, z {z0}..{z1}; right y {ry0}..{ry1}, left y {ly0}..{ly1}; top speed {v} m/s) and "
+    "returns at once while it moves; after a toss the cup comes back to its catch point by itself. feed() drops the "
+    "third ball from the feeder above the left catch point (it falls about 0.35 s); with three balls, catches count once "
+    "all three are in play. wait(ms) lets the world run. A ball "
     "that hits the floor ends the run. Time does not wait for you: balls keep flying while you think, unless the "
     "simulation is paused for you."
-).format(v=V_MAX, **{k: ", ".join(f"{x:g}" for x in p[a]) for k, p, a in
-                     (("ac", HOMES, "a"), ("bc", HOMES, "b"), ("at", THROWS, "a"), ("bt", THROWS, "b"))})
+).format(rt=_fmt(THROW["right"]), lt=_fmt(THROW["left"]), rc=_fmt(CATCH["right"]), lc=_fmt(CATCH["left"]), s=STROKE,
+         x0=REACH["x"][0], x1=REACH["x"][1], z0=REACH["z"][0], z1=REACH["z"][1], ry0=Y_REACH["right"][0],
+         ry1=Y_REACH["right"][1], ly0=Y_REACH["left"][0], ly1=Y_REACH["left"][1], v=V_MAX)
+
+
+def other(hand: str) -> str:
+    return "left" if hand == "right" else "right"
+
+
+def plan(hand: str, p0, flight_s: float):
+    """A toss from the cup at ``p0``: the release point and the ball's velocity there that carries it to the other
+    hand's catch point in ``flight_s``, the stroke's direction being that velocity's."""
+    import numpy as np
+    p0, aim = np.asarray(p0, float), np.array(CATCH[other(hand)]) + (0, 0, AIM_UP)
+    d = np.array([0.0, 0.0, 1.0])
+    for _ in range(4):
+        rel = p0 + STROKE * d
+        ball = rel + (0, 0, BALL_R + 0.002)
+        v = (aim - ball) / flight_s
+        v[2] += 0.5 * G * flight_s
+        d = v / np.linalg.norm(v)
+    return rel, v
+
+
+def stroke_s(v) -> float:
+    """The stroke's duration: from rest to ``|v|`` over ``STROKE`` at constant acceleration."""
+    return 2 * STROKE / math.sqrt(sum(x * x for x in v))
 
 
 def _lookat(pos, target):
@@ -98,45 +137,59 @@ def _lookat(pos, target):
     return " ".join(f"{v:.4f}" for v in x + y)
 
 
+def _mirror(q):
+    """The left arm's posture for the right arm's ``q``: the mirror image in the x-z plane."""
+    return tuple(-x if i in (0, 2, 4, 6) else x for i, x in enumerate(q))
+
+
 def _arm_xml(panda: Path, p: str) -> str:
-    """One Panda with its basket, every name prefixed (``a_link0``, ``a_basket``, ...): two of them in one model."""
+    """One Panda with its cup, every name prefixed (``right_link0``, ``right_cup``, ...): two of them in one model."""
     arm = (panda / "arm.xml").read_text()
-    n = 20
+    n, tilt = 20, math.atan2(CUP_R - CUP_B, CUP_H)
+    half = (math.hypot(CUP_R - CUP_B, CUP_H) / 2, (CUP_R + 0.004) * math.pi / n + 0.002)
+
+    def quat(th):  # (about z by th, then tilted outward about the slat's own y by the funnel's angle)
+        cz, sz, cy, sy = math.cos(th / 2), math.sin(th / 2), math.cos(tilt / 2), math.sin(tilt / 2)
+        return f"{cz * cy:.5f} {-sz * sy:.5f} {cz * sy:.5f} {sz * cy:.5f}"
+
+    rm = (CUP_R + CUP_B) / 2 + 0.003 * math.cos(tilt)
     slats = "".join(
-        f'<geom type="box" size=".004 {(BASKET_R + 0.004) * math.pi / n + 0.002:.4f} {BASKET_H / 2:.3f}" '
-        f'pos="{(BASKET_R + 0.004) * math.cos(2 * math.pi * i / n):.4f} {(BASKET_R + 0.004) * math.sin(2 * math.pi * i / n):.4f} '
-        f'{BASKET_OFF + BASKET_H / 2:.3f}" euler="0 0 {360 * i / n:.2f}" material="wicker" class="basket"/>' for i in range(n))
-    basket = (f'<body name="basket"><site name="basket" pos="0 0 {BASKET_OFF}" size=".01"/>'
-              f'<geom type="cylinder" size="{BASKET_R + 0.008} .004" pos="0 0 {BASKET_OFF - 0.004}" material="wicker" class="basket"/>'
-              f'<geom type="cylinder" size=".03 {(BASKET_OFF - 0.06) / 2:.4f}" pos="0 0 {0.06 + (BASKET_OFF - 0.06) / 2:.4f}" '
-              f'material="dark" contype="0" conaffinity="0"/>{slats}</body>')
-    arm = arm.replace('<body name="left_finger"', basket + '<body name="left_finger"', 1)
+        f'<geom type="box" size=".003 {half[1]:.4f} {half[0]:.4f}" pos="{rm * math.cos(2 * math.pi * i / n):.4f} '
+        f'{rm * math.sin(2 * math.pi * i / n):.4f} {CUP_OFF + CUP_H / 2:.4f}" quat="{quat(2 * math.pi * i / n)}" material="cup" '
+        f'class="cup"/>' for i in range(n))
+    cup = (f'<body name="cup"><site name="cup" pos="0 0 {CUP_OFF}" size=".01"/>'
+           f'<geom type="cylinder" size="{CUP_B + 0.006} .004" pos="0 0 {CUP_OFF - 0.004}" material="cup" class="cup"/>'
+           f'<geom type="cylinder" size=".025 {(CUP_OFF - 0.06) / 2:.4f}" pos="0 0 {0.06 + (CUP_OFF - 0.06) / 2:.4f}" '
+           f'material="dark" contype="0" conaffinity="0"/>{slats}</body>')
+    arm = arm.replace('<body name="left_finger"', cup + '<body name="left_finger"', 1)
+    # (the arm is driven kinematically: no joint damping to slow it inside a step, and a heavy armature, so the cup
+    # meets the ball at the commanded velocity and a ball does not push the arm)
+    arm = re.sub(r'damping="30" armature="\.05"', 'damping="0" armature="20"', arm)
     return re.sub(r'(?<![\w-])name="', f'name="{p}_', arm)
 
 
-def _xml(panda: Path, balls: list[str]) -> str:
+def _xml(panda: Path, balls: list[str], feeder: bool) -> str:
     meshes = "".join(f'<mesh name="{q.stem}" file="{q.name}"/>' for q in sorted(panda.glob("*.stl")))
     robots = "".join(
-        f'<geom type="cylinder" size=".11 {PEDESTAL / 2}" pos="{x} 0 {PEDESTAL / 2}" material="dark"/>'
-        f'<body name="{a}_robot" pos="{x} 0 {PEDESTAL}" euler="0 0 {yaw}">{_arm_xml(panda, a)}</body>'
-        for a, (x, yaw) in {"a": (BASES["a"][0], 0), "b": (BASES["b"][0], 180)}.items())
+        f'<geom type="cylinder" size=".11 {PEDESTAL / 2}" pos="0 {y} {PEDESTAL / 2}" material="dark"/>'
+        f'<body name="{p}_robot" pos="0 {y} {PEDESTAL}">{_arm_xml(panda, p)}</body>'
+        for p, y in (("right", -BASE_Y), ("left", BASE_Y)))
     ball_bodies = "".join(
         f'<body name="ball_{c}" pos="0 {k} -5"><freejoint name="ball_{c}"/>'
         f'<geom name="ball_{c}" type="sphere" size="{BALL_R}" mass="{BALL_M}" rgba="{COLORS[c][0]} {COLORS[c][1]} {COLORS[c][2]} 1" '
         f'solref="{BALL_SOLREF}" friction="1 0.05 0.03" condim="6"/></body>' for k, c in enumerate(balls))  # (a beanbag does not roll)
-    skin, shirt, trousers = ".80 .62 .50 1", ".55 .30 .25 1", ".20 .22 .28 1"
-    px, py = GAP / 2, 1.9  # the person who asked, watching from the side
-    person = "".join(f'<geom type="capsule" fromto="{a}" size="{r}" rgba="{c}" contype="0" conaffinity="0"/>' for a, r, c in (
-        (f"{px + .1} {py} .05 {px + .1} {py} .85", ".065", trousers), (f"{px - .1} {py} .05 {px - .1} {py} .85", ".065", trousers),
-        (f"{px} {py} .95 {px} {py} 1.38", ".17", shirt), (f"{px + .24} {py} 1.45 {px + .27} {py} .95", ".045", shirt),
-        (f"{px - .24} {py} 1.45 {px - .27} {py} .95", ".045", shirt))) + \
-        f'<geom type="sphere" pos="{px} {py} 1.70" size=".115" rgba="{skin}" contype="0" conaffinity="0"/>'
-    over_pos, side_pos = (-0.45, -1.25, 1.95), (GAP / 2, -2.9, 1.5)
+    fx, fy, fz = FEEDER
+    py = fy + 0.40  # (the post stands out to the left, clear of the pattern in the front view)
+    rig = (f'<geom type="box" size=".03 .03 {(fz + 0.25) / 2:.3f}" pos="{fx} {py} {(fz + 0.25) / 2:.3f}" material="dark" contype="0" conaffinity="0"/>'
+           f'<geom type="box" size=".015 {(py - fy) / 2:.3f} .015" pos="{fx} {(py + fy) / 2:.3f} {fz + 0.25:.3f}" material="dark" contype="0" conaffinity="0"/>'
+           f'<geom type="cylinder" size="{BALL_R + 0.006} .11" pos="{fx} {fy} {fz + 0.13:.3f}" rgba=".75 .8 .85 .35" contype="0" conaffinity="0"/>'
+           ) if feeder else ""
+    front, side = (2.1, 0.0, 1.2), (1.55, -1.75, 1.55)
     return f"""<mujoco model="juggle">
   <compiler angle="degree" meshdir="{panda}" autolimits="true"/>
   <option timestep="{DT}" gravity="0 0 -{G}" integrator="implicitfast"/>
   <visual><global offwidth="1280" offheight="800"/><quality shadowsize="4096"/><headlight ambient=".35 .35 .35" diffuse=".4 .4 .4"/></visual>
-  <default><default class="basket"><geom solref=".01 1" friction="1 .05 .01" condim="4"/></default></default>
+  <default><default class="cup"><geom solref=".004 1.5" solimp=".95 .99 .001" friction="1 .05 .01" condim="4"/></default></default>
   <asset>
     <texture name="sky" type="skybox" builtin="gradient" rgb1=".62 .76 .92" rgb2=".95 .96 .97" width="512" height="512"/>
     <texture name="grid" type="2d" builtin="checker" rgb1=".62 .70 .56" rgb2=".58 .66 .52" width="512" height="512"/>
@@ -144,24 +197,25 @@ def _xml(panda: Path, balls: list[str]) -> str:
     <material name="white" rgba="1 1 1 1"/><material name="off_white" rgba=".90 .92 .93 1"/>
     <material name="black" rgba=".19 .19 .21 1"/><material name="green" rgba="0 .8 .1 1"/>
     <material name="light_blue" rgba=".04 .54 .78 1"/><material name="dark" rgba=".25 .25 .27 1"/>
-    <material name="wicker" rgba=".72 .52 .28 1"/>
+    <material name="cup" rgba=".85 .45 .15 1"/>
     {meshes}
   </asset>
   <worldbody>
-    <light pos="1 -1 4" dir="0 .3 -1" diffuse=".7 .7 .7" castshadow="true"/>
+    <light pos="1.5 -1 4" dir="-.3 .25 -1" diffuse=".7 .7 .7" castshadow="true"/>
     <geom name="floor" type="plane" size="8 8 .1" material="grid" solref=".004 .3" friction="0.8 0.02 0.002"/>
     {robots}
-    {person}
+    {rig}
     {ball_bodies}
-    <camera name="overview" pos="{' '.join(map(str, over_pos))}" xyaxes="{_lookat(over_pos, (GAP / 2, 0, 1.0))}" fovy="62"/>
-    <camera name="side" pos="{' '.join(map(str, side_pos))}" xyaxes="{_lookat(side_pos, (GAP / 2, 0, 1.15))}" fovy="50"/>
+    <camera name="front" pos="{' '.join(map(str, front))}" xyaxes="{_lookat(front, (0.4, 0, 1.05))}" fovy="45"/>
+    <camera name="side" pos="{' '.join(map(str, side))}" xyaxes="{_lookat(side, (0.35, 0, 1.1))}" fovy="45"/>
   </worldbody>
 </mujoco>"""
 
 
 class _Arm:
-    """One Panda following its basket's set point: toward the target with a real arm's speed and acceleration,
-    by damped-least-squares inverse kinematics with the basket upright and the joints' speed limits."""
+    """One Panda following its cup's set point by damped-least-squares inverse kinematics (cup upright, the joints'
+    speed limits): a move goes toward the target with the hand's top speed and acceleration; a toss is a straight
+    stroke at constant acceleration to the release, a brake, then back to the catch point."""
 
     def __init__(self, w, p: str):
         np, m = w.np, w.m
@@ -170,15 +224,19 @@ class _Arm:
         self.va = [m.joint(f"{p}_joint{i}").dofadr[0] for i in range(1, 8)]
         self.lo = np.array([m.joint(f"{p}_joint{i}").range[0] for i in range(1, 8)])
         self.hi = np.array([m.joint(f"{p}_joint{i}").range[1] for i in range(1, 8)])
-        self.site = m.site(f"{p}_basket").id
-        self.q = np.array(Q_UP, dtype=float)
-        self.home = np.array(HOMES[p])
+        self.site = m.site(f"{p}_cup").id
+        self.rest = np.array(Q_REST if p == "right" else _mirror(Q_REST), dtype=float)
+        self.yaw = None
+        self.q = self.rest.copy()
         self.set_q(np.zeros(7))
         for _ in range(300):
-            self.ik(self.home, 1.0, free=True)
-        self.sp, self.sv, self.target = self.basket(), np.zeros(3), self.home.copy()
+            self.ik(np.array(CATCH[p]), 1.0, free=True)
+        self.sp, self.sv, self.target = self.cup(), np.zeros(3), np.array(CATCH[p])
+        self.yaw = w.d.site_xmat[self.site].reshape(3, 3)[:, 0].copy()
+        self.stroke = None  # a toss in progress: {"t0", "T", "p0", "a" (vector), "ball", "v"}
+        self.braking, self.carrying, self.qd_peak = None, False, np.zeros(7)
 
-    def basket(self):
+    def cup(self):
         return self.w.d.site_xpos[self.site].copy()
 
     def set_q(self, qd):
@@ -186,38 +244,86 @@ class _Arm:
         for i, (a, v) in enumerate(zip(self.qa, self.va)):
             d.qpos[a], d.qvel[v] = self.q[i], qd[i]
 
-    def ik(self, goal, dt, free=False):
+    def ik(self, goal, dt, free=False, w_up=0.5):
         np, mj, m, d = self.w.np, self.w.mj, self.w.m, self.w.d
-        mj.mj_kinematics(m, d)
-        mj.mj_comPos(m, d)
-        jp, jr = np.zeros((3, m.nv)), np.zeros((3, m.nv))
-        mj.mj_jacSite(m, d, jp, jr, self.site)
-        z = d.site_xmat[self.site].reshape(3, 3)[:, 2]
-        e = np.concatenate([goal - self.basket(), 0.5 * np.cross(z, [0, 0, 1.0])])
-        J = np.vstack([jp[:, self.va], 0.5 * jr[:, self.va]])
-        JJ = J @ J.T + 0.03 ** 2 * np.eye(6)
-        dq = J.T @ np.linalg.solve(JJ, e)
-        dq += (np.eye(7) - J.T @ np.linalg.solve(JJ, J)) @ (0.05 * (np.array(Q_UP) - self.q))
-        if free:  # (settling at reset: small steps, so it does not jump into a far posture)
-            dq *= 0.1
-        else:
-            lim = np.array(QD_MAX) * dt
-            dq = np.clip(dq, -lim, lim)
-        self.q = np.clip(self.q + dq, self.lo, self.hi)
-        self.set_q(dq / dt if not free else np.zeros(7))
+        q0 = self.q.copy()
+        for _ in range(1 if free else 2):
+            mj.mj_kinematics(m, d)
+            mj.mj_comPos(m, d)
+            jp, jr = np.zeros((3, m.nv)), np.zeros((3, m.nv))
+            mj.mj_jacSite(m, d, jp, jr, self.site)
+            R = d.site_xmat[self.site].reshape(3, 3)
+            if free or self.yaw is None:  # (upright; the heading free while settling, then held: a cup spinning about
+                rot = np.cross(R[:, 2], [0, 0, 1.0])  # its axis would roll the ball out of it)
+            else:
+                rot = np.cross(R[:, 2], [0, 0, 1.0]) + 0.5 * np.cross(R[:, 0], self.yaw)
+            e = np.concatenate([goal - self.cup(), w_up * rot])
+            J = np.vstack([jp[:, self.va], w_up * jr[:, self.va]])
+            JJ = J @ J.T + 0.02 ** 2 * np.eye(6)
+            dq = J.T @ np.linalg.solve(JJ, e)
+            dq += (np.eye(7) - J.T @ np.linalg.solve(JJ, J)) @ (0.05 * (self.rest - self.q))
+            if free:  # (settling at reset: small steps, so it does not jump into a far posture)
+                dq *= 0.1
+            self.q = np.clip(self.q + dq, self.lo, self.hi)
+            self.set_q(np.zeros(7))
+        if not free:  # (the joints' speed limits: the whole step scaled down, so the cup keeps its direction)
+            step = self.q - q0
+            step *= min(1.0, float(np.min(np.array(QD_MAX) * JOINT_SPEED * dt / np.maximum(np.abs(step), 1e-12))))
+            self.q = q0 + step
+            self.qd_peak = np.maximum(self.qd_peak, np.abs(step) / dt)
+            self.set_q(step / dt)
 
-    def track(self):
+    def toss(self, t, ball, flight_s, spread, turn):
         np = self.w.np
-        d = self.target - self.sp
-        dist = float(np.linalg.norm(d))
-        want = d / dist * min(V_MAX, math.sqrt(2 * A_MAX * dist)) if dist > 1e-6 else np.zeros(3)
-        dv = want - self.sv
-        n = float(np.linalg.norm(dv))
-        if n > A_MAX * DT:
-            dv *= A_MAX * DT / n
-        self.sv = self.sv + dv
-        self.sp = self.sp + self.sv * DT
-        self.ik(self.sp, DT)
+        _, v = plan(self.p, self.sp, flight_s)
+        c, s = math.cos(math.radians(turn)), math.sin(math.radians(turn))
+        v = np.array([v[0] * c - v[1] * s, v[0] * s + v[1] * c, v[2]]) * (1 + spread)  # (the stroke's own error)
+        d = v / np.linalg.norm(v)
+        a = float(v @ v) / (2 * STROKE)
+        self.stroke = {"t0": t, "T": stroke_s(v), "p0": self.sp.copy(), "a": a * d, "ball": ball, "v": v}
+        self.target = np.array(CATCH[self.p])
+
+    def track(self, t):
+        np = self.w.np
+        if self.stroke is not None:
+            s = self.stroke
+            tau = min(t + DT - s["t0"], s["T"])
+            self.sp, self.sv = s["p0"] + 0.5 * s["a"] * tau * tau, s["a"] * tau
+            if tau >= s["T"]:
+                self.stroke, self.braking = None, s["ball"]
+                self.w.released(self.p, s)
+        elif self.braking:
+            self.sv = self.sv - np.array([0.0, 0.0, min(BRAKE * DT, max(self.sv[2], 0.0))])
+            clear = self.w.ball(self.braking)[0][2] - self.cup()[2] > CUP_H + BALL_R + 0.005
+            if clear or self.sv[2] <= 0:
+                self.braking = None if clear else self.braking
+                if self.sv[2] <= 0:
+                    self.sv[:] = 0.0  # (stopped at the top: waits there the moment the ball needs to clear)
+            self.sp = self.sp + self.sv * DT
+        else:
+            d = self.target - self.sp
+            dist = float(np.linalg.norm(d))
+            brake = A_MAX  # (limited while carrying a ball: braking an upward move is a downward acceleration)
+            if self.carrying and dist > 1e-6:
+                brake = min(A_MAX, CARRY_SIDE * dist / max(math.hypot(d[0], d[1]), 1e-9))
+                if d[2] > 0:
+                    brake = min(brake, CARRY_DOWN * dist / d[2])
+            want = d / dist * min(V_MAX, math.sqrt(2 * brake * dist)) if dist > 1e-6 else np.zeros(3)
+            dv = want - self.sv
+            n = float(np.linalg.norm(dv))
+            if n > A_MAX * DT:
+                dv *= A_MAX * DT / n
+            if self.carrying:  # (a cup with a ball in it neither drops away from the ball nor slings it out sideways)
+                dv[2] = max(dv[2], -CARRY_DOWN * DT)
+                side = math.hypot(dv[0], dv[1])
+                if side > CARRY_SIDE * DT:
+                    dv[:2] *= CARRY_SIDE * DT / side
+            self.sv = self.sv + dv
+            self.sp = self.sp + self.sv * DT
+        self.ik(self.sp, DT, w_up=0.12 if self.stroke is not None else 0.5)
+
+    def busy(self) -> bool:
+        return self.stroke is not None or self.braking is not None
 
 
 class _World(_Machine):
@@ -227,28 +333,36 @@ class _World(_Machine):
         self.mj, self.np = mujoco, np
         self.cfg, self.seed, self.name = spec.config, seed, f"{spec.id}_s{seed}"
         self.balls = list(spec.config["balls"])
-        self.m = mujoco.MjModel.from_xml_string(_xml(panda, self.balls))
+        self.feeder = len(self.balls) > 2
+        self.m = mujoco.MjModel.from_xml_string(_xml(panda, self.balls, self.feeder))
         self.d = mujoco.MjData(self.m)
-        self.arms = {p: _Arm(self, p) for p in ("a", "b")}
+        self.arms = {p: _Arm(self, p) for p in HANDS}
         self.bq = {c: self.m.joint(f"ball_{c}").qposadr[0] for c in self.balls}
         self.bv = {c: self.m.joint(f"ball_{c}").dofadr[0] for c in self.balls}
         self.bg = {c: self.m.geom(f"ball_{c}").id for c in self.balls}
         self.floor = self.m.geom("floor").id
-        # where each ball is: held by an arm ("a" / "b"), in the air (tossed by an arm), or on the floor
+        # where each ball is: in a hand's cup, "air" (thrown by "from"), "feeder", or "floor"
         self.state = {}
         for k, c in enumerate(self.balls):
-            arm = "a" if k % 2 == 0 else "b"
-            n = sum(1 for x in self.state.values() if x["at"] == arm)
-            pos = self.arms[arm].basket() + np.array([0.045 * (1 if n % 2 == 0 else -1), 0.0, BALL_R + 0.004])
-            a = self.bq[c]
-            self.d.qpos[a:a + 3], self.d.qpos[a + 3:a + 7] = pos, (1, 0, 0, 0)
-            self.state[c] = {"at": arm, "from": None}
+            if k < 2:
+                self._put(c, self.arms[HANDS[k]].cup() + np.array([0.0, 0.0, BALL_R + 0.002]))
+                self.state[c] = {"at": HANDS[k], "from": None}
+            else:
+                self._put(c, np.array(FEEDER))
+                self.state[c] = {"at": "feeder", "from": None}
+                self.m.geom_contype[self.bg[c]] = self.m.geom_conaffinity[self.bg[c]] = 0
         mujoco.mj_forward(self.m, self.d)
-        self.t, self.passes, self.tosses, self.scoops = 0.0, 0, 0, {}
+        self.t, self.catches, self.tosses, self.done_at = 0.0, 0, 0, None
         self.dropped: list[str] = []
+        self.idle = {c: 0.0 for c in self.balls}
         self.frames, self.record, self.next_frame, self.renderer = [], record, 0.0, None
         self.log: list[dict] = []
         self.start_clock()
+
+    def _put(self, c, pos):
+        a, v = self.bq[c], self.bv[c]
+        self.d.qpos[a:a + 3], self.d.qpos[a + 3:a + 7] = pos, (1, 0, 0, 0)
+        self.d.qvel[v:v + 6] = 0
 
     # ---- reading the state
 
@@ -256,82 +370,61 @@ class _World(_Machine):
         a, v = self.bq[c], self.bv[c]
         return self.d.qpos[a:a + 3].copy(), self.d.qvel[v:v + 3].copy()
 
-    def inside(self, c, arm) -> bool:
+    def inside(self, c, hand) -> bool:
         p, _ = self.ball(c)
-        rel = p - self.arms[arm].basket()
-        return float(self.np.hypot(rel[0], rel[1])) < BASKET_R and -0.01 < rel[2] < BASKET_H
+        rel = p - self.arms[hand].cup()
+        return float(self.np.hypot(rel[0], rel[1])) < CUP_R and -0.01 < rel[2] < CUP_H + BALL_R
 
-    def resting(self, c, arm) -> bool:
-        return self.inside(c, arm) and float(self.np.linalg.norm(self.ball(c)[1] - self.arms[arm].sv)) < 0.4
+    def resting(self, c, hand) -> bool:
+        return self.inside(c, hand) and float(self.np.linalg.norm(self.ball(c)[1] - self.arms[hand].sv)) < 0.3
 
     def over(self) -> bool:
-        """A drop, or every catch made and every ball at rest in a basket."""
-        return bool(self.dropped) or (self.passes >= self.cfg["passes"] and all(
-            s["at"] in self.arms and self.resting(c, s["at"]) for c, s in self.state.items()))
+        """A drop, or the catches made (the pattern still going: three balls do not come to rest in two cups)."""
+        return bool(self.dropped) or self.done_at is not None
 
     # ---- physics
 
-    def toss(self, arm) -> str:
-        if arm in self.scoops:
-            return f"arm {arm} is already tossing"
-        ready = [c for c, s in self.state.items() if s["at"] == arm and self.resting(c, arm)]
+    def toss(self, hand) -> str:
+        a = self.arms[hand]
+        if a.busy():
+            return f"the {hand} hand is already tossing"
+        ready = [c for c, s in self.state.items() if s["at"] == hand and self.resting(c, hand)]
         if not ready:
-            return f"no ball at rest in arm {arm}'s basket"
-        a = self.arms[arm]
-        self.scoops[arm] = {"ball": ready[0], "release": self.t + SCOOP_S, "back": a.target.copy()}
-        lift = a.basket() + self.np.array([0.0, 0.0, SCOOP_UP])
-        lift[2] = min(lift[2], REACH[arm]["z"][1])
-        a.target = lift
-        return ""
-
-    def _release(self, arm, x):
-        """The ball leaves the basket aimed at the other arm's rest point, with the throw's own error: first straight
-        up (so it clears the rim), then, once above it, on the aimed arc for the rest of the flight (``_launch``)."""
-        np = self.np
-        c, other = x["ball"], "b" if arm == "a" else "a"
+            return f"no ball settled in the {hand} cup"
+        if float(self.np.linalg.norm(a.sv)) > 0.25:
+            return f"the {hand} cup is still moving"
         rng = random.Random(f"juggle:{self.name}:{self.tosses}")
         self.tosses += 1
-        T = self.cfg["flight_s"] * rng.uniform(0.95, 1.05)
-        p0, _ = self.ball(c)
-        aim = self.arms[other].home + np.array([0.0, 0.0, BALL_R + 0.03])
-        vz = (aim[2] - p0[2]) / T + 0.5 * G * T
-        b = self.bv[c]
-        self.d.qvel[b:b + 3], self.d.qvel[b + 3:b + 6] = (0.0, 0.0, vz), 0
-        g = self.bg[c]
-        self.m.geom_contype[g] = self.m.geom_conaffinity[g] = 0  # (until it is above the rim: it does not push a ball beside it out)
-        self.state[c] = {"at": "air", "from": arm, "launch": {"aim": aim, "land": self.t + T, "turn": math.radians(rng.uniform(-3, 3)),
-                                                            "speed": rng.uniform(0.85, 1.15), "rim": self.arms[arm].basket()[2] + BASKET_H + BALL_R}}
-        self.arms[arm].target = x["back"]
-        self.log.append({"t": round(self.t, 3), "event": f"{arm} tossed {c}"})
+        a.toss(self.t, ready[0], self.cfg["flight_s"], rng.uniform(-1, 1) * self.cfg["spread"],
+               rng.uniform(-1, 1) * self.cfg["turn"])
+        a.carrying = False
+        return ""
 
-    def _launch(self, c):
-        """Above the rim: the arc that lands at the aim at the planned time, turned and scaled by the throw's error."""
-        s = self.state[c]
-        L = s["launch"]
-        p, _ = self.ball(c)
-        if p[2] < L["rim"]:
-            return
-        T = max(0.15, L["land"] - self.t)
-        v = (L["aim"] - p) / T
-        v[2] += 0.5 * G * T
-        vx, vy = v[0] * math.cos(L["turn"]) - v[1] * math.sin(L["turn"]), v[0] * math.sin(L["turn"]) + v[1] * math.cos(L["turn"])
-        b = self.bv[c]
-        self.d.qvel[b:b + 3] = (vx * L["speed"], vy * L["speed"], v[2])
+    def released(self, hand, s):
+        """The stroke is at its release: from here the cup brakes and the ball flies on by itself."""
+        c = s["ball"]
+        self.state[c] = {"at": "air", "from": hand}
+        self.log.append({"t": round(self.t, 3), "event": f"{hand} tossed {c}", "v_cup": [round(float(x), 3) for x in self.arms[hand].sv],
+                         "v_planned": [round(float(x), 3) for x in s["v"]]})
+
+    def feed(self) -> str:
+        fed = [c for c, s in self.state.items() if s["at"] == "feeder"]
+        if not fed:
+            return "the feeder is empty"
+        c = fed[0]
         self.m.geom_contype[self.bg[c]] = self.m.geom_conaffinity[self.bg[c]] = 1
-        del s["launch"]
+        self.state[c] = {"at": "air", "from": "feeder"}
+        self.log.append({"t": round(self.t, 3), "event": f"fed {c}"})
+        return ""
 
     def step_to(self, t_end: float):
         mj, np = self.mj, self.np
         while self.t + DT <= t_end + 1e-9:
-            for p, x in list(self.scoops.items()):
-                if self.t >= x["release"]:
-                    del self.scoops[p]
-                    self._release(p, x)
-            for c, st in self.state.items():
-                if "launch" in st:
-                    self._launch(c)
+            for c, s in self.state.items():
+                if s["at"] == "feeder":
+                    self._put(c, np.array(FEEDER))
             for a in self.arms.values():
-                a.track()
+                a.track(self.t)
             qs = {p: a.q.copy() for p, a in self.arms.items()}
             mj.mj_step(self.m, self.d)
             for p, a in self.arms.items():  # (position-controlled: contacts and gravity do not move the arms)
@@ -343,37 +436,55 @@ class _World(_Machine):
                 if self.floor in (con.geom1, con.geom2):
                     for c, g in self.bg.items():
                         if g in (con.geom1, con.geom2) and self.state[c]["at"] != "floor":
-                            self.state[c] = {"at": "floor", "from": self.state[c]["from"]}
-                            self.dropped.append(c)
-                            self.log.append({"t": round(self.t, 3), "event": f"{c} dropped"})
+                            self._drop(c)
             for c, s in self.state.items():
                 if s["at"] == "air":
-                    for arm in self.arms:
-                        if "launch" not in s and self.resting(c, arm):
-                            self.state[c] = {"at": arm, "from": s["from"]}
-                            if arm != s["from"]:
-                                self.passes += 1
-                            self.log.append({"t": round(self.t, 3), "event": f"{arm} caught {c}", "passes": self.passes})
+                    for hand in self.arms:
+                        if hand != s["from"] and self.resting(c, hand):
+                            self.state[c] = {"at": hand, "from": s["from"]}
+                            if s["from"] in self.arms and not any(x["at"] == "feeder" for x in self.state.values()):
+                                self.catches += 1  # (with a feeder, the catches count once every ball is in play)
+                                if self.catches >= self.cfg["catches"] and self.done_at is None and not self.dropped:
+                                    self.done_at = self.t
+                            self.log.append({"t": round(self.t, 3), "event": f"{hand} caught {c}", "catches": self.catches})
+                    p, v = self.ball(c)
+                    # (stuck somewhere that is not a cup — on an arm, on the other cup's rim — is a drop too)
+                    self.idle[c] = self.idle[c] + DT if float(np.linalg.norm(v)) < 0.05 else 0.0
+                    if self.idle[c] > 0.5 and self.state[c]["at"] == "air":
+                        self._drop(c)
+            for p, a in self.arms.items():  # (a ball in the cup, caught or still landing: the cup carries it gently)
+                a.carrying = any(s["at"] in (p, "air") and self.inside(c, p) for c, s in self.state.items())
             if self.record and self.t >= self.next_frame:
                 self.frames.append((round(self.t, 4), self.d.qpos.copy(), self.d.mocap_quat.copy()))
                 self.next_frame += 1.0 / FPS
 
+    def _drop(self, c):
+        self.state[c] = {"at": "floor", "from": self.state[c]["from"]}
+        self.dropped.append(c)
+        self.log.append({"t": round(self.t, 3), "event": f"{c} dropped"})
+
     def state_text(self, perception: str) -> str:
         np = self.np
-        lines = [f"t = {self.t:.2f} s. Catches: {self.passes} of {self.cfg['passes']}."]
+        lines = [f"t = {self.t:.2f} s. Catches: {self.catches} of {self.cfg['catches']}."]
         for p, a in self.arms.items():
-            b = a.basket()
-            moving = float(np.linalg.norm(a.target - b)) > 0.01
+            b = a.cup()
+            still = not a.busy() and float(np.linalg.norm(a.sv)) < 0.05 and float(np.linalg.norm(a.target - b)) < 0.01
             held = [c for c, s in self.state.items() if s["at"] == p]
-            lines.append(f"Arm {p}: basket at ({b[0]:.2f}, {b[1]:.2f}, {b[2]:.2f}) m"
-                         + (f", moving toward ({a.target[0]:.2f}, {a.target[1]:.2f}, {a.target[2]:.2f})" if moving else ", still")
-                         + (", tossing" if p in self.scoops else "")
-                         + f". Holding: {', '.join(c + (' (at rest)' if self.resting(c, p) else '') for c in held) or 'nothing'}.")
+            lines.append(f"Hand {p}: cup at ({b[0]:.2f}, {b[1]:.2f}, {b[2]:.2f}) m"
+                         + (", tossing" if a.busy() else ", still" if still else
+                            f", moving toward ({a.target[0]:.2f}, {a.target[1]:.2f}, {a.target[2]:.2f})")
+                         + f"; holding: {', '.join(c + (' (settled)' if self.resting(c, p) else '') for c in held) or 'nothing'}.")
+        if self.feeder:
+            fed = [c for c, s in self.state.items() if s["at"] == "feeder"]
+            lines.append(f"Feeder: {'holding ' + fed[0] if fed else 'empty'}.")
         if perception == "none":
             return "\n".join(lines)
         for c, s in self.state.items():
+            if s["at"] in self.arms or s["at"] == "feeder":
+                continue
             p, v = self.ball(c)
-            where = {"air": f"in the air (tossed by {s['from']})", "floor": "on the floor"}.get(s["at"], f"in arm {s['at']}'s basket")
+            where = {"air": f"in the air ({'from the feeder' if s['from'] == 'feeder' else 'thrown by ' + str(s['from'])})",
+                     "floor": "on the floor"}[s["at"]]
             lines.append(f"Ball {c}: {where}, at ({p[0]:.2f}, {p[1]:.2f}, {p[2]:.2f}) m, velocity ({v[0]:.2f}, {v[1]:.2f}, {v[2]:.2f}) m/s.")
         return "\n".join(lines)
 
@@ -384,7 +495,7 @@ class JuggleEnv(CUAEnv):
     instructions_text = INSTRUCTIONS
     coords = "metres"
 
-    def __init__(self, panda_dir: str | None = None, perception: str = "state", record_dir: str | None = None, camera: str = "overview"):
+    def __init__(self, panda_dir: str | None = None, perception: str = "state", record_dir: str | None = None, camera: str = "front"):
         self.panda = Path(panda_dir or os.environ.get("IG_PANDA_DIR", ""))
         self.perception, self.record_dir, self.camera = perception, record_dir, camera
 
@@ -404,39 +515,35 @@ class JuggleEnv(CUAEnv):
         return _World(self.panda, specs[0], seed, record=bool(self.record_dir))
 
     def tools(self):
-        num, arm = {"type": "number"}, {"type": "string", "enum": ["a", "b"]}
-        return [ToolSpec("toss", "Throw a ball resting in this arm's basket to the other arm.",
-                         {"type": "object", "properties": {"arm": arm}, "required": ["arm"]}),
-                ToolSpec("move_basket", "Send this arm's basket (its bottom centre) to (x, y, z), metres; returns at once.",
-                         {"type": "object", "properties": {"arm": arm, "x": num, "y": num, "z": num}, "required": ["arm", "x", "y", "z"]}),
-                ToolSpec("hold", "Stop this arm's basket where it is.", {"type": "object", "properties": {"arm": arm}, "required": ["arm"]}),
+        num, hand = {"type": "number"}, {"type": "string", "enum": list(HANDS)}
+        return [ToolSpec("toss", "Throw the ball settled in this hand's still cup across to the other hand.",
+                         {"type": "object", "properties": {"hand": hand}, "required": ["hand"]}),
+                ToolSpec("move_hand", "Send this hand's cup (its bottom centre) to (x, y, z), metres; returns at once.",
+                         {"type": "object", "properties": {"hand": hand, "x": num, "y": num, "z": num}, "required": ["hand", "x", "y", "z"]}),
+                ToolSpec("feed", "Drop the third ball from the feeder above the left catch point.", {"type": "object", "properties": {}}),
                 ToolSpec("wait", "Let the world run this many milliseconds (up to 1000), then look.",
                          {"type": "object", "properties": {"ms": num}, "required": ["ms"]})]
 
     def act(self, h: _World, name, args):
         err = ""
-        arm = args.get("arm")
+        hand = args.get("hand")
         with h.frozen():
-            if name in ("toss", "move_basket", "hold") and arm not in h.arms:
-                err = f"{name} needs arm a or b"
+            if name in ("toss", "move_hand") and hand not in h.arms:
+                err = f"{name} needs hand right or left"
             elif name == "toss":
-                err = h.toss(arm)
-            elif name == "move_basket":
+                err = h.toss(hand)
+            elif name == "feed":
+                err = h.feed() if h.feeder else "there is no feeder in this task"
+            elif name == "move_hand":
                 try:
                     want = [float(args[k]) for k in "xyz"]
                 except (KeyError, TypeError, ValueError):
-                    err = "move_basket needs numbers x, y, z"
+                    err = "move_hand needs numbers x, y, z"
                 else:
-                    r = REACH[arm]
-                    got = [_clamp(want[0], *r["x"]), _clamp(want[1], *r["y"]), _clamp(want[2], *r["z"])]
+                    got = [_clamp(want[0], *REACH["x"]), _clamp(want[1], *Y_REACH[hand]), _clamp(want[2], *REACH["z"])]
                     if got != want:
-                        err = f"out of reach: arm {arm} sent to ({got[0]:.2f}, {got[1]:.2f}, {got[2]:.2f}) instead"
-                    if arm in h.scoops:
-                        h.scoops[arm]["back"] = h.np.array(got)
-                    else:
-                        h.arms[arm].target = h.np.array(got)
-            elif name == "hold":
-                h.arms[arm].target = h.arms[arm].sp.copy()
+                        err = f"out of reach: the {hand} cup sent to ({got[0]:.2f}, {got[1]:.2f}, {got[2]:.2f}) instead"
+                    h.arms[hand].target = h.np.array(got)
             elif name != "wait":
                 err = f"unknown action {name}"
         if name == "wait":
@@ -463,8 +570,8 @@ class JuggleEnv(CUAEnv):
 
     def check_all(self, h, specs, final=False):
         with h.frozen():
-            done, dropped = h.passes, bool(h.dropped)
-        return [float(done >= s.config["passes"] and not dropped) for s in specs]
+            done = h.done_at is not None  # (the catches made before any drop)
+        return [float(done) for _ in specs]
 
     def pause(self, h):
         h.pause()
@@ -482,9 +589,9 @@ class JuggleEnv(CUAEnv):
                 import json
                 d = Path(self.record_dir)
                 d.mkdir(parents=True, exist_ok=True)
-                h.video(d / f"{h.name}.mp4", cameras=("side", "overview"))
-                (d / f"{h.name}.json").write_text(json.dumps({"log": h.log, "passes": h.passes, "dropped": h.dropped,
-                                                              "t_end": round(h.t, 3)}, indent=1))
+                h.video(d / f"{h.name}.mp4", cameras=("front", "side"))
+                (d / f"{h.name}.json").write_text(json.dumps({"log": h.log, "catches": h.catches, "dropped": h.dropped,
+                                                              "done_at": h.done_at, "t_end": round(h.t, 3)}, indent=1))
         finally:
             if h.renderer is not None:
                 h.renderer.close()
@@ -493,85 +600,90 @@ class JuggleEnv(CUAEnv):
     # ---- a policy without a model (for agent/cua_reactive)
 
     def policy(self, spec: TaskSpec, text: str, memo: dict) -> list:
-        """From the readout alone: put each basket where its incoming ball will come down (ballistic); otherwise
-        take it to its throw point when it tosses next, else to its catch point; toss on a steady rhythm (``gap_s``),
-        the arms strictly in turn (a cascade: no basket gathers all the balls), while catches are still needed and
-        the tossing arm has no ball arriving soon."""
+        """The cascade from the readout alone, timed as a juggler times it: a hand holding a settled ball in its
+        still cup at its throw point tosses when the ball coming to it is near the top of its arc (``back_s`` before
+        it lands); with no ball in the air the hands take turns. A hand holding a ball carries it to its throw
+        point; a hand with a ball coming goes to where it will come down (ballistic); otherwise it waits at its catch
+        point. The feeder's ball goes in when the left hand is ready to throw and nothing else is coming to it."""
         cfg = spec.config
         num = r"\(([-\d.]+), ([-\d.]+), ([-\d.]+)\)"
         mt = re.search(r"t = ([\d.]+) s\. Catches: (\d+) of (\d+)", text)
         if not mt:
-            return [("wait", {"ms": 40})]
-        t, caught = float(mt.group(1)), int(mt.group(2))
-        arms = {m.group(1): {"at": [float(x) for x in m.group(2, 3, 4)], "tossing": ", tossing" in m.group(0),
-                             "rest": m.group(5).count("(at rest)"), "held": 0 if m.group(5).startswith("nothing") else m.group(5).count(",") + 1}
-                for m in re.finditer(r"Arm (\w): basket at " + num + r" m[^\n]*?\. Holding: ([^\n]*)", text)}
-        balls = [(m.group(1), m.group(2), [float(x) for x in m.group(3, 4, 5)], [float(x) for x in m.group(6, 7, 8)])
-                 for m in re.finditer(r"Ball (\w+): in the air \(tossed by (\w)\), at " + num + r" m, velocity " + num, text)]
+            return [("wait", {"ms": 0})]
         if "on the floor" in text:
             return []
-        goals, arrive = memo.setdefault("goals", {}), {}
-        for _, by, p, v in balls:
-            to = "b" if by == "a" else "a"
-            if (v[0] > 0.3) != (to == "b") or abs(v[0]) <= 0.3:
-                continue  # (still rising out of the thrower's basket: not yet on its arc)
-            zc = HOMES[to][2] + BALL_R + 0.03
+        t, caught = float(mt.group(1)), int(mt.group(2))
+        hands = {m.group(1): {"at": [float(x) for x in m.group(2, 3, 4)], "tossing": m.group(5) == ", tossing",
+                              "still": m.group(5) == ", still", "settled": "(settled)" in m.group(6),
+                              "held": not m.group(6).startswith("nothing")}
+                 for m in re.finditer(r"Hand (\w+): cup at " + num + r" m(, tossing|, still|, moving toward [^;]*); holding: ([^\n]*)", text)}
+        balls = [(m.group(2), [float(x) for x in m.group(3, 4, 5)], [float(x) for x in m.group(6, 7, 8)])
+                 for m in re.finditer(r"Ball (\w+): in the air \((?:thrown by (\w+)|from the feeder)\), at " + num + r" m, velocity " + num, text)]
+        beat, flight = cfg["beat_s"], cfg["flight_s"]
+        goals = memo.setdefault("goals", {})
+
+        def send(hand, g):
+            g = tuple(round(x, 3) for x in g)
+            old = goals.get(hand)
+            if old is not None and max(abs(a - b) for a, b in zip(g, old)) <= 0.008:
+                return None
+            goals[hand] = g
+            return [("move_hand", {"hand": hand, "x": g[0], "y": g[1], "z": g[2]})]
+
+        # where each ball in the air comes down: the hand it goes to, when, and where its cup must be
+        arrive = {}
+        for by, p, v in balls:
+            to = "left" if by in (None, "right") else "right"
+            zc = CATCH[to][2] + AIM_UP
             a_, b_, c_ = -0.5 * G, v[2], p[2] - zc
             disc = b_ * b_ - 4 * a_ * c_
             dt = (-b_ - math.sqrt(disc)) / (2 * a_) if disc >= 0 else -1.0
-            if dt <= 0:  # below the catch plane already, falling into (or past) the basket: it lands now, the basket stays
-                if v[2] < 0 and p[2] > HOMES[to][2] - 0.1 and abs(p[0] - HOMES[to][0]) < 0.35:
-                    arrive[to] = (0.0, goals.get(to) or HOMES[to])
+            if dt <= 0:
+                if v[2] < 0 and p[2] > CATCH[to][2] - 0.05:  # (falling into the cup now: the cup stays)
+                    arrive[to] = (0.0, goals.get(to) or CATCH[to])
                 continue
-            if to in arrive and arrive[to][0] <= dt:
+            if to not in arrive or dt < arrive[to][0]:
+                arrive[to] = (dt, (p[0] + v[0] * dt, p[1] + v[1] * dt, CATCH[to][2]))
+
+        turn = memo.setdefault("turn", "right")
+        ready = {hand: bool(h["held"] and h["still"] and h["settled"] and not h["tossing"]
+                            and max(abs(a - b) for a, b in zip(h["at"], THROW[hand])) < 0.015) for hand, h in hands.items()}
+        lead = stroke_s(plan("right", THROW["right"], flight)[1])
+        # the feeder's ball goes in when the left hand is ready to throw and nothing else is coming to it: it falls
+        # as a ball from the top of its arc would, so the left hand throws at once and is back out to catch it
+        if "Feeder: holding" in text and memo.get("tosses", 0) >= 2 and ready.get("left") and "left" not in arrive:
+            return [("feed", {})]
+        for hand in HANDS:
+            if not ready.get(hand):
                 continue
-            arrive[to] = (dt, (round(p[0] + v[0] * dt, 3), round(p[1] + v[1] * dt, 3), HOMES[to][2]))
-
-        def send(arm, g):
-            old = goals.get(arm)
-            if old is not None and max(abs(g[0] - old[0]), abs(g[1] - old[1]), abs(g[2] - old[2])) <= 0.01:
-                return None
-            goals[arm] = g
-            return [("move_basket", {"arm": arm, "x": g[0], "y": g[1], "z": g[2]})]
-
-        turn = memo.get("turn", "a")
-        other = "b" if turn == "a" else "a"
-        if turn in arms and other in arms and not arms[turn]["held"] and turn not in arrive and arms[other]["held"]:
-            turn = memo["turn"] = other  # (its toss did not happen, or it has no ball: the other arm goes)
-        more = caught + len(balls) < cfg["passes"]
-        a = arms.get(turn)
-        # 1. the arm whose turn it is: to its throw point and toss, if the next ball is not due before it is back (a
-        # step across, a settle, the scoop and a step back: ~0.75 s; once there, the scoop and the step back: ~0.4 s)
-        nxt = arrive.get(turn, (9.0,))[0]
-        at_throw = a and max(abs(a["at"][i] - THROWS[turn][i]) for i in range(3)) < 0.03
-        committed = memo.get("commit") == turn  # (on its way to throw: it goes on unless a ball is about to land)
-        if a and a["held"] and more and not a["tossing"] and nxt > (0.42 if at_throw or committed else 0.75):
-            memo["commit"] = turn
-            due = t - memo.get("last_toss", -10.0) >= cfg["gap_s"]
-            if at_throw and a["rest"] and due:
-                memo["last_toss"], memo["turn"], memo["commit"] = t, other, None
-                goals.pop(turn, None)
-                return [("toss", {"arm": turn})]
-            out = send(turn, THROWS[turn])
-            if out:
-                return out
-        elif memo.get("commit") == turn:
-            memo["commit"] = None  # (a ball lands before it could throw and be back: catch it first)
-        # 2. a basket under every ball coming, soonest first; 3. otherwise back to the catch point
-        for arm, (_, g) in sorted(arrive.items(), key=lambda x: x[1][0]):
-            going = arm == turn and a and a["held"] and more and arrive[arm][0] > (0.42 if at_throw or committed else 0.75)
-            if not going and not arms.get(arm, {}).get("tossing"):
-                out = send(arm, g)
-                if out:
-                    return out
-        for arm in ("a", "b"):
-            if arm not in arrive and arm in arms and not arms[arm]["tossing"] and not (arm == turn and arms[arm]["held"] and more):
-                out = send(arm, HOMES[arm])
-                if out:
-                    return out
-        if caught >= cfg["passes"] and not balls:
+            inc = arrive.get(hand, (None,))[0]
+            # a juggler's rule: throw when the ball coming to this hand is about at the top of its arc (``back_s``
+            # before it lands: the time the hand needs to be back under it), or at once if that has passed; with no ball in the air (the start; two balls, both
+            # caught), the hands take turns, a beat apart
+            if (inc is not None and inc <= cfg["back_s"] + lead) or \
+                    (not balls and turn == hand and t - memo.get("last", -9.0) >= beat):
+                memo["turn"], memo["last"], memo["tosses"] = other(hand), t, memo.get("tosses", 0) + 1
+                goals.pop(hand, None)
+                return [("toss", {"hand": hand})]
+        if not balls and turn in hands and not hands[turn]["held"] and hands[other(turn)]["held"]:
+            memo["turn"] = other(turn)  # (nothing to throw: the other hand goes)
+        out = []
+        for hand in sorted(HANDS, key=lambda x: arrive.get(x, (9.0,))[0]):
+            h = hands.get(hand)
+            if not h or h["tossing"]:
+                continue
+            if hand in arrive and not h["held"]:
+                o = send(hand, arrive[hand][1])
+            elif h["held"]:
+                o = send(hand, THROW[hand])
+            else:
+                o = send(hand, CATCH[hand])
+            if o:
+                out = o
+                break
+        if caught >= cfg["catches"]:
             if not memo.get("said"):
                 memo["said"] = True
                 return [("say", f"That's {caught}.")]
             return []
-        return [("wait", {"ms": 40})]
+        return out or [("wait", {"ms": 0})]  # (a look: the next round is the next chunk)

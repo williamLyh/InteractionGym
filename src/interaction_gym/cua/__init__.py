@@ -26,4 +26,4 @@ from .script import ReactiveAgent, ScriptedAgent
 from .spoken import CUES, make_task
 
 __all__ = ["CUAEnv", "Obs", "Slot", "TaskSpec", "auto_slots", "get", "names", "register", "CUABackend", "backend_state", "tool_world",
-           "CheckEyes", "ScreenEyes", "CUACaller", "CUASource", "RuleCaller", "ScriptedAgent", "RemoteEnv", "VERIFIER", "evaluate", "summary", "CUES", "make_task"]
+           "CheckEyes", "ScreenEyes", "CUACaller", "CUASource", "RuleCaller", "ScriptedAgent", "ReactiveAgent", "RemoteEnv", "VERIFIER", "evaluate", "summary", "CUES", "make_task"]

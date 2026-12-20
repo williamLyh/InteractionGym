@@ -9,9 +9,10 @@
   the world only as long as the simulated time: in data mode the world is frozen while the assistant thinks, in eval
   mode the ball flies meanwhile. `agent/cua_reactive` (`cua.ReactiveAgent`) plays an adapter's own `policy` with a
   fixed `think_ms` per decision: the model-free baseline. Details and results: `docs/notes/CUA_DUPLEX.md`.
-  Demo 2, `cua/adapters/juggle.py` (bundle `cua_juggle`, `examples/juggle_demo.py`): two Pandas passing two or three
-  juggling balls back and forth (`toss(arm)`, `move_basket(arm, ...)`), a sustained real-time task: the oracle keeps
-  three balls going with the world paused and loses them with 0.15 s per decision.
+  Demo 2, `cua/adapters/juggle.py` (bundle `cua_juggle`, `examples/juggle_demo.py`): two arms side by side juggle a
+  two- or three-ball cascade (`toss(hand)`, `move_hand(hand, ...)`, `feed()`); the throws are physical (the cup's
+  stroke throws the ball, nothing sets its velocity). The oracle keeps three balls going with the world paused and
+  drops them at 50 ms per decision.
 - **Robot world, setting A of [docs/WORLDSIM.md](docs/WORLDSIM.md)** (`interaction_gym.world`, bundles `robot_voice`,
   `robot_voice_vlm`, `robot_voice_ab`): an off-camera user voice-commands a robot arm at a table. `node/robot_world`
   runs a kinematic tabletop scene (pure Python, forkable), offers the skills as tools (`pick`, `place`, `put`,
