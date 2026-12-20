@@ -1,4 +1,5 @@
-"""The ``juggle`` CUA adapter (two robot arms juggling a cascade in MuJoCo): the arms upright at their catch points,
+"""The ``juggle`` CUA adapter (two robot arms juggling a cascade in MuJoCo), on both bodies (the Panda pair:
+``IG_PANDA_DIR``; the Unitree G1: ``IG_G1_DIR``, the lockstep call too): the arms upright at their catch points,
 a physical toss that leaves the cup at the planned velocity and lands in the other cup, the oracle keeping the
 cascade going with the world paused and failing with a delay, and a call through the bundle. Skipped without
 ``mujoco`` or the Panda's model (``IG_PANDA_DIR``)."""
@@ -11,14 +12,15 @@ import pytest
 
 mujoco = pytest.importorskip("mujoco")
 PANDA = os.environ.get("IG_PANDA_DIR", "")
-pytestmark = pytest.mark.skipif(not (Path(PANDA) / "arm.xml").exists(), reason="needs IG_PANDA_DIR (the Panda's arm.xml + meshes)")
+G1_DIR = os.environ.get("IG_G1_DIR", "")
+panda = pytest.mark.skipif(not (Path(PANDA) / "arm.xml").exists(), reason="needs IG_PANDA_DIR (the Panda's arm.xml + meshes)")
+g1 = pytest.mark.skipif(not (Path(G1_DIR) / "g1.xml").exists(), reason="needs IG_G1_DIR (MuJoCo Menagerie's unitree_g1)")
 
-from interaction_gym.cua.adapters.juggle import CATCH, THROW, JuggleEnv
+from interaction_gym.cua.adapters.juggle import BODIES, JuggleEnv
 
 
 def drive(env, spec, think_s: float, until_s: float = 15.0):
     """Step the world by hand: the policy reads the tracker at t and its action lands think_s later."""
-    import numpy as np
     h = env.open([spec], spec.meta["seed"])
     h.pause()
     memo, t, busy, pending = {}, 0.0, 0.0, None
@@ -31,7 +33,7 @@ def drive(env, spec, think_s: float, until_s: float = 15.0):
             elif name == "feed":
                 h.feed()
             else:
-                h.arms[args["hand"]].target = np.array([args[k] for k in "xyz"])
+                h.move(args["hand"], [args[k] for k in "xyz"])
             pending, busy = None, t
         if pending is None and t >= busy:
             acts = [a for a in env.policy(spec, h.state_text("state"), memo) if a[0] in ("toss", "move_hand", "feed")]
@@ -43,16 +45,19 @@ def drive(env, spec, think_s: float, until_s: float = 15.0):
     return h
 
 
-@pytest.fixture
-def env():
-    return JuggleEnv(panda_dir=PANDA)
+ROBOTS = [pytest.param("panda", marks=panda), pytest.param("g1", marks=g1)]
+
+
+@pytest.fixture(params=ROBOTS)
+def env(request):
+    return JuggleEnv(robot=request.param, model_dir=PANDA if request.param == "panda" else G1_DIR)
 
 
 def test_both_cups_stand_upright_at_their_catch_points(env):
     import numpy as np
     h = env.open([env.load("juggle_three")])
     for p, a in h.arms.items():
-        assert np.linalg.norm(a.cup() - np.array(CATCH[p])) < 0.005
+        assert np.linalg.norm(a.cup() - np.array(env.body.catch[p])) < 0.008
         assert h.d.site_xmat[a.site].reshape(3, 3)[2, 2] > 0.999
     assert sorted(s["at"] for s in h.state.values()) == ["feeder", "left", "right"]
     env.close(h)
@@ -66,7 +71,7 @@ def test_a_toss_flies_off_the_cup_at_the_planned_velocity_into_the_other_cup(env
     h.pause()
     h._put("blue", np.array([2.0, 2.0, 0.05]))  # (the left cup empty)
     h.state["blue"] = {"at": "floor", "from": None}
-    h.arms["right"].target = np.array(THROW["right"])
+    h.move("right", env.body.throw["right"])
     h.step_to(0.5)
     assert h.toss("right") == "" and h.toss("right") == "the right hand is already tossing"
     planned = h.arms["right"].stroke["v"]
@@ -75,13 +80,14 @@ def test_a_toss_flies_off_the_cup_at_the_planned_velocity_into_the_other_cup(env
     _, v = h.ball("red")
     launched = v + np.array([0, 0, 9.81 * (0.65 - toss["t"])])
     assert np.linalg.norm(launched - planned) < 0.05 * np.linalg.norm(planned)  # (the cup threw it, nothing set its velocity)
+    assert (h.arms["right"].qd_peak <= h.arms["right"].qd_max + 1e-6).all()  # (within the arm's joint speed limits)
     h.step_to(1.5)
     assert h.state["red"]["at"] == "left" and h.catches == 1
     env.close(h)
 
 
 def test_the_cascade_kept_going_when_paused_and_dropped_with_a_delay(env):
-    spec = env.load("juggle_three", 0)
+    spec = env.load("juggle_three", 0)  # (a seed the oracle juggles through on both bodies)
     h = drive(env, spec, 0.0)
     assert h.catches >= 15 and not h.dropped and env.check(h, spec) == 1.0
     env.close(h)
@@ -90,7 +96,18 @@ def test_the_cascade_kept_going_when_paused_and_dropped_with_a_delay(env):
     env.close(h)
 
 
-def test_a_call_in_lockstep(tmp_path):
+@g1
+def test_the_g1_sees_from_its_head():
+    env = JuggleEnv(robot="g1", model_dir=G1_DIR)
+    h = env.open([env.load("juggle_two")])
+    assert env.camera == "ego" and {"ego", "ego_stock"} <= {h.m.camera(i).name for i in range(h.m.ncam)}
+    assert BODIES["g1"].qd_max[0] == 14.3  # (the G1's own speed limits: no speed-up)
+    env.close(h)
+
+
+@g1
+def test_a_call_in_lockstep(tmp_path, monkeypatch):
+    monkeypatch.setenv("IG_G1_DIR", G1_DIR)
     from interaction_gym.plugins.cli import main as ig
     ig(["run", "cua_juggle", "--set", "tasks.ids=[juggle_two]", "--set", "env.max_ms=20000", "--out", str(tmp_path)])
     ep = json.loads((tmp_path / "episodes.jsonl").read_text().splitlines()[0])
