@@ -1378,6 +1378,8 @@ class UserSim(Node):
     Every sound the user makes is its own turn, labelled by its producer (``kind`` / ``expects`` / ``intent`` /
     ``label``; docs/FORMAT.md §4.4)."""
 
+    replies = True  # it replies to the agent's lines (and nudges) itself, in _react
+
     def __init__(
         self,
         source: ScriptSource | LLMSource,
@@ -1872,6 +1874,8 @@ class UserSim(Node):
 
         if agent_speaking:
             return await self._while_other_talks(st, t, agent, agent.end)
+        if not self.replies:  # (its lines come from elsewhere, e.g. a caller's fixed-rate ticks: no reply to each line, no nudge)
+            return [], None
         q = st.get("quiet")
         if q is not None and q[0] == len(st["mine"]) + len(st["agent"]):  # it chose to say nothing and nobody has spoken since:
             # not asked again at every wake (a frame of the screen, a tool result) but once the nudge time is up

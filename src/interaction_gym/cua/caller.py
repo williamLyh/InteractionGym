@@ -22,6 +22,7 @@ from ..agents.memory import Pictures, cutoff
 from ..integrations import cobrowse as co
 from ..integrations import openapps as oa
 from ..tools import CALL, RESULT
+from ..user import STOP, UserTurn, _pause, _spoken
 
 
 class Problem(str):
@@ -126,6 +127,28 @@ LOOK_ASK = ("You have asked for:\n{asked}\n\nFor each request, say how it looks 
             "assistant said so and nothing on the screen says otherwise)\n- wrong: the screen shows it done differently "
             "from what you want (another value, name or place)\n- not_yet: not done yet, or still under way\n\nReply with "
             'JSON only: [{{"n": 1, "status": "done" | "wrong" | "not_yet", "note": "what you see, a few words"}}, ...]')
+
+
+# the caller's tick (CUACaller(turns="tick")): a fixed-rate look at the screen and the call that also decides whether
+# to say something now
+TICK_SYSTEM = ("{persona}\n\nThe call goes on in real time. About once a second you look at the shared screen and listen, "
+               "and decide whether to say something right now. Below, in order: the screen each time you looked (each "
+               "picture followed by its time), what was said in between (You: / Assistant:) and what you decided each "
+               "time. Only the last few seconds of pictures are kept.")
+TICK_ASK = ("It is now {now:.1f} s into the call. {state}\n\nYou have asked for:\n{asked}{note}\n\nFirst, for each request, "
+            "how it looks to you now, from the latest screen and what you have heard — you see only the screen, not inside "
+            "files or anything off it: what the screen cannot show, you take the assistant's word for, unless the screen "
+            "says otherwise.\n- done: it looks done as you want it (or the assistant said so and nothing on the screen says "
+            "otherwise)\n- wrong: the screen shows it done differently from what you want (another value, name or place)\n"
+            "- not_yet: not done yet, or still under way\n\nThen decide whether to speak now, as a real caller would. Most "
+            "of the time you just watch and say nothing. Speak when the assistant asked you something, when the screen "
+            "shows something wrong, when a note in brackets above tells you to, or when you have waited long with nothing "
+            "happening. You may cut in while the assistant is talking if it matters now. Spoken words only, one or two "
+            "short sentences; no thanks or pleasantries unless you are ending the call. To end the call, say goodbye and "
+            "end with " + STOP + ".\n\nReply with JSON only: "
+            '{{"steps": [{{"n": 1, "status": "done" | "wrong" | "not_yet", "note": "what you see, a few words"}}, ...], '
+            '"say": "your words, or [silent]"}}')
+SILENT = "[silent]"
 
 
 class ScreenEyes:
@@ -262,17 +285,29 @@ class CUACaller(oa.AppUser):
     last look, at most every ``look_ms``). ``look_llm`` (a ``ToolChat``, ideally with ``cache`` and ``upload``): the
     looks keep a short-term memory (``agents.memory``) — every picture it looked at and every line heard, in order,
     pictures kept ``look_memory_ms`` and dropped ``look_step_ms`` at a time — so a look reads the last one from the
-    prompt cache; without it each look is alone (one picture, the last lines heard) on the caller's LLM."""
+    prompt cache; without it each look is alone (one picture, the last lines heard) on the caller's LLM.
+
+    ``turns``: "events" — the caller speaks when something happens (the agent's line ends, a nudge, the listener's
+    cut-in, a problem on the screen, the plan's next request), each line written by its LLM; "tick" — every
+    ``tick_ms`` (while not speaking itself) one call of ``look_llm``, in the looks' memory, judges the requests and
+    decides whether to say something now (``say``, or ``[silent]``): an answer, a correction, a cut-in while the agent
+    talks. The plan's events (the next request, a change of mind, goodbye) still come at their times, as a tick
+    with the plan's note. The listener, if any, only backchannels."""
 
     eyes = CheckEyes
 
     def __init__(self, *args, wait_ms: int = 30_000, lag_ms: int = 10_000, bye_ms: int | None = None, quiet_ms: int | None = None,
                  eyes: str = "check", look_ms: int = 3000, look_llm=None, look_memory_ms: int = 20_000, look_step_ms: int = 5000,
-                 **kw):
+                 turns: str = "events", tick_ms: int = 1000, **kw):
         super().__init__(*args, **kw)
         assert eyes in ("check", "screen"), eyes
         self.wait_ms, self.lag_ms, self.bye_ms, self.quiet_ms, self.look_ms = wait_ms, lag_ms, bye_ms, quiet_ms, look_ms
         self.look_llm, self.look_memory_ms, self.look_step_ms = look_llm, look_memory_ms, look_step_ms
+        assert turns in ("events", "tick"), turns
+        if turns == "tick" and (eyes != "screen" or look_llm is None):
+            raise ValueError("CUACaller(turns='tick') needs eyes='screen' and a look_llm")
+        self.turns, self.tick_ms = turns, tick_ms
+        self.replies = turns == "events"  # (tick: the caller's lines come from its ticks, not from replying to each line)
         if eyes == "screen":
             self.eyes = ScreenEyes
         self.reads = self.reads + (CALL["agent"], RESULT["agent"])  # (only to see when the agent is at work on the screen)
@@ -309,10 +344,15 @@ class CUACaller(oa.AppUser):
             for f in inbox:
                 if f.stream == self.screen and getattr(f.data, "png", None) is not None:
                     c["png"] = f.data.png
-            look = await self._look(st, t)
+            if self.turns == "events":
+                look = await self._look(st, t)
         frames, wake = await super().step(st, t, inbox)
         if look is not None and look > t:
             wake = look if wake is None else min(wake, look)
+        if self.turns == "tick" and not frames and not st["done"] and st.get("hung_up") is None:
+            more, w = await self._tick(st, t)
+            frames += more
+            wake = w if wake is None else (wake if w is None else min(wake, w))
         end = self._hang_up_at(st, t)
         if end is not None and st.get("hung_up") is None:
             if t >= end:
@@ -351,7 +391,8 @@ class CUACaller(oa.AppUser):
         wants = "\n".join(f"{n}. {s['want']}" for n, (_, s) in enumerate(asked, 1))
         try:
             if self.look_llm is not None:
-                raw = await self._look_with_memory(c, t, [said(x) for x in lines if x.id not in c.setdefault("heard_ids", set())], wants)
+                raw = await self._look_with_memory(c, t, [said(x) for x in lines if x.id not in c.setdefault("heard_ids", set())],
+                                                   LOOK_ASK.format(asked=wants))
                 c["heard_ids"] |= {x.id for x in lines}
             else:
                 heard = "\n".join(said(x) for x in lines[-8:]) or "(nothing yet)"
@@ -363,6 +404,81 @@ class CUACaller(oa.AppUser):
             got = {int(r["n"]): r for r in json.loads(raw[raw.index("["): raw.rindex("]") + 1])}
         except Exception:  # noqa: BLE001 — (no answer, or not JSON: the last look stands)
             return None
+        self._judge(c, t, asked, got)
+        return None
+
+    async def _tick(self, st, t):
+        """``turns="tick"``: every ``tick_ms`` the caller looks and decides whether to speak (not while it is speaking
+        or has a line on the way, nor before its first line)."""
+        c = st["co"]
+        due = c.get("tick_t", -10**9) + self.tick_ms
+        if t < due:
+            return [], due
+        mine = self._mine(st)
+        if mine is not None and mine.end > t:
+            return [], mine.end
+        if st["planned"] is not None or st["pending"] or st["n"] == 0 or c.get("png") is None:
+            return [], t + self.tick_ms
+        agent = self._latest(st["agent"], t)
+        talking = agent is not None and agent.active(t)
+        turn = await self._decide(st, t)
+        if turn is not None and not turn.text:
+            return [], t + self.tick_ms
+        frames, wake = await self._speak(st, t, t, turn, barge_in=talking, intent="tick")
+        return frames, (t + self.tick_ms if wake is None else min(wake, t + self.tick_ms))
+
+    async def _speak(self, st, t0, t, turn=None, barge_in=False, resumed=False, intent=None):
+        if self.turns == "tick" and turn is None and st["n"] > 0:  # a line the plan or the eyes call for: a tick, at once
+            c, note = st["co"], st["co"].get("extra", "")
+            if c.get("noticing"):
+                note += "\n\n" + co.NOTICE.format(problems="; and ".join(c["noticing"]), why="That is not what you want.")
+            turn = await self._decide(st, t, note)
+            if turn is not None and not turn.text:
+                self._chose_quiet(st, t)
+                return [], t + self.tick_ms
+        return await super()._speak(st, t0, t, turn, barge_in=barge_in, resumed=resumed, intent=intent)
+
+    async def _decide(self, st, t, note: str = ""):
+        """One tick: the judgement of each request (as a look) and what to say now — a ``UserTurn`` (empty text:
+        nothing; None: the caller has nothing more to say and ends)."""
+        c = st["co"]
+        c["tick_t"] = t
+        words = lambda x: (x.text or (x.data if isinstance(x.data, str) else "") or "").strip()  # noqa: E731
+        mine = {x.id for x in st["mine"].values()}
+        lines = sorted((x for x in (*st["mine"].values(), *st["agent"].values()) if x.kind is None and words(x) and x.end <= t),
+                       key=lambda x: x.t0)
+        new = [("You: " if x.id in mine else "Assistant: ") + words(x) for x in lines if x.id not in c.setdefault("heard_ids", set())]
+        c["heard_ids"] |= {x.id for x in lines}
+        agent = self._latest(st["agent"], t)
+        if agent is not None and agent.active(t):
+            state = f'The assistant is talking right now; so far you have heard: "{agent.heard_text(t)}"'
+        else:
+            state = "Nobody is talking right now."
+        asked = [(k, s) for k, s in enumerate(c["steps"]) if s["asked"]]
+        wants = "\n".join(f"{n}. {s['want']}" for n, (_, s) in enumerate(asked, 1))
+        system = TICK_SYSTEM.format(persona=self.source.messages(st["task"], [])[0]["content"])
+        ask = TICK_ASK.format(now=t / 1000, state=state, asked=wants, note=("\n" + note.strip()) if note.strip() else "")
+        try:
+            raw = await self._look_with_memory(c, t, new, ask, system)
+            out = json.loads(raw[raw.index("{"): raw.rindex("}") + 1])
+            got = {int(r["n"]): r for r in out.get("steps") or []}
+            say = str(out.get("say") or "")
+        except Exception:  # noqa: BLE001 — (no answer, or not JSON: the last look stands, nothing said)
+            return UserTurn("")
+        c.setdefault("ticks", []).append({"t": t, "say": say, "note": bool(note.strip())})
+        self._judge(c, t, asked, got)
+        if SILENT in say or not _spoken(say.replace(STOP, "")) and STOP not in say:
+            return UserTurn("")
+        if c.get("notice_at") is not None:  # (it says what it sees itself: no second line about the same problem)
+            c["raised"], c["notice_at"] = tuple(self.eyes.problems(c["steps"], c["view"])), None
+        text = _spoken(say, keep_pauses=True)
+        if STOP in say:
+            text = text.replace(STOP, "").strip()
+            return UserTurn(text, final=True, pause=_pause(say)) if _spoken(text) else None
+        return UserTurn(text, pause=_pause(say))
+
+    def _judge(self, c, t, asked, got) -> None:
+        """A look's judgement of each asked request, as the view the eyes read (``ScreenEyes``)."""
         rows = [dict(r) for r in (c["view"] or {"steps": [{"status": "not_yet", "note": ""} for _ in c["steps"]]})["steps"]]
         for n, (k, s) in enumerate(asked, 1):
             r = got.get(n) or {}
@@ -373,20 +489,19 @@ class CUACaller(oa.AppUser):
             rows[k] = {"status": status, "note": str(r.get("note") or "")[:200]}
         c.setdefault("looks", []).append({"t": t, "steps": rows})
         self._see(c, t, {"steps": rows, "ended": False, "looked": True})
-        return None
 
-    async def _look_with_memory(self, c, t, new_lines: list[str], wants: str) -> str:
+    async def _look_with_memory(self, c, t, new_lines: list[str], ask: str, system: str = LOOK_SYSTEM) -> str:
         """One look in the looks' conversation: the lines heard since the last look and the screen now join its history
-        (for good), its question last; its answer joins the history too."""
+        (for good), ``ask`` last; its answer joins the history too."""
         if "eye" not in c:
-            c["eye"] = {"pics": Pictures(self.look_llm), "hist": [{"role": "system", "content": LOOK_SYSTEM}]}
+            c["eye"] = {"pics": Pictures(self.look_llm), "hist": [{"role": "system", "content": system}]}
         eye = c["eye"]
         msg = await eye["pics"].message([(t, c["png"])])
         if new_lines:
             msg["content"] = [{"type": "text", "text": "\n".join(new_lines)}] + msg["content"]
         eye["hist"].append(msg)
         msgs, eye["hist"] = eye["pics"].render(eye["hist"], cutoff(t, self.look_memory_ms, self.look_step_ms))
-        r = await self.look_llm.complete(msgs + [{"role": "user", "content": LOOK_ASK.format(asked=wants)}], [])
+        r = await self.look_llm.complete(msgs + [{"role": "user", "content": ask}], [])
         if r.get("usage"):
             c.setdefault("look_usage", []).append(r["usage"])
         eye["hist"].append({"role": "assistant", "content": r["content"] or "[]"})
@@ -537,6 +652,9 @@ class RuleCaller:
             report = heard and heard[-1].startswith("Assistant:") and re.search(r"\b(done|finished|saved|sent|set|added)\b", heard[-1], re.I)
             status = "done" if report else "not_yet"
             return json.dumps([{"n": k, "status": status, "note": ""} for k in range(1, n + 1)])
+        return self._say(last, system)
+
+    def _say(self, last: str, system: str) -> str:
         if "cannot be undone" in last:
             return "Oh no, that's not what I wanted, and it can't be undone now. ###STOP###"
         if "Tell the assistant right away" in last:
@@ -551,3 +669,23 @@ class RuleCaller:
         if held and "?" in last.split("(")[0]:
             return f"It's {held.group(1)}."
         return "[silent]"
+
+    async def complete(self, msgs, tools, **kw) -> dict:
+        """A look or a tick (``CUACaller(look_llm=...)``): all done once the assistant's last line reports it; a tick
+        says what ``chat`` would to the note it carries (the next request in the task's words), else nothing."""
+        self.calls += 1
+        ask = msgs[-1]["content"]
+        heard = [ln for m in msgs[1:-1] if m["role"] == "user" for p in m["content"] if p.get("type") == "text"
+                 for ln in p["text"].splitlines() if ln.startswith(("Assistant:", "You:"))]
+        n = len(re.findall(r"^\d+\. ", ask.split("You have asked for:")[1].split("\n\n")[0], re.M))
+        report = heard and heard[-1].startswith("Assistant:") and re.search(r"\b(done|finished|saved|sent|set|added)\b", heard[-1], re.I)
+        steps = [{"n": k, "status": "done" if report else "not_yet", "note": ""} for k in range(1, n + 1)]
+        if "decide whether to speak" not in ask:
+            return {"content": json.dumps(steps), "tool_calls": []}
+        m = re.search(r"Now ask the assistant for the next thing you want: (.+?)\. Say it", ask)
+        if m:
+            from .spoken import request
+            say = request(m.group(1))
+        else:
+            say = self._say(ask, msgs[0]["content"] if isinstance(msgs[0]["content"], str) else "")
+        return {"content": json.dumps({"steps": steps, "say": say}), "tool_calls": []}

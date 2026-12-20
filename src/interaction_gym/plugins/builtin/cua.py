@@ -110,8 +110,11 @@ class CuaCallerConfig:
     look_ms: int = 3000  # eyes: screen — looks at most this often, when the screen changed or someone spoke
     look_llm: str | None = None  # eyes: screen — row id of a backend/tool_chat for the looks, with a short-term memory of
     # what it saw and heard (look_memory_ms, dropped look_step_ms at a time; prompt caching); None: each look alone, on llm
-    look_memory_ms: int = 20_000
+    look_memory_ms: int = 10_000
     look_step_ms: int = 5000
+    turns: str = "events"  # "tick": every tick_ms one look_llm call judges the screen and decides whether to speak now
+    # (an answer, a correction, a cut-in), instead of a line written whenever the agent's line ends (cua.CUACaller)
+    tick_ms: int = 1000
 
 
 @plugin("role", "cua_caller", config=CuaCallerConfig, refs={"llm": (), "listener": (), "look_llm": (), **VOICE_REFS})
@@ -141,6 +144,7 @@ def cua_caller(ctx, cfg: CuaCallerConfig):
                              notice_ms=cfg.notice_ms, think_ms=cfg.think_ms, idle_ms=cfg.idle_ms, lag_ms=cfg.lag_ms, plan=plan,
                              bye_ms=cfg.bye_ms, quiet_ms=cfg.quiet_ms, eyes=cfg.eyes, look_ms=cfg.look_ms,
                              look_llm=ctx[cfg.look_llm] if cfg.look_llm else None, look_memory_ms=cfg.look_memory_ms, look_step_ms=cfg.look_step_ms,
+                             turns=cfg.turns, tick_ms=cfg.tick_ms,
                              **({"soundscape": scape} if scape else {}), **kw)
     return make
 

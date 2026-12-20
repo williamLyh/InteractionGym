@@ -63,9 +63,10 @@
         bye_ms: 1500
         quiet_ms: 12000
         eyes: screen  # the caller judges from the screen and what it heard; whether it was really done: the final check
-        look_ms: 1000  # a look a second (when the screen changed or someone spoke), with 20 s of memory dropped 5 s at a time
-        look_llm: look_llm
-        look_memory_ms: 20000
+        turns: tick  # once a second it looks and listens and decides whether to say something now (or [silent])
+        tick_ms: 1000
+        look_llm: look_llm  # ... with a short-term memory: 10 s of what it saw, dropped 5 s at a time (prompt caching)
+        look_memory_ms: 10000
         look_step_ms: 5000
 
     - id: machine
@@ -84,7 +85,7 @@
 
     - id: agent
       plugin: agent/screen_tool
-      config: {llm: agent_llm, tts: fast_tts, steady: true, llm_ms: 200, look_ms: 2000, max_rounds: 500, memory_ms: 20000, step_ms: 5000,
+      config: {llm: agent_llm, tts: fast_tts, steady: true, llm_ms: 200, look_ms: 2000, max_rounds: 500, memory_ms: 20000, step_ms: 10000,
                early: true, endpoint_ms: [500, 150, 150], hold_unfinished: true, asr_like: true}
 
     - id: cua

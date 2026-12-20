@@ -716,9 +716,48 @@ def test_caller_looks_keep_a_memory_that_grows_at_its_end():
     times = lambda msgs: [p["text"] for m in msgs for p in (m["content"] if isinstance(m["content"], list) else []) if p.get("text", "").startswith("[screen")]
     assert times(calls[-1]) == [f"[screen at {x}.0 s]" for x in (4, 5, 6, 7, 8, 9)]  # (cut at 4 s: 9 s - 4 s, a step of 2 s)
     assert "line 0" in json.dumps(calls[-1]) and "line 9" in json.dumps(calls[-1])  # (what was said stays)
-    assert all("You have asked for" in m[-1]["content"] for m in calls)
+    assert all(m[-1]["content"] == "1. a contact" for m in calls)  # (the question last)
     for k in range(1, 10):
         prev, now = calls[k - 1][:-1], calls[k][:-1]
         same = (k * 1000 - 4000) // 2000 == ((k - 1) * 1000 - 4000) // 2000
         assert (now[:len(prev)] == prev) == (same or k < 5), k
     assert len(c["look_usage"]) == 10
+
+
+TICK_ON_TOY = """
+- id: tasks
+  config: {env: toy, ids: [message, [add_contact, alarm]], cues: [none, staged], caller: true}
+- {id: user_llm, plugin: backend/cua_rule_caller, config: {}}
+- {id: listener_llm, plugin: backend/cua_rule_caller, config: {}}
+- {id: look_llm, plugin: backend/cua_rule_caller, config: {}}
+- {id: tts, plugin: backend/tts_fake, config: {}}
+- {id: clone_tts, plugin: backend/tts_fake, config: {}}
+- {id: machine, config: {env: toy, clock: free, live_check: false}}
+- {id: agent, plugin: agent/cua_script, config: {env: toy}}
+- id: user
+  config: {llm: user_llm, voice: {tts: fast_tts, clone: clone}, timing: {respond_after_ms: 600}, bye_ms: 1500, quiet_ms: 12000,
+           turns: tick, tick_ms: 1000, look_llm: look_llm}
+- remove: agent_llm
+- {id: controlled, config: {video: null}}
+"""
+
+
+def test_tick_caller_runs_the_toy_phone(tmp_path, monkeypatch):
+    """``turns: tick``: the caller looks once a second and decides whether to speak; it asks the staged next request
+    when the plan says (through a tick), says goodbye when all is done, and every call passes."""
+    import json
+
+    from interaction_gym.plugins.cli import main
+
+    monkeypatch.setenv("IG_SOUNDBANK", "synthetic")
+    (tmp_path / "toy.yml").write_text(TICK_ON_TOY)
+    assert main(["run", "cua_live", "--patch", str(tmp_path / "toy.yml"), "--set", "env.max_ms=120000", "--out", str(tmp_path / "run")]) in (0, None)
+    eps = [json.loads(line) for line in (tmp_path / "run" / "episodes.jsonl").read_text().splitlines()]
+    assert len(eps) == 3 and all(e["eval"]["reward"]["total"] == 1.0 for e in eps)
+    for e in eps:
+        m = e["meta"]
+        assert m["hung_up"] is not None and m["cua"]["success"] and m["cua"]["live_checks"] == 0
+        looks = m["cua"]["looks"]
+        assert len(looks) >= 3 and all(b["t"] - a["t"] >= 1000 for a, b in zip(looks, looks[1:]))  # (at most one a second)
+    staged = next(e for e in eps if "staged" in e["meta"]["episode_id"])
+    assert [a["stage"] for a in staged["meta"]["cua"]["asks"]] == [1]
