@@ -110,6 +110,7 @@ class _Game(_Machine):
         self.start_score = self.st["player"]["score"]
         self.armor_max = self.st["player"]["armor_max"]
         self.done_at, self.failed_at, self.hits, self.lost = None, None, 0, 0
+        self.took_over = None  # the game time of the agent's first stick: a survive task counts from there
         self.screen = None
         self.frames, self.record, self.renderer = [], record, None
         self.log: list[dict] = []
@@ -208,6 +209,8 @@ class _Game(_Machine):
                  + (" LEVEL DONE." if self.st["ended"] == 1 else " SHOT DOWN." if self.st["ended"] == 2 or not p["alive"] else "")]
         if perception == "none":
             return lines[0]
+        if self.took_over is not None:
+            lines[0] += f" You have flown {self.t - self.took_over:.1f} s since you took the stick."
         sx, sy = self.ship()
         lines.append(f"Your ship at ({sx:.0f}, {sy:.0f}).")
         near = sorted(((x, y, vx, vy) for x, y, vx, vy in self.shots() if math.hypot(x - sx, y - sy) < NEAR_PX),
@@ -262,8 +265,9 @@ def met(h: _Game, spec: TaskSpec) -> bool:
     cfg, p = spec.config, h.st["player"]
     if cfg["goal"] == "score":
         return h.score() >= cfg["n"]
-    if cfg["goal"] == "survive":
-        return h.failed_at is None and p["alive"] and h.t >= cfg["n"] and p["armor"] * 2 >= h.armor_max
+    if cfg["goal"] == "survive":  # counted from the agent's first stick: the game runs while the caller asks (2026-12-20)
+        flown = h.t - h.took_over if h.took_over is not None else 0.0
+        return h.failed_at is None and p["alive"] and flown >= cfg["n"] and p["armor"] * 2 >= h.armor_max
     return h.st["ended"] == 1 and p["alive"]
 
 
@@ -325,6 +329,8 @@ class TyrianEnv(CUAEnv):
                 if move not in MOVES:
                     err, move = f"move must be one of {', '.join(MOVES)}", "none"
                 h.move, h.fire = move, bool(args.get("fire", False))
+                if h.took_over is None:
+                    h.took_over = h.t
                 h.log.append({"t": round(h.t, 3), "event": "stick", "move": h.move, "fire": h.fire})
             import time
             try:
@@ -392,7 +398,9 @@ class TyrianEnv(CUAEnv):
             return []
         score, armor, amax, t = int(m.group(1)), int(m.group(2)), int(m.group(3)), float(mt.group(1))
         cfg = spec.config
-        if (cfg["goal"] == "score" and score >= cfg["n"]) or (cfg["goal"] == "survive" and t >= cfg["n"] and armor * 2 >= amax):
+        mf = re.search(r"flown ([\d.]+) s", text)
+        flown = float(mf.group(1)) if mf else 0.0
+        if (cfg["goal"] == "score" and score >= cfg["n"]) or (cfg["goal"] == "survive" and flown >= cfg["n"] and armor * 2 >= amax):
             if not memo.get("said"):
                 memo["said"] = True
                 return [("say", "Done."), ("stick", {"move": "none", "fire": False})]

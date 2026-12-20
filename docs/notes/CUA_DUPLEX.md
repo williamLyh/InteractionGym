@@ -65,6 +65,7 @@ work dir), then `--url` with all of them. The models' and TTS's waits overlap; t
 | `juggle` | in-process, MuJoCo (pausable: exact) | 3 | none | tests (`tests/test_juggle.py`, 4) incl. a call; see below (demo 2) |
 | `atari` | in-process, ALE (pausable: exact, 60 frames/s) | 9 (3 games × score / hits / survive) | none; misspoke: all (the number) | tests (`tests/test_atari.py`, 7) incl. a call; see below |
 | `overcooked` | in-process, overcooked_ai (pausable: exact, 7.5 steps/s) | 6 (3 layouts × the agent serves / cooks) | none; misspoke: all (the number of soups) | tests (`tests/test_overcooked.py`, 8) incl. a call; see below |
+| `tyrian` | subprocess, patched OpenTyrian over pipes (pausable: exact, 34.8 frames/s) | 3 (score / survive / clear) | none; misspoke: score, survive | tests (`tests/test_tyrian.py`, 5) incl. a call; Qwen4 runs on Isambard, see below |
 
 ## Clocks: the live machine vs. the simulated call
 
@@ -234,6 +235,35 @@ task where the caller is *in* the world with the agent, not only watching it.
   directly in the result: at ~3 s a decision the cook role is at the edge of the minute.
 - Next: the green chef talking during the game (asking for a hand, warning that a soup is ready), a role swap as a
   staged request, `forced_coordination` (handing items across the counter).
+
+## A pixel shooter: `tyrian` (OpenTyrian, 2026-12-20/21)
+
+Tyrian (1995, vertical-scrolling, pixel art) through OpenTyrian, patched to be stepped one frame at a time over pipes
+(`patches/opentyrian-stepio`, GPL, outside the package; build steps in its README; freeware Tyrian 2.1 data fetched by
+OpenTyrian's `get_data.sh`). Arcade mode straight in (no title, no shop), seeded, exact pause; state JSON (ship,
+enemies, enemy shots, boss bars) and the 320×200 screen. Adapter `cua/adapters/tyrian.py`: `stick(move, fire, ms)`,
+`wait(ms)`, picture 2× (640×400), readout of score / armor / shield / spare ships, the ship, the enemy shots within
+160 px (direction, speed) and the nearest enemies. Bundles `cua_tyrian` (reactive baseline), `cua_tyrian_vlm`
+(Qwen4-35B-A3B as agent with thinking, and as the caller with thinking off, eyes: check).
+
+Isambard (u6aef): SDL2 2.32.10 built headless (dummy video/audio only) in a CPU job; code `~/cua/ig_tyrian`, game
+`~/cua/tyrian/opentyrian`, job `~/cua/tyrian/tyrian_q4.sbatch` (TAG, RUN_ARGS) with a logging proxy in front of vLLM
+(`~/cua/tyrian/logproxy.py`: every call's text, reasoning and tool calls, images dropped). Seven rounds, data mode,
+≈ 0.8 GPU-h in all. What each round found and fixed:
+
+| Round | Result | Fix |
+|---|---|---|
+| r1 | survive pass, but 704 stick changes in 40 s: a stick took no game time, so a paused model changed direction every frame (the ship jittered) | `stick` holds for `ms` (default 250) before the next look |
+| r2 | moves at a human cadence; flies up into the formations | logging proxy to read the reasoning |
+| r3 | score 2/2, survive 1/2; the caller said "it stopped at 750": the score slot's smaller alternative (n/2) is met on the way up, and CheckEyes took it for a slip | only larger alternatives for counters (score, time) |
+| r4 | "750" gone; the model called a run over at armor 0 (in Tyrian the ship still flies at 0; arcade lives are the front gun's power) | readout: spare ships; instructions: gun fires up, armor 0 still flies, lives |
+| r5–r6 | score 2/3 and 2/3; the model narrates spare ships correctly; survive timing off: the game runs while the caller asks (~6 s) | survive counted from the agent's first stick; readout "flown X s" |
+| r7 | survive 2/3 (the model's "45 s done" now agrees with the checker), score 0/3 (shot down twice; one claimed 1665 when the readout never passed 1395 — the caller caught it from the checker) | — |
+
+Agent rounds: median 0.7–0.9 s, ~130–170 output tokens (thinking is short on these turns); the clock never ran
+ahead (max 1 ms). Open: after game over the caller keeps talking until `max_ms` (end_on_ended does not hang up while
+both are talking); the caller nudges "you there?" because the agent works silently for 20 s (its RULES); `clear`
+(~270 s of game) not yet run with a model; eval mode (measured thinking time) not yet run.
 
 ## Gotchas
 
