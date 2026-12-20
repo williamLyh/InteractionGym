@@ -895,3 +895,42 @@ def test_a_call_that_errors_part_way_is_kept_and_a_failed_start_frees_its_machin
     assert cut["end_reason"] == "error" and cut["cua"]["unfinished"] and "context length" in cut["cua"]["error"]
     assert cut["note"].startswith("unfinished (RuntimeError") and 6000 <= cut["duration_ms"] < 8000
     assert len(eps) == 3  # (the first call's failed start was retried: its machine was let go)
+
+
+def test_a_rate_limit_is_waited_out_whatever_the_retries(monkeypatch):
+    """429 on tokens per minute (shared by every run on the account) clears by itself: waited out, not given up on."""
+    import io
+    import urllib.error
+
+    from interaction_gym import clients
+
+    calls, slept = [], []
+
+    class Resp(io.BytesIO):
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    def urlopen(req, timeout=0):
+        calls.append(1)
+        if len(calls) <= 4:
+            raise urllib.error.HTTPError(req.full_url, 429, "Too Many Requests", {"Retry-After": "0.3"},
+                                         io.BytesIO(b'{"error": {"message": "Rate limit reached ... tokens per min (TPM)"}}'))
+        return Resp(b"ok")
+
+    monkeypatch.setattr(clients.urllib.request, "urlopen", urlopen)
+    monkeypatch.setattr(clients.time, "sleep", slept.append)
+    assert clients._send("https://api.openai.com/v1/responses", b"{}", {}, retries=1) == b"ok" and len(calls) == 5
+    calls.clear()
+
+    def quota(req, timeout=0):
+        raise urllib.error.HTTPError(req.full_url, 429, "Too Many Requests", {}, io.BytesIO(b'{"error": {"code": "insufficient_quota"}}'))
+
+    monkeypatch.setattr(clients.urllib.request, "urlopen", quota)
+    try:
+        clients._send("https://api.openai.com/v1/responses", b"{}", {}, retries=1)
+        raise AssertionError("a used-up quota is not waited for")
+    except urllib.error.HTTPError as e:
+        assert e.code == 429
