@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import random
 import re
@@ -272,6 +273,8 @@ class ScreenToolAgent:
                     continue
                 self.frame, self.frame_t = f.data, f.t
                 self.unseen.append((f.t, f.data))
+                if self.memory_ms is not None:  # (uploaded now, while it waits for the next round)
+                    self.pictures.prefetch(f.data.png)
                 if f.data.note.startswith("agent:"):
                     self.own_t = f.t
             elif isinstance(f.data, Chunk):
@@ -409,6 +412,7 @@ class ScreenToolAgent:
         if self.memory_ms is not None:
             cut = cutoff(t, self.memory_ms, self.step_ms)
             frames = [(ft, fr) for ft, fr in self.unseen if ft >= cut]
+            self.pictures.forget_early({hashlib.sha1(fr.png).hexdigest() for _, fr in frames})
             if not frames and self.frame is not None and self.shown_t < cut:
                 frames = [(t, self.frame)]
         else:

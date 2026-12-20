@@ -14,6 +14,7 @@ import copy
 import heapq
 import itertools
 import random
+import time
 from dataclasses import dataclass, field, replace
 from fnmatch import fnmatchcase
 from typing import Any
@@ -535,6 +536,7 @@ class Env:
         peek: bool = False,
         background: list[Background] = (),
         acoustics: dict | None = None,
+        max_wall_s: float | None = None,
     ):
         assert agent.video is None or agent.fps > 0, agent
         video = (agent.video,) if agent.video and agent.video not in agent.obs else ()
@@ -551,6 +553,7 @@ class Env:
         self.log_patterns = log
         self.max_ms = max_ms
         self.end_idle_ms = end_idle_ms
+        self.max_wall_s, self.wall0 = max_wall_s, None
         self.peek = peek
         self.sim: Sim | None = None
         self.seed: int | None = None
@@ -631,12 +634,17 @@ class Env:
         return self.max_ms is not None and self.sim.t >= self.max_ms
 
     @property
+    def wall_capped(self) -> bool:
+        """The episode has taken ``max_wall_s`` of real time (counted from its reset)."""
+        return self.max_wall_s is not None and self.wall0 is not None and time.monotonic() - self.wall0 >= self.max_wall_s
+
+    @property
     def done(self) -> bool:
         """The conversation ended by itself: nothing is scheduled, everything that was being said
         has been said, and ``end_idle_ms`` passed without new activity; or a participant hung up (its state's
         ``hung_up``: the time, e.g. ``cua.CUACaller``). Nobody else is cut off; only ``max_ms`` truncates."""
         sim = self.sim
-        return (self.truncated or (sim.idle() and sim.t - sim.busy_until >= self.end_idle_ms)
+        return (self.truncated or self.wall_capped or (sim.idle() and sim.t - sim.busy_until >= self.end_idle_ms)
                 or any(isinstance(s, dict) and s.get("hung_up") is not None for s in sim.states.values()))
 
     def initial_session(self, task: Task) -> Session:
@@ -683,7 +691,7 @@ class Env:
         self.room = scene(cfg, sseed, self.agent.sr)
 
     async def reset(self, task: Task, seed: int = 0) -> list[Frame]:
-        self.seed = seed
+        self.seed, self.wall0 = seed, time.monotonic()
         self._episode_background(task, seed)
         self._episode_room(task, seed)
         self.sim = Sim(self.nodes, task, seed, self.log_patterns)

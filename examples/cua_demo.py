@@ -54,7 +54,7 @@ def settings(a) -> list[str]:
               "tools.refresh_ms": a.refresh_ms or (round(1000 / a.fps) if a.fps else None)})
     s.update({"controlled.video": "user.screen" if a.fps else None, "controlled.fps": a.fps,
               "controlled.obs": ["user.speech", "tool.result"] if a.fps else ["user.speech", "user.screen", "tool.result"]})
-    s.update({"env.max_ms": a.max_s * 1000})
+    s.update({"env.max_ms": a.max_s * 1000, "env.max_wall_s": a.max_wall_s, "driver.retries": a.retries})
     # the assistant
     s.update({"agent_llm.native": a.native or a.vlm_responses, "agent_llm.responses": a.vlm_responses,
               "agent_llm.effort": a.vlm_effort if a.vlm_responses else None, "agent_llm.cache": a.vlm_responses,
@@ -140,6 +140,8 @@ def main(argv=None) -> int:
                     "a model that takes function tools only there)")
     ap.add_argument("--vlm-effort", default="low", help="its reasoning effort (with --vlm-responses)")
     ap.add_argument("--max-agent-calls", type=int, help="stop calling the agent's model after this many requests in the run (a cost cap)")
+    ap.add_argument("--max-wall-s", type=float, help="end a call after this much real time (scored and saved as it stands)")
+    ap.add_argument("--retries", type=int, default=2, help="attempts per call (a server hiccup)")
     ap.add_argument("--out", default="runs/cua")
     ap.add_argument("--clock", choices=("eval", "data", "free"), default="eval")
     ap.add_argument("--fps", type=float, help="the agent sees the screen at this rate (AgentSpec.video); default: each change")

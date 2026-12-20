@@ -789,3 +789,18 @@ def test_tick_caller_holds_a_goodbye_until_the_plan_is_played_out(tmp_path, monk
     m = e["meta"]
     assert [a["stage"] for a in m["cua"]["asks"]] == [1] and m["cua"]["success"]
     assert any(x.get("held_bye") for x in m["cua"]["ticks"])
+
+
+def test_a_call_past_its_wall_cap_ends_and_is_still_saved(tmp_path, monkeypatch):
+    """env.max_wall_s: a call that has taken that much real time ends there, is scored and saved (end_reason wall_cap)."""
+    import json
+
+    from interaction_gym.plugins.cli import main
+
+    monkeypatch.setenv("IG_SOUNDBANK", "synthetic")
+    (tmp_path / "toy.yml").write_text(TICK_ON_TOY.replace("ids: [message, [add_contact, alarm]], cues: [none, staged]",
+                                                          "ids: [[add_contact, alarm]], cues: [staged]"))
+    assert main(["run", "cua_live", "--patch", str(tmp_path / "toy.yml"), "--set", "env.max_ms=120000", "--set", "env.max_wall_s=0.000001",
+                 "--out", str(tmp_path / "run")]) in (0, None)
+    e = json.loads((tmp_path / "run" / "episodes.jsonl").read_text().splitlines()[0])
+    assert e["meta"]["end_reason"] == "wall_cap" and e["meta"]["duration_ms"] < 5000 and "cua" in e["eval"]

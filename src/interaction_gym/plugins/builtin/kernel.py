@@ -22,5 +22,7 @@ def env(ctx, cfg: EnvConfig) -> EnvConfig:
     surroundings: a home → a bank living room, kitchen or bedroom, a car → the cabin, a cafe → the cafe ...);
     ``hardware: "random"`` draws a device per episode, ``directivity_db: "voice"`` the per-band cut (darker
     reflections); the scene's draws come from the episode seed and the task id (two tasks with one seed get different
-    rooms; ``seed`` in the config fixes them); None: the dry mix; ``task.scenario["acoustics"]`` overrides it per task)."""
-    return EnvConfig(cfg.max_ms, cfg.end_idle_ms, tuple(cfg.log), cfg.peek, cfg.acoustics)
+    rooms; ``seed`` in the config fixes them); None: the dry mix; ``task.scenario["acoustics"]`` overrides it per task).
+    ``max_wall_s``: an episode that has taken this much real time ends there (a stuck call is still scored and saved,
+    ``end_reason: "wall_cap"``)."""
+    return EnvConfig(cfg.max_ms, cfg.end_idle_ms, tuple(cfg.log), cfg.peek, cfg.acoustics, cfg.max_wall_s)

@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import json
 import re
+import time
 
 from ..agents.memory import Pictures, cutoff
 from ..integrations import cobrowse as co
@@ -442,7 +443,7 @@ class CUACaller(oa.AppUser):
         """One tick: the judgement of each request (as a look) and what to say now — a ``UserTurn`` (empty text:
         nothing; None: the caller has nothing more to say and ends)."""
         c = st["co"]
-        c["tick_t"] = t
+        c["tick_t"], t0 = t, time.monotonic()
         words = lambda x: (x.text or (x.data if isinstance(x.data, str) else "") or "").strip()  # noqa: E731
         mine = {x.id for x in st["mine"].values()}
         lines = sorted((x for x in (*st["mine"].values(), *st["agent"].values()) if x.kind is None and words(x) and x.end <= t),
@@ -470,7 +471,7 @@ class CUACaller(oa.AppUser):
             say = str(out.get("say") or "")
         except Exception:  # noqa: BLE001 — (no answer, or not JSON: the last look stands, nothing said)
             return UserTurn("")
-        c.setdefault("ticks", []).append({"t": t, "say": say, "note": bool(note.strip())})
+        c.setdefault("ticks", []).append({"t": t, "say": say, "note": bool(note.strip()), "ms": round((time.monotonic() - t0) * 1000)})
         self._judge(c, t, asked, got)
         if SILENT in say or not _spoken(say.replace(STOP, "")) and STOP not in say:
             return UserTurn("")
