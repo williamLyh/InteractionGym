@@ -36,11 +36,12 @@ import hashlib
 import json
 import re
 import time
+import urllib.request
 from array import array
 from dataclasses import dataclass, replace
 
 from ..audio import Audio
-from ..clients import OPENAI_URL, _client_http, _count_tokens, _post, openai_chat_payload, openai_post
+from ..clients import OPENAI_URL, _client_http, _count, _count_tokens, _post, _send, openai_chat_payload, openai_post
 from ..core import SESSION, AgentSpec, Frame, Segment, Session
 from ..tools import CALL, ToolCall, ToolResult
 
@@ -116,6 +117,29 @@ def parse_tool_calls(text: str) -> tuple[str, list[dict]]:
     return spoken, calls
 
 
+def _parts(it: dict) -> list:
+    c = it.get("output") if it.get("type") == "function_call_output" else it.get("content")
+    return c if isinstance(c, list) else []
+
+
+def _marked(it: dict) -> bool:
+    return any("prompt_cache_breakpoint" in p for p in _parts(it))
+
+
+def _unmarked(it: dict) -> dict:
+    key = "output" if it.get("type") == "function_call_output" else "content"
+    if not _parts(it):
+        return it
+    return {**it, key: [{k: v for k, v in p.items() if k != "prompt_cache_breakpoint"} for p in it[key]]}
+
+
+def _mark(it: dict) -> None:
+    """A cache breakpoint on the item's last text (an item that ends in a picture, or has no text, gets none)."""
+    ps = _parts(it)
+    if ps and ps[-1].get("type") == "input_text":
+        ps[-1]["prompt_cache_breakpoint"] = {"mode": "explicit"}
+
+
 class ToolChat:
     """Chat completions with tools against an OpenAI-compatible endpoint (vLLM), or the OpenAI API (``openai``;
     ``clients`` docs the request changes). ``complete`` returns
@@ -124,8 +148,16 @@ class ToolChat:
 
     def __init__(self, base_url: str, model: str, native: bool = False, *, api_key_env: str | None = None,
                  api: str | None = None, retries: int | None = None, timeout: float = 180, reasoning_tokens: int = 2048,
-                 **defaults):
-        self.url = base_url.rstrip("/") + "/chat/completions"
+                 responses: bool = False, effort: str | None = None, cache: bool = False, max_calls: int | None = None,
+                 upload: bool = False, **defaults):
+        """``responses``: OpenAI's Responses API instead of chat completions (models that take function tools only
+        there, e.g. gpt-6-astra: its reasoning cannot be turned off, and chat completions refuse tools with reasoning);
+        ``effort``: its reasoning effort. ``upload`` (the Responses API): pictures are uploaded once (``upload``) and
+        sent by file id (``{"type": "image_file", "file_id"}`` parts), so a history of many pictures stays a small request."""
+        self.responses, self.effort, self.cache, self.max_calls = responses, effort, cache, max_calls
+        self.upload_images = upload and responses
+        self.base = base_url.rstrip("/")
+        self.url = base_url.rstrip("/") + ("/responses" if responses else "/chat/completions")
         self.model, self.defaults = model, defaults
         _client_http(self, base_url, api, api_key_env, retries)
         self.native = native or self.api == "openai"  # the hosted API calls tools natively; it renders no template
@@ -138,7 +170,146 @@ class ToolChat:
     def _post(self, payload: dict) -> dict:
         return json.loads(_post(self.url, payload, self.api_key, self.timeout, self.retries))
 
+    async def upload(self, png: bytes) -> str:
+        """Upload a picture (purpose ``vision``); its file id."""
+        bd = hashlib.sha1(png).hexdigest()
+        body = (f"--{bd}\r\nContent-Disposition: form-data; name=\"purpose\"\r\n\r\nvision\r\n--{bd}\r\nContent-Disposition: form-data; "
+                f"name=\"file\"; filename=\"screen.png\"\r\nContent-Type: image/png\r\n\r\n").encode() + png + f"\r\n--{bd}--\r\n".encode()
+        headers = {"Content-Type": "multipart/form-data; boundary=" + bd, "Authorization": f"Bearer {self.api_key}"}
+        out = await asyncio.to_thread(_send, self.base + "/files", body, headers, self.timeout, self.retries)
+        self.usage["uploads"] = self.usage.get("uploads", 0) + 1
+        return json.loads(out)["id"]
+
+    async def delete(self, file_id: str) -> None:
+        """Delete an uploaded picture (best effort: a failure leaves it on the account)."""
+        def go():
+            req = urllib.request.Request(f"{self.base}/files/{file_id}", method="DELETE", headers={"Authorization": f"Bearer {self.api_key}"})
+            with urllib.request.urlopen(req, timeout=60) as r:
+                r.read()
+        try:
+            await asyncio.to_thread(go)
+        except Exception:  # noqa: BLE001
+            pass
+
+    @staticmethod
+    def _responses_input(messages: list[dict]) -> tuple[str | None, list[dict]]:
+        """Chat messages as Responses API input items (the system message becomes ``instructions``)."""
+        instructions, items = None, []
+        for m in messages:
+            role, content = m["role"], m.get("content")
+            if role == "system":
+                instructions = content if instructions is None else instructions + "\n\n" + content
+            elif role == "tool":
+                items.append({"type": "function_call_output", "call_id": m["tool_call_id"], "output": content or ""})
+            elif role == "assistant":
+                if content:
+                    items.append({"role": "assistant", "content": content})
+                for c in m.get("tool_calls") or []:
+                    items.append({"type": "function_call", "call_id": c["id"], "name": c["function"]["name"],
+                                  "arguments": c["function"].get("arguments") or "{}"})
+            else:
+                if isinstance(content, list):
+                    content = [{"type": "input_text", "text": p["text"]} if p.get("type") == "text"
+                               else {"type": "input_image", "file_id": p["file_id"]} if p.get("type") == "image_file"
+                               else {"type": "input_image", "image_url": p["image_url"]["url"]} for p in content]
+                items.append({"role": role, "content": content})
+        return instructions, items
+
+    @staticmethod
+    def _breakpoint(items: list[dict]) -> None:
+        """An explicit cache breakpoint at the end of the history before the last item (which carries this call's
+        pictures, dropped from the history afterwards): the next call starts with the same history and reads it from
+        the cache (the implicit breakpoint, on the last message, would include the pictures and never be reused)."""
+        mark = {"mode": "explicit"}
+        for it in reversed(items[:-1]):
+            if it.get("type") == "function_call_output":
+                out = it["output"]
+                if isinstance(out, list) and out and out[-1].get("type") == "input_text":
+                    out[-1]["prompt_cache_breakpoint"] = mark
+                else:
+                    it["output"] = [{"type": "input_text", "text": out if isinstance(out, str) else json.dumps(out), "prompt_cache_breakpoint": mark}]
+                return
+            if it.get("role") in ("user", "developer") and len(items) > 1:
+                c = it["content"]
+                if isinstance(c, str):
+                    it["content"] = [{"type": "input_text", "text": c, "prompt_cache_breakpoint": mark}]
+                    return
+                texts = [p for p in c if p.get("type") == "input_text"]
+                if texts and c[-1] is texts[-1]:
+                    texts[-1]["prompt_cache_breakpoint"] = mark
+                    return
+                return  # (a message ending in a picture: no breakpoint)
+            if it.get("role") == "assistant" or it.get("type") == "function_call":
+                continue
+
+    def _reread(self, items: list[dict]) -> None:
+        """A second breakpoint where an earlier call's prompt ended (its write point), when this one starts with it:
+        the cache is read there (it does not look back over the items appended since, e.g. a tool call and its
+        result). Write points are remembered by the hash of the prompt up to them (the newest 256; the client may
+        serve several calls at once)."""
+        h, ends, last = hashlib.sha1(self.model.encode()), [], None
+        for k, it in enumerate(items):
+            h.update(json.dumps(_unmarked(it), sort_keys=True, default=str).encode())
+            ends.append(h.hexdigest())
+            if _marked(it):
+                last = k
+        seen = self.__dict__.setdefault("_written", {})
+        hit = next((k for k in range(len(items) - 1, -1, -1) if ends[k] in seen and k != last), None)
+        if hit is not None:
+            _mark(items[hit])
+        if last is not None:
+            seen[ends[last]] = True
+            while len(seen) > 256:
+                seen.pop(next(iter(seen)))
+
+    async def _complete_responses(self, messages: list[dict], tools: list[dict], **kw) -> dict:
+        if self.max_calls is not None and self.usage.get("requests", 0) >= self.max_calls:
+            return {"content": "", "tool_calls": [], "completion_tokens": 0, "wall_ms": 0, "capped": True}
+        instructions, items = self._responses_input(messages)
+        if self.cache:  # (GPT-5.6 and later) the instructions, and the history before this call's pictures, as cached prefixes
+            # every text in the list form a breakpoint needs, marked or not: an item sent as a string in one call and
+            # as a list (with the breakpoint) in the one before is another prefix, and the cache misses at it
+            for it in items:
+                if it.get("type") == "function_call_output" and isinstance(it["output"], str):
+                    it["output"] = [{"type": "input_text", "text": it["output"]}]
+                elif it.get("role") in ("user", "developer") and isinstance(it.get("content"), str):
+                    it["content"] = [{"type": "input_text", "text": it["content"]}]
+            if instructions:
+                items.insert(0, {"role": "developer", "content": [{"type": "input_text", "text": instructions, "prompt_cache_breakpoint": {"mode": "explicit"}}]})
+                instructions = None
+            self._breakpoint(items)
+            self._reread(items)
+        payload = {"model": self.model, "input": items, **kw}
+        if self.cache:
+            payload["prompt_cache_options"] = {"mode": "explicit"}  # (no implicit write of the prefix with this call's pictures)
+        if instructions:
+            payload["instructions"] = instructions
+        if self.effort:
+            payload["reasoning"] = {"effort": self.effort}
+        if tools:
+            payload["tools"] = [{"type": "function", "name": t["function"]["name"], "description": t["function"].get("description", ""),
+                                 "parameters": t["function"].get("parameters") or {"type": "object", "properties": {}}} for t in tools]
+        t0 = time.monotonic()
+        out = await asyncio.to_thread(self._post, payload)
+        wall = round((time.monotonic() - t0) * 1000)
+        u = out.get("usage") or {}
+        _count(self.usage, prompt_tokens=u.get("input_tokens", 0), completion_tokens=u.get("output_tokens", 0),
+               cached_tokens=(u.get("input_tokens_details") or {}).get("cached_tokens", 0),
+               cache_write_tokens=(u.get("input_tokens_details") or {}).get("cache_write_tokens", 0),
+               reasoning_tokens=(u.get("output_tokens_details") or {}).get("reasoning_tokens", 0))
+        content, calls = "", []
+        for o in out.get("output") or []:
+            if o.get("type") == "function_call":
+                calls.append({"name": o["name"], "arguments": json.loads(o.get("arguments") or "{}")})
+            elif o.get("type") == "message":
+                content += "".join(c.get("text", "") for c in o.get("content") or [] if c.get("type") == "output_text")
+        return {"content": content.strip(), "tool_calls": calls, "completion_tokens": u.get("output_tokens", 0), "wall_ms": wall,
+                "usage": {"input": u.get("input_tokens", 0), "cached": (u.get("input_tokens_details") or {}).get("cached_tokens", 0),
+                          "write": (u.get("input_tokens_details") or {}).get("cache_write_tokens", 0), "output": u.get("output_tokens", 0)}}
+
     async def complete(self, messages: list[dict], tools: list[dict], **kw) -> dict:
+        if self.responses:
+            return await self._complete_responses(messages, tools, **kw)
         payload = {"model": self.model, "messages": messages, **self.defaults, **kw}
         if tools:
             payload.update(tools=tools, tool_choice="auto" if self.native else "none")
@@ -161,6 +332,7 @@ class ToolChat:
 
     def describe(self) -> dict:
         return {"model": self.model, **({"provider": "openai"} if self.api == "openai" else {}),
+                **({"api": "responses", "effort": self.effort} if self.responses else {}),
                 "tool_calls": "native" if self.native else "prompted (template-rendered, parsed from text)",
                 **({"params": self.defaults} if self.defaults else {}),
                 **({"not_sent": sorted(self.dropped)} if self.dropped else {})}

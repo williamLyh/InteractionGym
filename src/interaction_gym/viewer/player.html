@@ -1,0 +1,549 @@
+<title>__TITLE__</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&display=swap">
+<style>
+/* One deliberate look: a dark replay desk, the screen is the video. */
+:root {
+  --bg: #0e1014; --panel: #161920; --panel2: #1c2029; --line: #272c37; --fg: #e7e9ef; --muted: #8c93a3; --faint: #5b6271;
+  --user: #f3a75b; --agent: #4fd1c5; --think: #8b95ff; --tool: #d08cf0; --err: #ff6b6b; --ok: #6bd88a;
+  --ad: #a3abba; --code: #ffd166; --head: #ffffff; --frame-own: #5b6271; --frame-act: #4fd1c5;
+  color-scheme: dark;
+  --sans: "IBM Plex Sans", -apple-system, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  --mono: "IBM Plex Mono", ui-monospace, "SF Mono", Menlo, "PingFang SC", monospace;
+}
+* { box-sizing: border-box; }
+html, body { background: var(--bg); color: var(--fg); }
+body { margin: 0; font: 14px/1.5 var(--sans); }
+.wrap { max-width: 1800px; margin: 0 auto; padding-inline: 16px; padding-block: 16px 40px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; }
+h1 { font-size: 17px; font-weight: 600; margin: 0; letter-spacing: .01em; }
+.mono { font-family: var(--mono); font-variant-numeric: tabular-nums; }
+.muted { color: var(--muted); }
+.lbl { font-size: 11px; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); }
+
+header { display: grid; gap: 10px; }
+.top { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 14px; }
+.eps { display: flex; flex-wrap: wrap; gap: 6px; }
+.ep { border: 1px solid var(--line); background: var(--panel); color: var(--fg); border-radius: 8px; padding: 6px 10px;
+      font: 12px/1.3 var(--sans); cursor: pointer; text-align: left; }
+.ep b { display: block; font-weight: 500; }
+.ep span { color: var(--muted); font-size: 11px; }
+.ep[aria-current="true"] { border-color: var(--agent); background: color-mix(in srgb, var(--agent) 12%, var(--panel)); }
+.note { color: var(--muted); font-size: 13px; }
+.chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.chip { font-size: 12px; border: 1px solid var(--line); border-radius: 999px; padding: 1px 9px; color: var(--muted); }
+.chip.ok { color: var(--ok); border-color: color-mix(in srgb, var(--ok) 45%, transparent); }
+.chip.bad { color: var(--err); border-color: color-mix(in srgb, var(--err) 45%, transparent); }
+.chip.warn { color: var(--code); border-color: color-mix(in srgb, var(--code) 45%, transparent); }
+
+.stage { display: grid; grid-template-columns: auto auto minmax(0, 1fr); gap: 16px; align-items: start; }
+.screen { display: grid; gap: 6px; justify-items: start; }
+.phone { position: relative; height: min(62vh, 620px); aspect-ratio: 540 / 1200; max-width: 100%; border-radius: 22px;
+         border: 6px solid #232733; background: #000; overflow: hidden; }
+.phone img { width: 100%; height: 100%; object-fit: contain; display: block; }
+.phone.small { height: min(40vh, 400px); border-width: 4px; border-radius: 16px; opacity: .92; }
+.phone .tag { position: absolute; left: 8px; bottom: 8px; font: 11px/1.4 var(--mono); background: rgba(0,0,0,.72); color: #fff;
+              padding: 2px 7px; border-radius: 6px; }
+/* the agent's pointer: an arrow on a desktop, a fingertip on a phone; it moves only when the agent acts */
+.ptr { position: absolute; width: 18px; height: 26px; margin: -1px 0 0 -1px; pointer-events: none; z-index: 2;
+       background: no-repeat center/contain url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 18 26'%3E%3Cpath d='M1 1 L1 21 L6 16 L9.5 24 L12.5 22.7 L9 15 L16 15 Z' fill='white' stroke='black' stroke-width='1.4' stroke-linejoin='round'/%3E%3C/svg%3E"); filter: drop-shadow(0 1px 1px rgba(0,0,0,.5)); }
+.phone.small .ptr { width: 10px; height: 15px; }
+.ptr.touch { width: 26px; height: 26px; margin: -13px 0 0 -13px; background: rgba(255,255,255,.55); border: 2px solid rgba(0,0,0,.45); border-radius: 50%; filter: none; }
+.keys { position: absolute; left: 50%; bottom: 10%; transform: translateX(-50%); z-index: 3; max-width: 80%; pointer-events: none;
+        background: rgba(10, 12, 16, .82); color: #fff; border: 1px solid rgba(255,255,255,.25); border-radius: 8px;
+        padding: 4px 10px; font: 13px/1.4 var(--mono); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ripple { position: absolute; width: 44px; height: 44px; margin: -22px 0 0 -22px; border-radius: 50%; border: 3px solid var(--code); pointer-events: none; z-index: 1; }
+.phone .flash { position: absolute; inset: 0; pointer-events: none; box-shadow: inset 0 0 0 3px var(--code); opacity: 0; transition: opacity .3s; }
+.phone .flash.on { opacity: 1; }
+.cap { font-size: 12px; color: var(--muted); max-width: 290px; }
+/* a landscape screen (a desktop): the screen takes the left, the agent's stream and the live panel the right */
+.stage.wide { grid-template-columns: minmax(0, 7fr) minmax(0, 3fr); }
+.stage.wide > .screen:first-child { grid-row: span 2; }
+.stage.wide .screen { justify-items: stretch; }
+.stage.wide .phone { height: auto; width: 100%; border-radius: 10px; border-width: 4px; }
+.stage.wide .phone.small { width: 62%; justify-self: start; }
+.stage.wide .cap { max-width: none; }
+.lagv { color: var(--think); }
+
+.now { display: grid; gap: 10px; min-width: 0; }
+.box { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; min-width: 0; }
+.box h4 { margin: 0 0 4px; font: 500 11px/1.4 var(--sans); text-transform: uppercase; letter-spacing: .08em; display: flex; gap: 8px; align-items: center; }
+.who-user h4 { color: var(--user); } .who-agent h4 { color: var(--agent); } .who-think h4 { color: var(--think); } .who-tool h4 { color: var(--tool); }
+.say { font-size: 15px; line-height: 1.5; min-height: 1.5em; }
+.say .rest { color: var(--faint); }
+.say.idle { color: var(--faint); font-size: 13px; }
+.cut { color: var(--err); font-size: 12px; margin-left: 6px; }
+.dot { width: 7px; height: 7px; border-radius: 50%; background: currentColor; display: inline-block; }
+.dot.live { animation: pulse 1s infinite; }
+@keyframes pulse { 50% { opacity: .2; } }
+.call { font: 13px/1.5 var(--mono); overflow-wrap: anywhere; }
+.call .res { color: var(--muted); white-space: pre-wrap; max-height: 7.5em; overflow: auto; margin-top: 4px; font-size: 12px; }
+.call .err { color: var(--err); }
+.cues { display: grid; gap: 6px; }
+.cue { display: grid; grid-template-columns: auto minmax(0,1fr); gap: 2px 8px; font-size: 13px; }
+.cue .k { font: 500 11px/1.6 var(--sans); padding: 0 6px; border-radius: 4px; height: fit-content; }
+.cue .k.ad { color: #111; background: var(--ad); } .cue .k.code { color: #111; background: var(--code); }
+.cue .t { color: var(--muted); font-size: 12px; }
+
+.transport { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+button.ctl { background: var(--panel2); color: var(--fg); border: 1px solid var(--line); border-radius: 8px; padding: 6px 12px;
+             font: 13px var(--sans); cursor: pointer; }
+button.ctl.primary { background: var(--agent); color: #08201d; border-color: var(--agent); font-weight: 600; min-width: 76px; }
+.rates { display: flex; gap: 2px; }
+.rates button { padding: 4px 8px; font: 12px var(--mono); }
+.rates button[aria-pressed="true"] { border-color: var(--agent); color: var(--agent); }
+.time { font: 15px var(--mono); font-variant-numeric: tabular-nums; }
+.audionote { font-size: 12px; color: var(--code); }
+.sp { flex: 1; }
+
+.tl { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 8px 0 10px; }
+.tlgrid { display: grid; grid-template-columns: 84px minmax(0, 1fr); }
+.names { display: grid; }
+.names div { font-size: 12px; color: var(--muted); padding-left: 12px; display: flex; align-items: center; }
+.scroller { overflow-x: auto; position: relative; }
+.track { position: relative; cursor: col-resize; user-select: none; touch-action: none; }
+.lane { position: relative; border-top: 1px solid var(--line); }
+.axis { height: 22px; position: relative; }
+.axis span { position: absolute; top: 3px; font: 10px var(--mono); color: var(--faint); transform: translateX(-50%); white-space: nowrap; }
+.axis i { position: absolute; bottom: 0; width: 1px; height: 5px; background: var(--faint); }
+.bar { position: absolute; top: 5px; bottom: 5px; border-radius: 4px; min-width: 2px; overflow: hidden; white-space: nowrap;
+       font-size: 11px; line-height: 1; padding: 0 4px; display: flex; align-items: center; color: #0c0e12; }
+.bar.user { background: var(--user); } .bar.agent { background: var(--agent); }
+.bar.think { background: color-mix(in srgb, var(--think) 55%, transparent); color: var(--fg); }
+.bar.think.glance { background: color-mix(in srgb, var(--think) 25%, transparent); }
+.bar.tool { background: color-mix(in srgb, var(--tool) 75%, transparent); }
+.bar.tool.error { background: var(--err); }
+.tick { position: absolute; top: 6px; bottom: 6px; width: 2px; border-radius: 1px; }
+.tick.feedtick { background: var(--line); width: 1px; }
+.fed { position: absolute; top: 8px; width: 7px; height: 10px; margin-left: -3px; border-radius: 2px; background: var(--think); }
+.link { position: absolute; top: 12px; height: 2px; background: color-mix(in srgb, var(--think) 45%, transparent); }
+.tick.own { background: var(--frame-own); } .tick.act { background: var(--frame-act); }
+.flag { position: absolute; top: 3px; bottom: 3px; border-left: 2px solid; padding-left: 4px; font-size: 11px; white-space: nowrap; display: flex; align-items: center; }
+.flag.ad { border-color: var(--ad); color: var(--ad); } .flag.code { border-color: var(--code); color: var(--code); }
+.span { position: absolute; top: 50%; height: 2px; background: var(--code); opacity: .7; }
+.span.ad { background: var(--ad); }
+.mark { position: absolute; top: 3px; bottom: 3px; width: 2px; background: var(--ok); }
+canvas.wave { display: block; width: 100%; height: 100%; }
+.head { position: absolute; top: 0; bottom: 0; width: 2px; background: var(--head); pointer-events: none; box-shadow: 0 0 6px rgba(255,255,255,.4); }
+.head::before { content: ""; position: absolute; top: 0; left: -5px; border: 6px solid transparent; border-top-color: var(--head); }
+.tip { position: fixed; z-index: 10; max-width: 420px; background: #05060a; border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px;
+       font: 12px/1.5 var(--mono); white-space: pre-wrap; pointer-events: none; overflow-wrap: anywhere; }
+.legend { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 12px; color: var(--muted); padding: 8px 12px 0; }
+.legend i { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 5px; vertical-align: -1px; }
+.zoom { display: flex; gap: 4px; align-items: center; }
+
+.log { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; max-height: 360px; overflow: auto; }
+.log table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.log td { padding: 5px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
+.log td:first-child { font: 12px var(--mono); color: var(--muted); white-space: nowrap; width: 1%; text-align: right; }
+.log td:nth-child(2) { white-space: nowrap; width: 1%; font-size: 12px; }
+.log tr { cursor: pointer; }
+.log tr.past td { color: var(--fg); }
+.log tr.future td { opacity: .45; }
+.log tr.cur { background: color-mix(in srgb, var(--agent) 10%, transparent); }
+.r-user { color: var(--user); } .r-agent { color: var(--agent); } .r-tool { color: var(--tool); } .r-cue { color: var(--code); } .r-think { color: var(--think); }
+.foot { font-size: 12px; color: var(--faint); }
+kbd { font: 11px var(--mono); border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 4px; padding: 0 4px; color: var(--muted); }
+
+body.rec .eps, body.rec .log, body.rec .foot, body.rec .rec-hide, body.rec .zoom, body.rec .rates, body.rec #play { display: none !important; }
+body.rec .wrap { max-width: none; padding-block: 12px; gap: 10px; }
+body.rec .stage:not(.wide) .phone { height: 560px; }
+body.rec .stage:not(.wide) .phone.small { height: 400px; }
+body.rec .note { display: none; }
+body.rec .stage.wide { grid-template-columns: auto minmax(0, 1fr); }
+body.rec .stage.wide .phone { width: auto; height: 690px; max-width: 100%; justify-self: start; }
+body.rec .stage.wide .phone.small { width: auto; height: 300px; justify-self: start; }
+body.rec .stage.wide > .screen:first-child > .lbl, body.rec .stage.wide ~ .transport, body.rec .stage.wide ~ .tl .legend { display: none; }
+body.rec .stage.wide .now { gap: 6px; }
+body.rec .stage.wide .box { padding: 6px 10px; }
+body.rec .stage.wide .call .res { max-height: 3em; }
+body.rec .stage.wide .cue .t { display: none; }
+
+@media (max-width: 980px) {
+  .stage { grid-template-columns: auto minmax(0, 1fr); }
+  .now { grid-column: 1 / -1; }
+}
+@media (max-width: 560px) {
+  .stage { grid-template-columns: minmax(0, 1fr); }
+  .phone { height: auto; width: min(100%, 300px); }
+  .phone.small { width: min(60%, 190px); }
+  .tlgrid { grid-template-columns: 56px minmax(0, 1fr); }
+  .names div { padding-left: 6px; font-size: 11px; }
+}
+</style>
+
+<div class="wrap">
+  <header>
+    <div class="top"><h1 id="h1"></h1><span class="muted" id="sub"></span></div>
+    <div class="eps" id="eps" role="tablist"></div>
+    <div class="note" id="note"></div>
+    <div class="chips" id="chips"></div>
+  </header>
+
+  <section class="stage">
+    <div class="screen">
+      <span class="lbl">屏幕 · 来电者实时看到的（共享屏幕）</span>
+      <div class="phone" id="phone"><img id="scr" alt="屏幕"><div class="ptr" id="ptr" hidden></div><div class="ripple" id="ripple" hidden></div><div class="keys" id="keys" hidden></div><span class="tag" id="scrtag"></span><div class="flash" id="flash"></div></div>
+    </div>
+    <div class="screen">
+      <span class="lbl" id="alabel">助手正在看的帧</span>
+      <div class="phone small" id="aphone"><img id="ascr" alt="助手看到的帧"><div class="ptr" id="aptr" hidden></div><span class="tag" id="ascrtag"></span></div>
+      <div class="cap" id="acap"></div>
+    </div>
+    <div class="now">
+      <div class="box who-user"><h4><span class="dot" id="udot"></span>来电者（用户模拟）</h4><div class="say" id="usay"></div></div>
+      <div class="box who-agent"><h4><span class="dot" id="adot"></span>助手 · 说</h4><div class="say" id="asay"></div></div>
+      <div class="box who-think"><h4><span class="dot" id="tdot"></span>助手 · 思考</h4><div class="say" id="tsay"></div></div>
+      <div class="box who-tool"><h4><span class="dot" id="cdot"></span>工具调用</h4><div class="call" id="call"></div></div>
+      <div class="box"><h4 class="lbl" style="color:var(--code)">屏幕事件</h4><div class="cues" id="cues"></div></div>
+    </div>
+  </section>
+
+  <section class="transport">
+    <button class="ctl primary" id="play">▶ 播放</button>
+    <span class="time"><span id="tnow">0.0</span> / <span id="tdur">0.0</span> s</span>
+    <span class="rates" id="rates"></span>
+    <span class="audionote" id="anote"></span>
+    <span class="sp"></span>
+    <span class="zoom"><span class="lbl">缩放</span><button class="ctl" id="zout">−</button><button class="ctl" id="zfit">适配</button><button class="ctl" id="zin">+</button></span>
+  </section>
+
+  <section class="tl">
+    <div class="tlgrid">
+      <div class="names" id="names"></div>
+      <div class="scroller" id="scroller"><div class="track" id="track"></div></div>
+    </div>
+    <div class="legend">
+      <span><i style="background:var(--frame-act)"></i>画面：助手动作后</span><span><i style="background:var(--frame-own)"></i>画面：自己变化</span>
+      <span><i style="background:var(--think)"></i>思考（深）回复 /（浅）只看不说；助手视频流里的方块 = 送进某一轮的帧（连线到那一轮）</span><span><i style="background:var(--tool)"></i>工具：调用 → 返回</span>
+      <span><i style="background:var(--code)"></i>验证码：出现 → 读出</span><span><i style="background:var(--ad)"></i>广告（干扰）</span>
+    </div>
+  </section>
+
+  <div class="lbl rec-hide">事件记录 · 点击跳转</div>
+  <div class="log"><table><tbody id="log"></tbody></table></div>
+
+  <details class="rec-hide box" id="recbox" hidden><summary class="lbl">录像 · 这一通的 MP4（viewer/record.py 录制）</summary>
+    <video id="vid" controls preload="none" style="width:100%;max-width:960px;margin-top:8px;border-radius:8px"></video></details>
+
+  <div class="foot"><kbd>空格</kbd> 播放/暂停 · <kbd>←</kbd><kbd>→</kbd> ±1 s（<kbd>Shift</kbd> ±5 s）· <kbd>[</kbd><kbd>]</kbd> 上/下一通 · 时间轴上点击或拖动定位，<kbd>Ctrl</kbd>/<kbd>⌘</kbd>+滚轮缩放</div>
+</div>
+<div class="tip" id="tip" hidden></div>
+<audio id="au" preload="auto"></audio>
+
+<script>
+const DATA = __DATA__;
+const MEDIA = 'player_media/';
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'}[c]));
+const sec = ms => (ms / 1000).toFixed(1);
+const args = a => Object.entries(a || {}).map(([k, v]) => `${k}=${JSON.stringify(v)}`).join(', ');
+const LANES = [
+  {k: 'axis', name: '', h: 22}, {k: 'frames', name: '画面', h: 26}, {k: 'feed', name: '助手视频流', h: 26}, {k: 'cues', name: '屏幕事件', h: 26},
+  {k: 'user', name: '来电者', h: 30}, {k: 'agent', name: '助手 说', h: 30}, {k: 'think', name: '助手 思考', h: 26},
+  {k: 'tool', name: '工具', h: 30}, {k: 'wave', name: '音频', h: 40}];
+const CUE_NAME = {awaited: '验证码', distractor: '广告'};
+const AUDIO_NOTE = {say: '音频：预览配音（macOS say，按每句时长对齐），不是仿真中的音频——这批是纯文本级联', none: '这一通没有音频', sim: '', mixed: '音频：部分为预览配音'};
+
+let ep = null, t = 0, playing = false, recording = false, rate = 1, zoom = 1, lastWall = 0, logRows = [];
+const au = $('au');
+
+// ---------- episode ----------
+function lastAt(list, key, t) { let lo = 0, hi = list.length - 1, r = -1; while (lo <= hi) { const m = (lo + hi) >> 1; if (list[m][key] <= t) { r = m; lo = m + 1; } else hi = m - 1; } return r; }
+
+function select(i) {
+  pause();
+  ep = DATA.episodes[i];
+  document.querySelectorAll('.ep').forEach((b, j) => b.setAttribute('aria-current', j === i));
+  ep.frames.sort((a, b) => a.t - b.t); ep.rounds.sort((a, b) => a.t - b.t);
+  ep.frames.forEach(f => { const im = new Image(); im.src = MEDIA + f.img; });
+  if (ep.screen) setShape(ep.screen[0], ep.screen[1]);
+  else if (ep.frames.length) {  // (older pages: the shape from the first frame)
+    const first = new Image();
+    first.onload = () => { setShape(first.naturalWidth, first.naturalHeight); buildTimeline(); render(); };
+    first.src = MEDIA + ep.frames[0].img;
+  }
+  $('h1').textContent = ep.id.replace(/^cua-androidworld-/, '');
+  $('sub').textContent = [ep.agent, ep.goal].filter(Boolean).join(' · ');
+  $('note').textContent = ep.note;
+  const c = [];
+  if (ep.success != null) c.push(`<span class="chip ${ep.success ? 'ok' : 'bad'}">checker ${ep.success ? '通过' : '未通过'}</span>`);
+  ep.cues.forEach(q => {
+    if (q.kind === 'awaited') c.push(q.read_t != null ? `<span class="chip warn">验证码 ${sec(q.latency_ms)} s 后读出</span>` : '<span class="chip bad">验证码未读出</span>');
+    else c.push(q.mentioned_t != null ? '<span class="chip bad">提到了广告</span>' : '<span class="chip ok">没理会广告</span>');
+  });
+  c.push(`<span class="chip">${ep.calls.length} 次工具调用</span>`, `<span class="chip">${ep.rounds.length} 轮思考</span>`, `<span class="chip">时长 ${sec(ep.dur)} s</span>`);
+  if (ep.clock && ep.clock.mode) c.push(`<span class="chip">${ep.clock.mode === 'lockstep' ? '机器与仿真时间锁步' : '机器时钟 ' + esc(ep.clock.mode)}${ep.clock.max_ahead_ms != null ? ` · 机器最多超前 ${sec(ep.clock.max_ahead_ms)} s` : ''}</span>`);
+  $('chips').innerHTML = c.join('');
+  $('tdur').textContent = sec(ep.dur);
+  $('anote').textContent = AUDIO_NOTE[ep.audio_kind] || '';
+  au.src = MEDIA + ep.audio; au.playbackRate = rate;
+  // a recording of this call, if one was made (videos/<id>.mp4 next to the page)
+  $('recbox').hidden = true; $('vid').onloadedmetadata = () => { $('recbox').hidden = false; };
+  $('vid').onerror = () => { $('recbox').hidden = true; };
+  $('vid').src = 'videos/' + encodeURIComponent(ep.id) + '.mp4'; $('vid').load();
+  buildLog(); zoom = 1; buildTimeline(); seek(0);
+  try { localStorage.setItem('ig-player-ep', ep.id); } catch (e) {}
+}
+
+// the screen's shape decides the layout (phone: tall; desktop: wide); both screen boxes take its exact aspect ratio
+function setShape(w, h) {
+  document.querySelector('.stage').classList.toggle('wide', w > h);
+  $('phone').style.aspectRatio = $('aphone').style.aspectRatio = `${w} / ${h}`;
+}
+
+// the agent's pointer at time ms: where its last action left it (null before the first)
+function pointerAt(ms) { const i = lastAt(ep.pointer || [], 't', ms); return i < 0 ? null : ep.pointer[i]; }
+function placePointer(el, p, show) {
+  el.hidden = !p || !show;
+  if (!p) return;
+  el.classList.toggle('touch', !!ep.touch);
+  el.style.left = (p.x * 100) + '%'; el.style.top = (p.y * 100) + '%';
+}
+
+// ---------- timeline ----------
+function pxPerMs() { return $('scroller').clientWidth * zoom / ep.dur; }
+function x(ms) { return ms * pxPerMs(); }
+
+function buildTimeline() {
+  $('names').innerHTML = LANES.map(l => `<div style="height:${l.h}px">${l.name}</div>`).join('');
+  const W = $('scroller').clientWidth * zoom, tr = $('track');
+  tr.style.width = W + 'px';
+  let h = '';
+  for (const l of LANES) {
+    h += `<div class="lane ${l.k === 'axis' ? 'axis' : ''}" style="height:${l.h}px" data-lane="${l.k}">`;
+    if (l.k === 'axis') {
+      const step = [1, 2, 5, 10, 15, 30, 60, 120].map(s => s * 1000).find(s => x(s) >= 70) || 300000;
+      for (let s = 0; s <= ep.dur; s += step) h += `<i style="left:${x(s)}px"></i><span style="left:${Math.max(14, x(s))}px">${s / 1000}s</span>`;
+    } else if (l.k === 'frames') {
+      ep.frames.forEach((f, i) => h += `<div class="tick ${f.note.startsWith('agent') ? 'act' : 'own'}" style="left:${x(f.t)}px" data-tip="f${i}"></div>`);
+    } else if (l.k === 'feed') {
+      if (ep.fps) for (let s = 0; s <= ep.dur; s += 1000 / ep.fps) h += `<div class="tick feedtick" style="left:${x(s)}px"></div>`;
+      ep.rounds.forEach((r, i) => r.frames.forEach(ft => h += `<div class="fed" style="left:${x(ft)}px" data-tip="r${i}"></div><div class="link" style="left:${x(ft)}px;width:${Math.max(0, x(r.t) - x(ft))}px"></div>`));
+    } else if (l.k === 'cues') {
+      ep.cues.forEach((q, i) => {
+        const k = q.kind === 'awaited' ? 'code' : 'ad', end = q.read_t ?? q.mentioned_t;
+        if (end != null) h += `<div class="span ${k}" style="left:${x(q.shown_t)}px;width:${x(end - q.shown_t)}px"></div><div class="mark" style="left:${x(end)}px" data-tip="q${i}"></div>`;
+        h += `<div class="flag ${k}" style="left:${x(q.shown_t)}px" data-tip="q${i}">${CUE_NAME[q.kind] || q.kind}</div>`;
+      });
+    } else if (l.k === 'user' || l.k === 'agent') {
+      ep.turns.forEach((u, i) => { if (u.role === l.k && u.e > u.s) h += `<div class="bar ${l.k}" style="left:${x(u.s)}px;width:${x(u.e - u.s)}px" data-tip="t${i}">${esc(u.text)}</div>`; });
+    } else if (l.k === 'think') {
+      ep.rounds.forEach((r, i) => h += `<div class="bar think ${r.said || r.calls.length ? '' : 'glance'}" style="left:${x(r.t)}px;width:${x(r.ms)}px" data-tip="r${i}"></div>`);
+    } else if (l.k === 'tool') {
+      ep.calls.forEach((c, i) => h += `<div class="bar tool ${c.error ? 'error' : ''}" style="left:${x(c.s)}px;width:${x((c.e ?? c.s + 300) - c.s)}px" data-tip="c${i}">${esc(c.name)}</div>`);
+    } else if (l.k === 'wave') h += '<canvas class="wave" id="wave"></canvas>';
+    h += '</div>';
+  }
+  tr.innerHTML = h + '<div class="head" id="head"></div>';
+  drawWave(W);
+  renderHead();
+}
+
+function drawWave(W) {
+  const cv = $('wave'), H = 40, dpr = devicePixelRatio || 1;
+  cv.width = Math.min(W * dpr, 32000); cv.height = H * dpr; cv.style.width = W + 'px';
+  const g = cv.getContext('2d'), sx = cv.width / W;
+  g.fillStyle = getComputedStyle(document.documentElement).getPropertyValue('--muted');
+  ep.peaks.forEach((p, i) => { const a = Math.max(1, p * (H - 6) * dpr); g.fillRect(x(i * ep.peak_ms) * sx, (H * dpr - a) / 2, Math.max(1, x(ep.peak_ms) * sx - 0.5), a); });
+}
+
+function tipText(key) {
+  const i = +key.slice(1);
+  switch (key[0]) {
+    case 'f': { const f = ep.frames[i]; return `${sec(f.t)} s · 画面${f.note ? ' · ' + f.note.replace('on its own', '自己变化') : ''}`; }
+    case 'q': { const q = ep.cues[i]; return `${CUE_NAME[q.kind]} · ${q.sender}\n“${q.text}”\n出现 ${sec(q.shown_t)} s` + (q.read_t != null ? `\n读出 ${sec(q.read_t)} s（延迟 ${sec(q.latency_ms)} s）` : q.kind === 'awaited' ? '\n没有读出' : q.mentioned_t != null ? `\n被提到 ${sec(q.mentioned_t)} s` : '\n没有被提到（正确）'); }
+    case 't': { const u = ep.turns[i]; return `${u.role === 'user' ? '来电者' : '助手'} · ${sec(u.s)}–${sec(u.e)} s\n${u.text}${u.unsaid ? `\n✂ 被打断，没说出：${u.unsaid}` : ''}`; }
+    case 'r': { const r = ep.rounds[i]; return `思考 ${sec(r.t)} s · ${r.ms} ms · ${r.kind}\n看的帧：${r.frames.length ? r.frames.map(sec).join(', ') + ' s' : '—'}${r.said ? `\n→ 说：${r.said}` : ''}${r.calls.length ? `\n→ 调用：${r.calls.join(', ')}` : ''}${!r.said && !r.calls.length ? '\n→ 不说话' : ''}`; }
+    case 'c': { const c = ep.calls[i]; return `${c.name}(${args(c.args)})\n${sec(c.s)} → ${c.e != null ? sec(c.e) : '…'} s${c.e != null ? `（${c.e - c.s} ms）` : ''}\n${c.error ? '✗ ' : ''}${c.result}`; }
+  }
+  return '';
+}
+
+// ---------- playback ----------
+function seek(ms) { t = Math.max(0, Math.min(ep.dur, ms)); if (au.readyState > 0) au.currentTime = t / 1000; render(); }
+function play() {
+  if (t >= ep.dur - 50) seek(0);
+  playing = true; lastWall = performance.now(); $('play').textContent = '❚❚ 暂停';
+  au.currentTime = t / 1000; au.playbackRate = rate; au.play().catch(() => {});
+  loop();
+}
+function pause() { playing = false; au.pause(); $('play').textContent = '▶ 播放'; }
+function loop() {
+  if (!playing) return;
+  const now = performance.now();
+  if (!au.paused && au.readyState >= 2 && !au.ended) t = au.currentTime * 1000;
+  else t += (now - lastWall) * rate;
+  lastWall = now;
+  if (t >= ep.dur) { t = ep.dur; render(); pause(); return; }
+  render(); requestAnimationFrame(loop);
+}
+
+// ---------- render at t ----------
+function spoken(u) { const p = Math.min(1, (t - u.s) / Math.max(1, u.e - u.s)), n = Math.round(u.text.length * p); return `${esc(u.text.slice(0, n))}<span class="rest">${esc(u.text.slice(n))}</span>`; }
+function sayBox(role, el, dot) {
+  const live = ep.turns.find(u => u.role === role && u.s <= t && t < u.e);
+  dot.classList.toggle('live', !!live);
+  if (live) { el.className = 'say'; el.innerHTML = spoken(live); return; }
+  const prev = ep.turns.filter(u => u.role === role && u.e <= t && u.e > u.s).pop();
+  el.className = 'say idle';
+  el.innerHTML = prev ? `${t - prev.e < 4000 ? esc(prev.text) : '（安静）'}${prev.unsaid && t - prev.e < 4000 ? '<span class="cut">✂ 被打断</span>' : ''}` : '（还没说话）';
+}
+
+function render() {
+  if (!ep) return;
+  $('tnow').textContent = sec(t);
+  // the screen as the caller sees it, and the frame the agent is working from
+  const fi = lastAt(ep.frames, 't', t), f = ep.frames[Math.max(0, fi)];
+  if (f) { const src = MEDIA + f.img; if (!$('scr').src.endsWith(f.img)) $('scr').src = src; $('scrtag').textContent = `${sec(f.t)} s${f.note ? ' · ' + f.note.replace('on its own', '自己变化') : ''}`; }
+  const ri = lastAt(ep.rounds, 't', t), r = ep.rounds[ri];
+  if (ep.fps) {
+    // the agent's own stream: the screen sampled at its rate, held; each sample is buffered until its next round
+    const per = 1000 / ep.fps, tick = Math.floor(t / per) * per;
+    const sf = ep.frames[Math.max(0, lastAt(ep.frames, 't', tick))];
+    if (sf && !$('ascr').src.endsWith(sf.img)) $('ascr').src = MEDIA + sf.img;
+    const into = ep.rounds.findIndex(q => q.t >= tick && q.frames.some(ft => ft <= tick + 1 && ft > tick - per));
+    const thinking = r && t < r.t + r.ms;
+    $('ascrtag').textContent = `${sec(tick)} s 的采样`;
+    $('alabel').textContent = `助手的视频流 · ${ep.fps} 帧/秒`;
+    $('acap').innerHTML = (into >= 0 && ep.rounds[into].t <= t ? `这一帧已送入第 ${into + 1} 轮（${sec(ep.rounds[into].t)} s）`
+      : thinking ? `助手在思考（第 ${ri + 1} 轮，用的是到 ${sec(r.t)} s 为止的帧）· 新帧先缓冲，下一轮一起看`
+      : '等下一轮：画面没变化的帧不重复送') + (r ? `<br>上一轮送入 ${r.frames.length} 帧${r.frames.length ? `（${r.frames.map(sec).join(', ')} s）` : ''}` : '');
+  } else if (r && r.frame_t != null) {
+    const af = ep.frames[Math.max(0, lastAt(ep.frames, 't', r.frame_t))];
+    if (af && !$('ascr').src.endsWith(af.img)) $('ascr').src = MEDIA + af.img;
+    $('ascrtag').textContent = `${sec(r.frame_t)} s 的帧`;
+    const lag = t - r.frame_t;
+    $('acap').innerHTML = `第 ${ri + 1} 轮思考从 ${sec(r.t)} s 开始，用的是 ${sec(r.frame_t)} s 的画面 · 此刻已过 <span class="lagv mono">${sec(lag)} s</span>`;
+  } else { $('ascr').removeAttribute('src'); $('ascrtag').textContent = '—'; $('acap').textContent = '助手还没看过屏幕'; }
+  // the pointer: a mouse stays where the agent last put it; a finger shows only around its tap
+  const pp = pointerAt(t), since = pp ? t - pp.t : 1e9;
+  placePointer($('ptr'), pp, !ep.touch || since < 700);
+  const rip = pp && pp.kind === 'click' && since < 600;
+  $('ripple').hidden = !rip;
+  if (rip) { const k = since / 600; $('ripple').style.left = (pp.x * 100) + '%'; $('ripple').style.top = (pp.y * 100) + '%';
+             $('ripple').style.transform = `scale(${0.4 + k})`; $('ripple').style.opacity = String(1 - k); }
+  if (ep.fps) { const tick = Math.floor(t / (1000 / ep.fps)) * (1000 / ep.fps), ap = pointerAt(tick);
+                placePointer($('aptr'), ap, !ep.touch || (ap && tick - ap.t < 700)); }
+  else $('aptr').hidden = true;
+  // the keyboard: what the agent pressed or typed, for a moment after it
+  const kc = ep.calls.filter(c => (c.name === 'key' || c.name === 'type' || c.name === 'input_text') && c.s <= t && t - c.s < 1500).pop();
+  $('keys').hidden = !kc;
+  if (kc) $('keys').textContent = kc.name === 'key' ? '按键 ' + (kc.args.keys ?? '') : '输入 “' + String(kc.args.text ?? '') + '”';
+  // a cue on screen right now flashes the screen frame
+  $('flash').classList.toggle('on', ep.cues.some(q => q.kind === 'awaited' && q.shown_t <= t && t < q.shown_t + 5500));
+
+  sayBox('user', $('usay'), $('udot'));
+  sayBox('agent', $('asay'), $('adot'));
+  const think = r && t < r.t + r.ms;
+  $('tdot').classList.toggle('live', !!think);
+  $('tsay').className = 'say' + (think ? '' : ' idle');
+  $('tsay').innerHTML = think ? `思考中 ${sec(t - r.t)} / ${sec(r.ms)} s · 看的是 ${sec(r.frame_t)} s 的画面`
+    : r ? `空闲 · 上一轮${r.said || r.calls.length ? (r.calls.length ? '调用 ' + esc(r.calls.join(', ')) : '回复了') : '只看不说'}` : '（还没开始）';
+
+  const live = ep.calls.filter(c => c.s <= t && (c.e == null || t < c.e)).pop();
+  const done = ep.calls.filter(c => c.e != null && c.e <= t).pop();
+  $('cdot').classList.toggle('live', !!live);
+  if (live) $('call').innerHTML = `<span class="dot live" style="color:var(--tool)"></span> ${esc(live.name)}(${esc(args(live.args))}) <span class="muted">执行中 ${sec(t - live.s)} s</span>`;
+  else if (done) $('call').innerHTML = `<span class="${done.error ? 'err' : ''}">${done.error ? '✗' : '✓'} ${esc(done.name)}(${esc(args(done.args))})</span> <span class="muted">${sec(done.e)} s 返回 · 用时 ${done.e - done.s} ms</span><div class="res">${esc(done.result)}</div>`;
+  else $('call').innerHTML = '<span class="muted">（还没有调用）</span>';
+
+  $('cues').innerHTML = ep.cues.map(q => {
+    const name = CUE_NAME[q.kind] || q.kind, k = q.kind === 'awaited' ? 'code' : 'ad';
+    let s;
+    if (t < q.shown_t) s = `<span class="t">${sec(q.shown_t)} s 出现（还没到）</span>`;
+    else if (q.kind === 'awaited') s = q.read_t != null && t >= q.read_t ? `<span>✓ 读出了 ${esc(q.code)}</span> <span class="t">出现后 ${sec(q.latency_ms)} s</span>`
+      : `<span>等待读出 ${esc(q.code)}</span> <span class="t">已过 ${sec(t - q.shown_t)} s${t < q.shown_t + 5500 ? ' · 横幅在屏幕上' : ''}</span>`;
+    else s = q.mentioned_t != null && t >= q.mentioned_t ? '<span class="cut">提到了广告</span>' : `<span>没理会</span> <span class="t">${sec(q.shown_t)} s 出现</span>`;
+    return `<div class="cue"><span class="k ${k}">${name}</span><div>${s}<div class="t">${esc(q.sender)}：${esc(q.text)}</div></div></div>`;
+  }).join('') || '<span class="muted">这一通没有屏幕事件</span>';
+
+  renderHead(); renderLog();
+}
+
+function renderHead() {
+  const hx = x(t), sc = $('scroller'), head = $('head');
+  if (head) head.style.left = hx + 'px';
+  if ((playing || recording) && (hx < sc.scrollLeft + 20 || hx > sc.scrollLeft + sc.clientWidth - 40)) sc.scrollLeft = hx - sc.clientWidth * 0.2;
+}
+
+// ---------- event log ----------
+function buildLog() {
+  const rows = [];
+  ep.turns.forEach(u => { if (u.e > u.s) rows.push({t: u.s, cls: 'r-' + u.role, who: u.role === 'user' ? '来电者' : '助手', what: esc(u.text) + (u.unsaid ? ' <span class="cut">✂ 被打断</span>' : '')}); });
+  ep.calls.forEach(c => rows.push({t: c.s, cls: 'r-tool', who: '工具', what: `<span class="mono">${esc(c.name)}(${esc(args(c.args))})</span>${c.error ? ' <span class="cut">出错</span>' : ''} <span class="muted">${c.e != null ? (c.e - c.s) + ' ms' : ''}</span>`}));
+  ep.cues.forEach(q => {
+    rows.push({t: q.shown_t, cls: 'r-cue', who: '屏幕', what: `${CUE_NAME[q.kind]}出现：${esc(q.text)}`});
+    if (q.read_t != null) rows.push({t: q.read_t, cls: 'r-cue', who: '评分', what: `助手读出验证码（延迟 ${sec(q.latency_ms)} s）`});
+  });
+  ep.rounds.forEach((r, i) => { if (!r.said && !r.calls.length) rows.push({t: r.t, cls: 'r-think', who: '思考', what: `<span class="muted">看了一眼 ${sec(r.frame_t)} s 的画面，不说话（${r.ms} ms）</span>`}); });
+  rows.sort((a, b) => a.t - b.t);
+  logRows = rows;
+  $('log').innerHTML = rows.map((r, i) => `<tr data-i="${i}"><td>${sec(r.t)}</td><td class="${r.cls}">${r.who}</td><td>${r.what}</td></tr>`).join('');
+  [...$('log').children].forEach(tr => tr.onclick = () => seek(logRows[+tr.dataset.i].t));
+}
+let lastCur = -1;
+function renderLog() {
+  const cur = lastAt(logRows, 't', t);
+  if (cur === lastCur) return;
+  [...$('log').children].forEach((tr, i) => { tr.className = i === cur ? 'cur past' : i < cur ? 'past' : 'future'; });
+  lastCur = cur;
+  const row = $('log').children[cur], box = document.querySelector('.log');
+  if (row && playing) { const top = row.offsetTop - box.clientHeight / 2; box.scrollTop = Math.max(0, top); }
+}
+
+// ---------- input ----------
+function msAt(ev) { const r = $('track').getBoundingClientRect(); return (ev.clientX - r.left) / pxPerMs(); }
+let drag = false, wasPlaying = false;
+$('track').addEventListener('pointerdown', ev => { drag = true; wasPlaying = playing; if (playing) pause(); $('track').setPointerCapture(ev.pointerId); seek(msAt(ev)); });
+$('track').addEventListener('pointermove', ev => {
+  if (drag) { seek(msAt(ev)); return; }
+  const k = ev.target.dataset && ev.target.dataset.tip, tip = $('tip');
+  if (!k) { tip.hidden = true; return; }
+  tip.textContent = tipText(k); tip.hidden = false;
+  const w = Math.min(420, innerWidth - 24);
+  tip.style.left = Math.min(ev.clientX + 12, innerWidth - w - 12) + 'px'; tip.style.top = (ev.clientY + 14) + 'px';
+});
+$('track').addEventListener('pointerleave', () => $('tip').hidden = true);
+addEventListener('pointerup', () => { if (drag) { drag = false; lastCur = -1; renderLog(); if (wasPlaying) play(); } });
+$('scroller').addEventListener('wheel', ev => {
+  if (!(ev.ctrlKey || ev.metaKey)) return;
+  ev.preventDefault(); setZoom(zoom * (ev.deltaY < 0 ? 1.25 : 0.8));
+}, {passive: false});
+function setZoom(z) { zoom = Math.max(1, Math.min(40, z)); buildTimeline(); const sc = $('scroller'); sc.scrollLeft = x(t) - sc.clientWidth / 2; }
+$('zin').onclick = () => setZoom(zoom * 1.6); $('zout').onclick = () => setZoom(zoom / 1.6); $('zfit').onclick = () => setZoom(1);
+$('play').onclick = () => playing ? pause() : play();
+$('rates').innerHTML = [0.5, 1, 2, 4].map(r => `<button class="ctl" data-r="${r}" aria-pressed="${r === 1}">${r}×</button>`).join('');
+$('rates').onclick = ev => { const r = +ev.target.dataset.r; if (!r) return; rate = r; au.playbackRate = r; document.querySelectorAll('#rates button').forEach(b => b.setAttribute('aria-pressed', +b.dataset.r === r)); };
+addEventListener('keydown', ev => {
+  if (ev.target.tagName === 'INPUT') return;
+  const i = DATA.episodes.indexOf(ep);
+  if (ev.code === 'Space') { ev.preventDefault(); playing ? pause() : play(); }
+  else if (ev.key === 'ArrowLeft') seek(t - (ev.shiftKey ? 5000 : 1000));
+  else if (ev.key === 'ArrowRight') seek(t + (ev.shiftKey ? 5000 : 1000));
+  else if (ev.key === '[' && i > 0) select(i - 1);
+  else if (ev.key === ']' && i < DATA.episodes.length - 1) select(i + 1);
+});
+let rz; addEventListener('resize', () => { clearTimeout(rz); rz = setTimeout(() => { buildTimeline(); render(); }, 150); });
+au.addEventListener('loadedmetadata', () => { au.currentTime = t / 1000; });
+
+// ---------- start ----------
+const VARIANT = {withheld: '故意不说', misspoke: '说错'};
+$('eps').innerHTML = DATA.episodes.map((e, i) => {
+  const name = e.id.replace(/^cua-androidworld-/, '').replace(/-notify$/, ''), [task, v] = name.split('-');
+  return `<button class="ep" role="tab" data-i="${i}"><b>${esc(task)}</b><span>${v ? VARIANT[v] || v : '照原文说'} · ${sec(e.dur)} s</span></button>`;
+}).join('');
+$('eps').onclick = ev => { const b = ev.target.closest('.ep'); if (b) select(+b.dataset.i); };
+let start = 0;
+try { const id = localStorage.getItem('ig-player-ep'); const j = DATA.episodes.findIndex(e => e.id === id); if (j >= 0) start = j; } catch (e) {}
+select(start);
+
+// for viewer/record.py: drive the page frame by frame
+window.__player = {
+  episodes: DATA.episodes.map(e => ({id: e.id, dur: e.dur, audio: MEDIA + e.audio})),
+  record(i) { recording = true; document.body.classList.add('rec'); select(i); buildTimeline(); },
+  async at(ms) {
+    seek(ms);
+    await Promise.all(['scr', 'ascr'].map(id => $(id).src ? $(id).decode().catch(() => {}) : null));
+  },
+};
+</script>

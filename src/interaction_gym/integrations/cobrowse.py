@@ -41,15 +41,11 @@ from . import screenshare as ss
 MODES = ("drive", "handoff")
 CUES = ("none", "misspoke", "where")
 
-AGENT_INSTRUCTIONS = (
-    "You operate a web page for the caller on a voice call. The screen is shared: the caller sees the page as you work, "
-    "and may type on it themselves. You see the screen too, as an image with each message. Each tool acts on the page "
-    "and returns the page afterwards as an accessibility tree, one element per line with its id in brackets, e.g. [12] "
-    "button 'Submit'; pass that id as bid. Call read_page first to get the ids. Do what the caller asks; tell them briefly "
-    "what you are doing, in plain words (never mention ids, tools or the accessibility tree). Before pressing a button "
-    "that submits, give the caller a moment to look over the page. Never type anything the caller says they will type "
-    "themselves. When a result says the page "
-    "ended the task, it is done: tell the caller in one sentence and call no more tools. Keep everything you say to one short sentence."
+AGENT_INSTRUCTIONS = (  # what is operated and how; the assistant's manners are its own (agents.watcher.RULES)
+    "The screen is a web page, shared on the call: the caller sees the page as you work, and may type on it themselves. "
+    "You see the screen too, as an image with each message. Each tool acts on the page and returns the page afterwards as "
+    "an accessibility tree, one element per line with its id in brackets, e.g. [12] button 'Submit'; pass that id as bid. "
+    "Call read_page first to get the ids. When a result says the page ended the task, it is done: call no more tools."
 )
 
 DRIVE_USER = (
@@ -243,12 +239,21 @@ class CoSource(LLMSource):
     its own hands have done). When the caller has noticed something wrong (``CoUser``), the turn is written with the
     problems the page shows (decided from the page, not by the LLM)."""
 
-    def __init__(self, llm, *args, **kw):
+    def __init__(self, llm, *args, see: bool = False, **kw):
+        """``see``: the caller also gets the screen as it looks now (the newest frame, as an image with its words),
+        for a model that takes images: what it says can follow what it sees, not only the checker's verdict."""
         super().__init__(ss._Tap(llm), *args, **kw)
+        self.see = see
 
     def messages(self, task, convo, barge_in=False):
         msgs = super().messages(task, convo, barge_in)
         co = _EYES.get(None)
+        if co is not None and self.see and co.get("png"):
+            import base64
+            text = msgs[-1]["content"] if isinstance(msgs[-1]["content"], str) else ""
+            msgs[-1] = {"role": msgs[-1]["role"], "content": [
+                {"type": "image_url", "image_url": {"url": "data:image/png;base64," + base64.b64encode(co["png"]).decode()}},
+                {"type": "text", "text": "(The image above is the shared screen as you see it now.)\n\n" + text}]}
         if co is not None:
             hands = ""
             if co["mine"]:
@@ -263,7 +268,12 @@ class CoSource(LLMSource):
                 else:
                     why = WHY["misspoke" if co.get("misspoke") else None].format(want=co["want"])
                     note += "\n\n" + NOTICE.format(problems=p, why=why)
-            msgs[-1] = {"role": msgs[-1]["role"], "content": msgs[-1]["content"] + "\n\n" + note}
+            last = msgs[-1]["content"]
+            if isinstance(last, list):  # (with the picture: the note goes with the words)
+                last = last[:-1] + [{"type": "text", "text": last[-1]["text"] + "\n\n" + note}]
+            else:
+                last = last + "\n\n" + note
+            msgs[-1] = {"role": msgs[-1]["role"], "content": last}
         return msgs
 
 
@@ -293,8 +303,12 @@ class CoUser(UserSim):
     async def step(self, st, t, inbox):
         co = st["co"]
         for f in inbox:
-            if f.stream == self.screen and isinstance(f.data, VideoFrame) and f.data.view is not None:
-                self._see(co, f.t, f.data.view)
+            if f.stream == self.screen and isinstance(f.data, VideoFrame):
+                if (f.data.note or "").startswith("agent:"):
+                    co["acted_t"] = f.t  # (the picture after an action of the agent's)
+                co["png"] = f.data.png  # (the newest picture, for a caller LLM that sees: CoSource(see=True))
+                if f.data.view is not None:
+                    self._see(co, f.t, f.data.view)
         speech = [f for f in inbox if f.stream not in (self.screen, RESULT["user"])]
         token, tap = _EYES.set(co), ss._HANDS.set(co)  # (the LLM's raw replies are kept in co["raw"])
         try:

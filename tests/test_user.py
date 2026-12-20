@@ -155,3 +155,16 @@ def test_llm_messages_skip_own_sounds_and_merge_pieces():
     assert [(m["role"], m["content"]) for m in msgs[1:]] == [
         ("assistant", "Hi, I need a table for two."),
         ("user", "Sure, for when? And your name? [CURRENTLY SPEAKING, INCOMPLETE]")]
+
+
+def test_llm_listener_keeps_listening_when_the_model_call_fails():
+    import asyncio
+
+    from interaction_gym.user import LISTEN, LLMListener
+
+    class Broken:
+        async def chat(self, msgs, **kw):
+            raise RuntimeError("HTTP Error 400: max_tokens reached")
+    ls = LLMListener(Broken())
+    d = asyncio.run(ls.decide(type("T", (), {"scenario": {}, "id": "t"})(), []))
+    assert d.choice == LISTEN and ls.errors == 1 and "max_tokens" in ls.last_error

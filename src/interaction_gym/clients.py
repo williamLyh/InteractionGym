@@ -361,11 +361,11 @@ class FakeSpeech:
 
 class CloneWithFallback:
     """A cloning TTS with a safety net: a line the cloning model refuses is retried with a final period, then spoken
-    by ``plain`` in a preset ``voice`` (one bad line does not lose the episode). Used by the benchmark runners."""
+    by ``plain`` in a preset ``voice`` (None: the speaker it was asked in) — one bad line does not lose the episode."""
 
     clones = True
 
-    def __init__(self, clone, plain, voice: str = "ryan"):
+    def __init__(self, clone, plain, voice: str | None = "ryan"):
         self.inner, self.plain, self.voice = clone, plain, voice
         self.model, self.sr = getattr(clone, "model", type(clone).__name__), clone.sr
 
@@ -375,7 +375,7 @@ class CloneWithFallback:
                 return await self.inner.synth(t, voice, instructions, ref_audio, ref_text, language, **kw)
             except Exception:  # noqa: BLE001 — the cloning server refused this line; try the next form, then the plain voice
                 continue
-        return await self.plain.synth(text, self.voice, None, language=language)
+        return await self.plain.synth(text, self.voice or voice, None, language=language)
 
 
 class Cached:

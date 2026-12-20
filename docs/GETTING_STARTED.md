@@ -155,8 +155,11 @@ IG_AGENT_URL='ws://localhost:8010/v1/realtime?duplex=1' IG_MODEL_DIR=/path/to/mo
 ```
 
 This runs in realtime mode (works on stock vLLM-Omni). `--clock input` (lockstep), `--trace-tokens` and the
-Thinker-only server need the patched vLLM-Omni: install `vllm-omni==0.31.0rc1` (with `vllm==0.31.0`) and apply
-`patches/vllm-omni/vllm_omni-0.31.0rc1-interactiongym.patch`:
+Thinker-only server need the patched vLLM-Omni (lockstep MiniCPM-o sessions are on upstream `main` since
+2026-11-23, vllm-omni#8485 and #10788, but no release has them; the token trace and the Thinker-only path are not
+upstream): install `vllm-omni==0.31.0rc1` (with `vllm==0.31.0`) and apply
+`patches/vllm-omni/vllm_omni-0.31.0rc1-interactiongym.patch` (or a source checkout of `main` at `02895a0b2`
+with `vllm==0.34.0` and the three-part patch next to it, see the patch README):
 
 ```bash
 <env>/bin/pip install vllm==0.31.0 vllm-omni==0.31.0rc1 stepaudio2-minicpmo

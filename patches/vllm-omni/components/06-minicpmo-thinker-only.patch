@@ -1,8 +1,8 @@
 diff --git a/vllm_omni/config/pipeline_registry.py b/vllm_omni/config/pipeline_registry.py
-index 1aa80ed9..1c1d1037 100644
+index aacdc7f54..db99144ad 100644
 --- a/vllm_omni/config/pipeline_registry.py
 +++ b/vllm_omni/config/pipeline_registry.py
-@@ -95,7 +95,10 @@ from vllm_omni.model_executor.models.ming_tts.pipeline import (
+@@ -115,7 +115,10 @@ from vllm_omni.model_executor.models.ming_tts.pipeline import (
      MING_TTS_MOE_PIPELINE,
      MING_TTS_PIPELINE,
  )
@@ -11,36 +11,36 @@ index 1aa80ed9..1c1d1037 100644
 +    MINICPMO_4_5_PIPELINE,
 +    MINICPMO_4_5_THINKER_PIPELINE,
 +)
- from vllm_omni.model_executor.models.minimax_h3.pipeline import MINIMAX_H3_PIPELINE
+ from vllm_omni.model_executor.models.minimax_h3.pipeline import MINIMAX_H3_DECODE_PIPELINE, MINIMAX_H3_PIPELINE
  from vllm_omni.model_executor.models.minimax_music3.pipeline import MINIMAX_MUSIC3_PIPELINE
  from vllm_omni.model_executor.models.moss_tts.pipeline import (
-@@ -180,6 +183,7 @@ OMNI_PIPELINES: dict[str, PipelineConfig | PipelineResolverFunc] = {
+@@ -229,6 +232,7 @@ OMNI_PIPELINES: dict[str, PipelineConfig | PipelineResolverFunc] = {
      "ming_tts": MING_TTS_PIPELINE,
      "ming_tts_moe": MING_TTS_MOE_PIPELINE,
      "minicpmo_4_5": MINICPMO_4_5_PIPELINE,
 +    "minicpmo_4_5_thinker": MINICPMO_4_5_THINKER_PIPELINE,
      "minimax_h3_disaggregated": MINIMAX_H3_PIPELINE,
+     "minimax_h3_disaggregated_decode": MINIMAX_H3_DECODE_PIPELINE,
      "minimax_music3": MINIMAX_MUSIC3_PIPELINE,
-     "moss_tts_delay": MOSS_TTS_PIPELINE,
 diff --git a/vllm_omni/engine/duplex/plugin.py b/vllm_omni/engine/duplex/plugin.py
-index 0cc6701a..a5e41082 100644
+index aa92800f9..f97adb323 100644
 --- a/vllm_omni/engine/duplex/plugin.py
 +++ b/vllm_omni/engine/duplex/plugin.py
-@@ -334,6 +334,9 @@ class DuplexModelPlugin(ABC):
-     """
+@@ -537,6 +537,9 @@ class DuplexModelPlugin(ABC):
+         return None
  
      projects_intermediate_outputs: bool = False
 +    #: Stage whose output is the model's text reply. When set, a session whose output modalities exclude audio
 +    #: ends its pipeline there: later stages (e.g. Talker, vocoder) are never fed.
 +    text_output_stage_id: int | None = None
+     supports_auxiliary_requests: bool = False
      #: Whether sessions of this model may set ``extra_body.clock == "input"``;
-     #: otherwise such a session is refused (``input_clock_unsupported``). No
-     #: model opts in yet. A plugin opts in once ``unit_decision`` /
+     #: otherwise such a session is refused (``input_clock_unsupported``).
 diff --git a/vllm_omni/engine/duplex/session/manager.py b/vllm_omni/engine/duplex/session/manager.py
-index 39c0b912..16c0924c 100644
+index 862d1ae01..a85c8577a 100644
 --- a/vllm_omni/engine/duplex/session/manager.py
 +++ b/vllm_omni/engine/duplex/session/manager.py
-@@ -519,6 +519,16 @@ class DuplexSessionManager:
+@@ -563,6 +563,16 @@ class DuplexSessionManager:
              role += f"-turn{fence.turn_id}"
          return duplex_resource_request_id(fence, role)
  
@@ -57,34 +57,38 @@ index 39c0b912..16c0924c 100644
      def ensure_stage_request(
          self,
          session: DuplexEngineSession,
-@@ -538,7 +548,7 @@ class DuplexSessionManager:
+@@ -583,7 +593,7 @@ class DuplexSessionManager:
              session_id=session.session_id,
              fence=effective_fence,
              stage_id=stage_id,
--            final_stage_id=self.stage_port.stage_count - 1,
-+            final_stage_id=self.final_stage_id_for(session),
+-            final_stage_id=self.stage_port.stage_count - 1 if final_stage_id is None else final_stage_id,
++            final_stage_id=self.final_stage_id_for(session) if final_stage_id is None else final_stage_id,
              config_generation=session.config_generation,
              sampling_params=self.sampling_params_for(session),
              session_config=session.config.as_dict(),
 diff --git a/vllm_omni/engine/duplex/session/model_channel.py b/vllm_omni/engine/duplex/session/model_channel.py
-index 15fca4f6..c49ecaa5 100644
+index aa6c4345b..b2bb1bbaf 100644
 --- a/vllm_omni/engine/duplex/session/model_channel.py
 +++ b/vllm_omni/engine/duplex/session/model_channel.py
-@@ -532,6 +532,8 @@ class ModelChannel:
-                 stage_id=item.stage_id,
-                 final_output_type=final_output_type if isinstance(final_output_type, str) else "audio",
-             )
-+            if finished and item.stage_id == getattr(self._ctx.plugin, "text_output_stage_id", None):
-+                engine_output.finished = True  # text-only session ending at the text stage
+@@ -764,6 +764,12 @@ class ModelChannel:
+             # from_stage_output copies source.finished last. Lock the projector
+             # flag to that value so a segment boundary cannot reopen turn EOS.
+             engine_output.finished = source_finished
++            if item.context.segment_finished and item.stage_id == item.context.final_stage_id == getattr(
++                self._ctx.plugin, "text_output_stage_id", None
++            ):
++                # A text-only session ends at the text stage: its segment end is the unit's end for the
++                # projector, as a decision's is above (the resumable request itself never finishes).
++                engine_output.finished = True
          engine_output.stage_id = item.stage_id
          if self._ctx.plugin.projects_intermediate_outputs and item.stage_id < item.context.final_stage_id:
              engine_output.finished = False
 diff --git a/vllm_omni/engine/duplex/session/runner.py b/vllm_omni/engine/duplex/session/runner.py
-index 2f13f5d1..048f3747 100644
+index fa8a1b87f..30586ebdb 100644
 --- a/vllm_omni/engine/duplex/session/runner.py
 +++ b/vllm_omni/engine/duplex/session/runner.py
-@@ -331,10 +331,11 @@ class DuplexSessionRunner:
-         """Accept one stage output (orchestrator loop); return True when it must not be forwarded."""
+@@ -490,10 +490,11 @@ class DuplexSessionRunner:
+             return True
          decision: DuplexOutputDecision | None = None
          project = False
 -        if stage_id < context.final_stage_id:
@@ -95,9 +99,9 @@ index 2f13f5d1..048f3747 100644
 -            if decision is None:
 +            if decision is None and not text_final:
                  project = self.model.project_intermediate_output(stage_id, output, context)
-         if (
-             self._input_clock is None
-@@ -568,7 +569,8 @@ class DuplexSessionRunner:
+         if self.session.capabilities.supports_concurrent_turn_requests and self.model.release_concurrent_turn_requests(
+             stage_id, output, context
+@@ -771,7 +772,8 @@ class DuplexSessionRunner:
          if not (context.segment_finished or final or decision is not None):
              return None
          # A decision, or a segment end of a stage before the final one: the plugin may classify it.
@@ -108,10 +112,10 @@ index 2f13f5d1..048f3747 100644
          # trace also reads every stage's segment ends.
          carries_output = final or (clock.tracer is not None and context.segment_finished)
 diff --git a/vllm_omni/model_executor/models/minicpmo_4_5/duplex/data_plane.py b/vllm_omni/model_executor/models/minicpmo_4_5/duplex/data_plane.py
-index 954e08f1..fb3817e6 100644
+index 7786602e2..cf55207b6 100644
 --- a/vllm_omni/model_executor/models/minicpmo_4_5/duplex/data_plane.py
 +++ b/vllm_omni/model_executor/models/minicpmo_4_5/duplex/data_plane.py
-@@ -60,6 +60,9 @@ class MiniCPMO45DataPlaneSession(DuplexDataPlane):
+@@ -59,6 +59,9 @@ class MiniCPMO45DataPlaneSession(DuplexDataPlane):
      def __init__(self, encode_audio: EncodeAudio) -> None:
          self._encode_audio = encode_audio
          self._requests: dict[str, _RequestState] = {}
@@ -121,7 +125,7 @@ index 954e08f1..fb3817e6 100644
  
      def begin_request(self, request_id: str) -> None:
          state = self._requests.setdefault(request_id, _RequestState())
-@@ -89,6 +92,80 @@ class MiniCPMO45DataPlaneSession(DuplexDataPlane):
+@@ -88,6 +91,80 @@ class MiniCPMO45DataPlaneSession(DuplexDataPlane):
  
      def close_request(self, request_id: str) -> None:
          self._requests.pop(request_id, None)
@@ -202,7 +206,7 @@ index 954e08f1..fb3817e6 100644
  
      def close_session(self, session_id: str, *, active_request_id: str | None = None) -> None:
          if active_request_id is not None:
-@@ -195,6 +272,29 @@ class MiniCPMO45DataPlaneSession(DuplexDataPlane):
+@@ -187,6 +264,29 @@ class MiniCPMO45DataPlaneSession(DuplexDataPlane):
          finished = bool(getattr(output, "finished", False))
          tts_is_last_chunk = is_last_tts_chunk(mm_output)
          token_ids = _completion_token_ids(completion)
@@ -233,18 +237,18 @@ index 954e08f1..fb3817e6 100644
          if native_decision == "listen":
              listen_result = runtime_result(
 diff --git a/vllm_omni/model_executor/models/minicpmo_4_5/duplex/plugin.py b/vllm_omni/model_executor/models/minicpmo_4_5/duplex/plugin.py
-index 3c72777b..77f96b31 100644
+index 7ab4fc60b..fa090d83d 100644
 --- a/vllm_omni/model_executor/models/minicpmo_4_5/duplex/plugin.py
 +++ b/vllm_omni/model_executor/models/minicpmo_4_5/duplex/plugin.py
-@@ -604,6 +604,7 @@ class MiniCPMO45DuplexPlugin(DuplexModelPlugin):
+@@ -634,6 +634,7 @@ class MiniCPMO45DuplexPlugin(DuplexModelPlugin):
      """MiniCPM-owned sampling policy, append planning, session state and output projection."""
  
      plugin_id = "minicpmo45"
 +    text_output_stage_id = 0
      private_runtime_config_keys = PRIVATE_RUNTIME_CONFIG_KEYS
-     #: Units are the 1 s chunks Stage 0 decides; ``unit_output_complete`` below
-     #: finds where Code2Wav's audio for a speaking unit ends.
-@@ -764,7 +765,7 @@ class MiniCPMO45DuplexPlugin(DuplexModelPlugin):
+     #: Input-clocked sessions: a unit is one 1 s chunk Stage 0 decides;
+     #: ``unit_output_complete`` below finds where Code2Wav's audio for a
+@@ -777,7 +778,7 @@ class MiniCPMO45DuplexPlugin(DuplexModelPlugin):
          segment_output_metadata: dict[str, object],
          output: object,
      ) -> DuplexOutputDecision | None:
@@ -253,12 +257,15 @@ index 3c72777b..77f96b31 100644
              return None
  
          completion = _first_completion(output)
-@@ -779,6 +780,12 @@ class MiniCPMO45DuplexPlugin(DuplexModelPlugin):
+@@ -792,6 +793,15 @@ class MiniCPMO45DuplexPlugin(DuplexModelPlugin):
          token_ids = _completion_token_ids(completion) or list(segment_token_ids)
          if _coerce_int(stop_reason) != listen_id and (not token_ids or token_ids[-1] != listen_id):
              return None
 +        if stage_id == final_stage_id == self.text_output_stage_id and token_ids and token_ids[-1] == listen_id:
-+            boundaries = MiniCPMO45DuplexPolicy.tts_boundary_token_ids(special_token_ids)
++            # The stage bridge's boundary set (a late import: the stage processor imports this module's package).
++            from vllm_omni.model_executor.stage_input_processors.minicpmo_4_5_omni import _native_tts_boundary_token_ids
++
++            boundaries = _native_tts_boundary_token_ids(special_token_ids)
 +            for token_id in reversed(token_ids[:-1]):  # completion ids are cumulative: back to the previous unit's end
 +                if token_id in boundaries:
 +                    break
@@ -266,7 +273,7 @@ index 3c72777b..77f96b31 100644
          unit_ids = max(
              (token_ids, _coerce_int_list(getattr(completion, "cumulative_token_ids", None)), list(segment_token_ids)),
              key=len,
-@@ -840,6 +847,8 @@ class MiniCPMO45DuplexPlugin(DuplexModelPlugin):
+@@ -853,6 +863,8 @@ class MiniCPMO45DuplexPlugin(DuplexModelPlugin):
          if isinstance(initial_user_text, str) and initial_user_text:
              runtime_config["initial_user_text"] = initial_user_text
          tokenizer = await self._tokenizer_for(model_config)
@@ -276,19 +283,26 @@ index 3c72777b..77f96b31 100644
  
          ref_audio = config.ref_audio
 diff --git a/vllm_omni/model_executor/models/minicpmo_4_5/pipeline.py b/vllm_omni/model_executor/models/minicpmo_4_5/pipeline.py
-index f6d71d44..d15573b1 100644
+index 7a27d6df4..2a54bf1ef 100644
 --- a/vllm_omni/model_executor/models/minicpmo_4_5/pipeline.py
 +++ b/vllm_omni/model_executor/models/minicpmo_4_5/pipeline.py
-@@ -92,3 +92,13 @@ MINICPMO_4_5_PIPELINE = PipelineConfig(
+@@ -10,6 +10,8 @@ The thinker -> talker bridge uses ``llm2tts``. The talker -> Code2Wav bridge
+ streams request-routed codec chunks.
+ """
+ 
++import dataclasses
++
+ from vllm_omni.config.stage_config import (
+     PipelineConfig,
+     StageExecutionType,
+@@ -115,3 +117,11 @@ MINICPMO_4_5_PIPELINE = PipelineConfig(
          ),
      ),
  )
 +
 +
 +# Thinker-only deployment (text-only duplex sessions; Stage 0 is the final stage).
-+import dataclasses as _dataclasses
-+
-+MINICPMO_4_5_THINKER_PIPELINE = _dataclasses.replace(
++MINICPMO_4_5_THINKER_PIPELINE = dataclasses.replace(
 +    MINICPMO_4_5_PIPELINE,
 +    model_type="minicpmo_4_5_thinker",
 +    stages=MINICPMO_4_5_PIPELINE.stages[:1],

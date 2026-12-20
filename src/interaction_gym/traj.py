@@ -70,6 +70,8 @@ def _turns(log: list[Frame], media: MediaStore | None, duration: int) -> list[di
             t["intent"] = seg.intent
         if getattr(seg, "label", None):
             t["label"] = seg.label
+        if getattr(seg, "source", None):
+            t["source"] = seg.source
         if full.end > seg.end and full.transcript[len(t["text"]) :]:
             t["unsaid"] = full.transcript[len(t["text"]) :]
         if media is not None and isinstance(full.data, Audio):
@@ -117,6 +119,8 @@ def _env_context(env: Env, log: list[Frame]) -> dict:
         out["user_tools"] = user_tools
     if env.background_specs:  # the always-on background (context, no turn): what it is, even when nothing is mixed
         out["background"] = [dict(s) for s in env.background_specs]
+    if getattr(env, "room", None) is not None:  # the room the microphone is in (acoustics)
+        out["acoustics"] = env.room.spec()
     frames = [f for f in log if f.stream == SESSION]
     if not frames:
         return out
@@ -365,7 +369,8 @@ def to_frames(ep: dict, media: MediaStore | None = None) -> list[Frame]:
         dur = t["end_time"] - t["start_time"]
         if dur > 0 or t["text"]:
             data = media.load(t["media"]) if media is not None and "media" in t else t["text"]
-            tags = {"kind": t.get("kind"), "expects": t.get("expects"), "intent": t.get("intent"), "label": t.get("label")}
+            tags = {"kind": t.get("kind"), "expects": t.get("expects"), "intent": t.get("intent"), "label": t.get("label"),
+                    "source": t.get("source")}
             actual = Segment(t["id"], t["start_time"], dur, data, text=t["text"], **tags)
             if "unsaid" in t and t["text"]:
                 full = t["text"] + t["unsaid"]
@@ -418,7 +423,7 @@ def freeze_user(ep: dict, media: MediaStore | None = None, role: str = "user") -
         turn = {"t": t["start_time"], "text": t["text"], "dur": t["end_time"] - t["start_time"]}
         if t.get("kind"):
             turn["kind"] = t["kind"]
-        for k in ("expects", "intent", "label"):
+        for k in ("expects", "intent", "label", "source"):
             if t.get(k):
                 turn[k] = t[k]
         if media is not None and "media" in t:

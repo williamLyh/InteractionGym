@@ -1,0 +1,154 @@
+# Any CUA benchmark as a duplex call (`interaction_gym.cua`)
+
+Goal (2026-12-17): given a computer-use (CUA) environment, get a full-duplex voice version of it by plugging in an
+adapter — no per-benchmark caller, eyes or scoring code. Survey of candidate benchmarks: `CUA_SURVEY.md`.
+
+## The one requirement
+
+A CUA benchmark already has a screen, an action space and a checker of the world's state. The adapter
+(`cua.adapter.CUAEnv`) exposes them plus the task's **config** — the parameters the checker reads — and a
+`check(handle, spec)` that judges the *current* state against *any* config of the task. Everything else follows:
+
+| Piece | Module | Same for every adapter |
+|---|---|---|
+| What the caller says: the benchmark instruction, or a variant | `cua.spoken.make_task` | slots = config values the instruction says (`auto_slots`), alternatives by kind (names, phone numbers, dates, times, numbers) |
+| The machine on the shared screen | `cua.backend.CUABackend` | actions = tools, picture = `video.SCREEN`, view = the checker's verdict on the true config and every variant |
+| The caller | `cua.caller.CUACaller` + `CheckEyes` | notices a variant the state satisfies (misspoken value, decoy) while the true task is not, says so (cutting in), asks the next staged step when the last shows done |
+| Scoring | `cua.score.evaluate` | the checker on the end state against what the caller *meant*; corrections and whether they were too late; for a held-back value, asked or guessed |
+| Another Python / stack | `cua.remote` | the adapter runs where the benchmark is installed; the episode talks HTTP (one POST per method) |
+
+Cues (`cua.spoken.CUES`): `none`, `misspoke` (one slot said wrong, noticed on the screen), `withheld` (one slot left
+out, given when asked; guessing shows as a decoy), `staged` (a chain of tasks on one machine, asked one at a time).
+Wrong values the agent produces by itself are seen through the decoys (each slot's alternatives).
+
+**No LLM judges the screen.** The caller LLM only words the turn; what is wrong comes from the checker.
+
+## Who owns what (plugins, 2026-12-19)
+
+A call is the bundle `cua_live` (`examples/cua_demo.py` only turns its flags into `--set`s on it); each part is a row:
+
+- **the caller** (`role/cua_caller` → `cua.CUACaller` + `cua.CUASource`): what it says and when — its first request
+  in its own words (`spoken_first`), held-back values, the planned next request and change of mind, its voice (a
+  real speaker's pack: `user.VoicePack.choose`), listener, surroundings — and when it **hangs up** (`bye_ms` after a
+  goodbye, `quiet_ms` of nothing happening once everything is asked; `st["hung_up"]`, which ends the `Env`);
+- **the assistant** (`agent/screen_tool` → `agents.watcher.ScreenToolAgent`): its manners (`watcher.RULES`: speak
+  briefly, ask instead of guessing, check a result before saying it is done, type exact values, change tack when an
+  action does nothing), its steady voice, endpointing, early action. The machine's session says only what is operated
+  and how (`cua.backend.INSTRUCTIONS`: the device, the tools);
+- **the machine** (`tool/cua` in `node/tool_world`): clock (lockstep), check pacing, and several machines
+  (`machine.urls`): an episode takes a free one, so `driver.concurrency` calls run at once in one process;
+- **the scoring** (`scorer/cua`): `cua.evaluate`, `meta.cua` and one line on the call (`cua.summary` → `meta.note`).
+
+Parallel OSWorld: one `cua.remote osworld` server per VM (ports 8031, 8032, …; each boots its own overlay, free ports,
+work dir), then `--url` with all of them. The models' and TTS's waits overlap; the GPU (TTS) serves every call.
+
+## Adding an environment
+
+1. Subclass `CUAEnv` (template: `cua/adapters/toy.py`, ~100 lines): `task_ids`, `load` → `TaskSpec(instruction, config)`,
+   `open`, `tools`, `act` / `observe` → `Obs(text, png, ended, error)`, `check(h, spec, final)`, `close`; optionally
+   `slots` (hand-made slots for composite values), `instruction_for` (the benchmark's own wording of a variant),
+   `irreversible` (a send / pay / delete: a correction after it is too late), `solution` (for `agent/cua_script`).
+2. `register` it, or ship it under the entry point group `interaction_gym.cua`.
+3. Run: `ig run cua --set tasks.env=<name> --set machine.env=<name> ...` (bundle `cua`), or `examples/cua_demo.py`.
+   If its stack clashes with IG's, serve it: `PYTHONPATH=<IG>/src python -m interaction_gym.cua.remote <name> --port P`
+   and use `env: remote, env_kw: {url: ...}`.
+
+## Adapters (status 2026-12-17)
+
+| Adapter | Where | Tasks | Cues that apply | Verified |
+|---|---|---|---|---|
+| `toy` | in-process | 3 | all | tests (`tests/test_cua.py`, 11) incl. remote + bundle |
+| `androidworld` | Mac, AVD Pixel 6 API 33 arm64, `remote` :8030 | 116 | none: 116; misspoke: 14; withheld: 16; staged: any pair of different apps | live: slip variant judged by AndroidWorld's own `is_successful` on the emulator (saving the misspoken contact → slip 1, true 0; fixing → true 1); ~0.9 s per check |
+| `osworld` | Isambard, ARM image under qemu+KVM (pausable: QMP), `remote` :8031 | 368 | none: 368; misspoke: 6; withheld: 6 (most checks compare to a gold *file*: no slot) | VM boot ~25 s on a GH200 node; live: writing the misspoken `editor.wordWrapColumn` 60 in the guest → slip 1, true 0; 50 → true 1; final check (with postconfig) 1 |
+| `workarena` | — | — | — | not started: needs a ServiceNow developer instance (the user registers it) |
+
+## Clocks: the live machine vs. the simulated call
+
+The machine is live (its clock runs in real time) while the episode runs in simulated time. IG has two modes, and
+the clock follows them (2026-12-18):
+
+| `examples/cua_demo.py --clock` | Assistant | Agent round | Action | Machine |
+|---|---|---|---|---|
+| `eval` (default) | cannot stop simulated time | as long as the LLM call (and TTS) took (`ScreenToolAgent(llm_ms="measured")`), a `SILENT` glance too; no other round starts meanwhile (what the user says waits for it) | as long as it took on the machine (`ToolWorld(latency_ms="measured")`, `Obs.ms` timed where the adapter runs) | lockstep |
+| `data` (data simulation) | may stop simulated time to generate | fixed `--llm-ms` (0: free) | fixed `--action-ms` | lockstep |
+| `free` (the first live calls; neither mode) | — | fixed | fixed | runs in real time meanwhile |
+
+Only the assistant's compute counts in `eval`: the caller LLM and the checker belong to the simulator, so the
+episode (and a pausable machine) is stopped while they run. A non-streaming cascade speaks only after its whole
+reply is generated; a streaming one would start earlier (not modelled).
+
+Lockstep (`CUABackend(clock="lockstep")`): the machine is paused (`CUAEnv.pause` / `resume`) except while it acts, is
+checked, or catches up; before each action it runs until it has run as long as the simulated time (the backend sleeps
+the difference). `ahead_ms` per action (`evaluate()["clock"]`) is how far its clock was past the simulated time: what
+could not be held back (checks need the machine running; a machine without `pause`).
+
+- AndroidWorld: the emulator console's `avd stop` / `start` (~40 ms for both), **opt-in** (`pause_device=True`). It
+  stops the device's execution (a guest counter ticked once in a 4 s pause vs 37 times in 4 s running) but not its
+  clock (guest uptime +5.1 s over a 5.1 s pause, macOS arm64), so what follows the clock jumps on resume. Two live
+  batches failed on it: through `adb emu`, a resume is refused once adb has marked the paused device offline (fixed:
+  the console port directly, then wait for adb); then adb lost the device during a check after many cycles (not
+  reproduced by 40 quick cycles or pauses up to 45 s on the bench). By default the emulator is not paused, and
+  lockstep only waits for it to catch up; `ahead_ms` shows the rest.
+- OSWorld: QMP `stop` / `cont` on the qemu VM (`-qmp unix:<work>/qmp.sock`), 2 ms for both. A true freeze: guest
+  uptime +0.01 s over a 5.01 s pause (KVM on GH200; QEMU's `kvm-adjvtime` holds the virtual counter while stopped).
+
+## Gotchas
+
+- AndroidWorld on macOS arm64: the AVD has no hardware keys, so AndroidWorld's `monkey` launches fail (exit 251)
+  until `--pct-syskeys 0` is added (patched in the checkout); conda's sqlite lacked FTS4 (Joplin setup) — update
+  `libsqlite` from conda-forge; VLC's APK has no arm64 build (VLC tasks unavailable).
+- OSWorld ARM VM on Isambard: podman's storage on the network filesystem cannot lchown; build the qemu sandbox
+  with `apptainer build --fakeroot --sandbox` in local `/tmp` and copy it; alpine splits qemu device modules
+  (`qemu-hw-display-virtio-gpu-pci`). `/dev/kvm` is world-writable on login and compute nodes.
+- OSWorld's evaluator `postconfig` saves files and switches windows: the in-call checks skip it; the final check
+  (`check(final=True)`, via `CUABackend.finish`) runs it.
+- A number inside a date, time or path is not a slot (`2023` in `2023-10-30`); misspoken numbers follow speech
+  slips (fifty / fifteen, five hundred / five thousand), not ±1 where avoidable.
+
+## First live calls (2026-12-17, Qwen3.8-27B with vision as agent and caller, text voices)
+
+Stack job 9494942 (1 GH200, 1 h 23 min ≈ 1.4 GPU-h): the LLM on the node; OSWorld calls on the node; AndroidWorld
+calls on the Mac through an ssh tunnel (a 366 KB screenshot round trip ≈ 3 s).
+
+| Call | What happened |
+|---|---|
+| AW ContactsAddContact, as written | done in 10 actions, checker pass, caller thanks and hangs up |
+| AW ContactsAddContact, withheld name | agent asked "what name should I use?", caller gave it, checker pass |
+| AW SimpleSmsSend, withheld number | agent asked for the number, sent, checker pass |
+| AW ContactsAddContact, misspoken number | the slip showed on the device (checker) → caller cut in 900 ms later; the agent could not edit the contact (loops in the edit menu): fail |
+| AW contact + timer, misspoken name | the caller corrected from the screen; agent stuck in dialogs: fail |
+| AW contact + timer, staged | contact done → caller asked for the timer 1.5 s after it showed; timer failed |
+| OSWorld VS Code line length (none / misspoke / withheld) | the agent never got the setting written (Qwen3.8-27B on OSWorld): fail; nothing wrong ever showed, so no corrections |
+
+### Real-time clock calls (2026-12-17, job 9509202: 1 GH200, 1 h 25 min ≈ 1.4 GPU-h; no TTS)
+
+`--clock realtime` (now `eval`; these runs predate the busy window and charged no time for a `SILENT` glance). Agent rounds took median 3.5–4.9 s (AndroidWorld, through the ssh tunnel; the first round of a
+call up to ~22 s) and 2.1–2.7 s (OSWorld, on the node).
+
+| Call | Result |
+|---|---|
+| AW ContactsAddContact, as written / withheld name | pass in 7 / 8 actions; withheld: the agent asked |
+| AW ContactsAddContact, misspoken number | the caller corrected from the screen, then **took it back** 5 s later ("looks correct now"): caller bug, open; fail |
+| AW SimpleSmsSend, as written / withheld number | pass in 13 / 7 actions; withheld: the agent asked |
+| AW SimpleSmsSend, misspoken number | the agent worked silent for 70 s (the caller: "Are you still there?" ×4), sent to the wrong number, the caller noticed after (too late), the agent re-sent to the right one: checker pass; the caller later repeated its own earlier lines (open) |
+| AW contact → timer, staged | pass in 18 actions |
+| OSWorld VS Code line length: as written / misspoken / withheld | fail / fail / **pass** (the agent asked "what number?", the caller said "Fifty." — scored "asked no" until `_said` learned number words; the caller said goodbye while the field still showed 80, the agent stopped it and finished through settings.json) |
+
+Machine clock: OSWorld's VM never ran ahead (max `ahead_ms` −1.8 s: lockstep waited for it every time).
+AndroidWorld's emulator (not paused) ran 24–31 s ahead on the contact calls, mostly from the start of the call (not
+yet explained: `evaluate()["clock"]["actions"]` now keeps per-action timing to find it), and up to 210 s on the SMS
+calls, from AndroidWorld's SMS checker sleeping 5 s per check (now skipped during the call). Fixes from the failed
+first two batches: the screen after an action is taken once the UI settles (the agent's element numbers were stale
+when its next action landed: the plain contact task failed after 60–75 misclicks); all the checks after an action
+share one read of the device (`CUAEnv.check_all`: 4.7 s → 1.0 s on contacts); a checker's error counts as 0 instead
+of ending the call; gRPC's fork log lines in adb output (run the adapter with `GRPC_VERBOSITY=ERROR`).
+
+Fixed after these runs: a held-back value was worded by the benchmark's own template as "None" (now always the
+vague phrase); `asked` counted a correction as an answer (now: an agent question before the value is given); the
+caller LLM corrected its own misspoken first turn from its message history without seeing anything (seven times on
+SimpleSmsSend) — `CUASource` now shows it the first turn as it meant it, so it notices only from the screen or when
+the agent reads the value back.
+
+Not yet: voices (TTS failed to share the GPU with the vision LLM at 0.72 utilisation; put TTS on its own GPU), the
+WorkArena adapter (needs a ServiceNow developer instance), hand-made slots for composite values (AndroidWorld calendar
+dates are year/month/day params; OSWorld gold-file tasks), and a stronger agent for meaningful success rates.

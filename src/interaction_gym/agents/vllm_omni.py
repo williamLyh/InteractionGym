@@ -114,10 +114,13 @@ GANDER_CPS = 12.8  # Gander speaking rate, characters/s (speech_rate over 34 com
 # Native duplex models the benchmark runners know by name (``--agent``): the served model id, the model's own
 # reference voice (relative to IG_MODEL_DIR), its speaking rate for text-only output, the env step (a divisor of the
 # model's unit) and adapter settings. ``audio_only``: the server has no text-only path (the agent always speaks).
+# fps: video frames per second it takes in a duplex session (MiniCPM-o 4.5 decides at 1 Hz, one frame per 1 s unit:
+# https://huggingface.co/openbmb/MiniCPM-o-4_5)
 DUPLEX_MODELS = {
-    "minicpmo": {"model": "openbmb/MiniCPM-o-4_5", "ref_audio": "MiniCPM-o-4_5/assets/system_ref_audio.wav", "speech_cps": MINICPMO_CPS},
+    "minicpmo": {"model": "openbmb/MiniCPM-o-4_5", "ref_audio": "MiniCPM-o-4_5/assets/system_ref_audio.wav", "speech_cps": MINICPMO_CPS,
+                 "fps": 1.0},
     # Gander-Omni/Gander (MiniCPM-o 4.5 fine-tune, Apache-2.0): needs a server that reads the checkpoint's duplex_cadence
-    "gander": {"model": "Gander-Omni/Gander", "ref_audio": "Gander/talker/assets/ref_audio.wav", "speech_cps": GANDER_CPS},
+    "gander": {"model": "Gander-Omni/Gander", "ref_audio": "Gander/talker/assets/ref_audio.wav", "speech_cps": GANDER_CPS, "fps": 1.0},
     # nvidia/personaplex-7b-v1 (Moshi fine-tune, NVIDIA Open Model License): 80 ms frames at 24 kHz, a bundled voice;
     # it emits near-silent audio between replies, so utterances are split on 800 ms of quiet output
     "personaplex": {"model": "nvidia/personaplex-7b-v1", "chunk_ms": 80, "audio_only": True,
@@ -144,8 +147,9 @@ def duplex_model(agent: str) -> dict:
 
 def duplex_spec(agent: str, sr: int, audio: str = "user.audio") -> AgentSpec:
     """The env's ``AgentSpec`` for a duplex model: ``chunk_ms`` from ``DUPLEX_MODELS`` (default 200 ms, which divides
-    MiniCPM-o's 1 s unit)."""
-    return AgentSpec(chunk_ms=DUPLEX_MODELS[agent.split("-")[0]].get("chunk_ms", 200), audio=audio, sr=sr)
+    MiniCPM-o's 1 s unit) and the ``fps`` it takes video at (``AgentSpec.video`` is left to the caller)."""
+    m = DUPLEX_MODELS[agent.split("-")[0]]
+    return AgentSpec(chunk_ms=m.get("chunk_ms", 200), audio=audio, sr=sr, fps=m.get("fps", 1.0))
 
 
 def output_label(audio_out: bool, speech_cps: float = MINICPMO_CPS) -> str:

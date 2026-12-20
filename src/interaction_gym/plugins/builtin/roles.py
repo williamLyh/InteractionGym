@@ -27,6 +27,8 @@ class ControlledConfig:
     audio: str | None = None  # e.g. "user.audio": a microphone frame every step
     sr: int = 16000
     preset: str | None = None  # a duplex model's name (agents.vllm_omni.DUPLEX_MODELS): its chunk_ms, audio on
+    video: str | None = None  # e.g. "user.screen": that video stream, sampled at ``fps`` (optional; core.AgentSpec)
+    fps: float | None = None  # frames per second of simulated time; default: the preset's, else 1
     # how this role's reactions to each other role's turns are graded (eval.Standard fields: mid_ms, width_ms,
     # early_floor, respond_within_ms), by speaker role with "*" the default; None: the assistant standard for everyone
     standards: dict | None = None
@@ -46,9 +48,9 @@ def controlled(ctx, cfg: ControlledConfig) -> Controlled:
         from ...agents.vllm_omni import duplex_spec
 
         spec = duplex_spec(cfg.preset, cfg.sr, cfg.audio or "user.audio")
-        spec = AgentSpec(spec.chunk_ms, tuple(cfg.obs), out, spec.audio, cfg.sr)
+        spec = AgentSpec(spec.chunk_ms, tuple(cfg.obs), out, spec.audio, cfg.sr, cfg.video, cfg.fps or spec.fps)
     else:
-        spec = AgentSpec(cfg.chunk_ms, tuple(cfg.obs), out, cfg.audio, cfg.sr)
+        spec = AgentSpec(cfg.chunk_ms, tuple(cfg.obs), out, cfg.audio, cfg.sr, cfg.video, cfg.fps or 1.0)
     extra = {}
     if cfg.standards:
         from ...eval import Standard
@@ -69,6 +71,7 @@ class VoiceConfig:
     words_per_sec: float = 3.4
     style: str | None = "neutral"
     seed: bool = True
+    match_real: bool = True  # cloned turns take a recorded reference's colour, level and noise floor (realuser)
 
 
 def _voice(ctx, v: VoiceConfig | dict | None) -> Voice:
@@ -90,12 +93,38 @@ def _voice(ctx, v: VoiceConfig | dict | None) -> Voice:
         kw["style"] = v.style
     if not v.seed:
         kw["seed"] = False
+    if not v.match_real:
+        kw["match_real"] = False
     if tts is None:
         return Voice(words_per_sec=v.words_per_sec) if v.words_per_sec != 3.4 else Voice()
     return Voice(tts, **kw)
 
 
 VOICE_REFS = {"voice.tts": (), "voice.clone": ()}
+
+
+def turn_taking(timing: dict, row: str) -> TurnTaking:
+    """``TurnTaking`` from a config's ``timing``: its fields, ``response_delay`` a dict of ``ResponseDelay`` fields or
+    true (the default one)."""
+    timing = dict(timing)
+    rd = timing.pop("response_delay", None)
+    if rd is not None and rd is not False:  # {} or true: the default ResponseDelay; a dict: its fields
+        timing["response_delay"] = ResponseDelay(**(rd if isinstance(rd, dict) else {}))
+    try:
+        return TurnTaking(**timing)
+    except TypeError as e:
+        raise PluginError(f"{row}: timing: {e}") from None
+
+
+def behaviors(b) -> Behaviors:
+    """``Behaviors`` from a config: its fields, a ``Behaviors``, or "persona" (``user.PERSONA``: the persona's own)."""
+    if isinstance(b, Behaviors):
+        return b
+    if b == "persona":
+        from ...user import PERSONA
+
+        return PERSONA
+    return Behaviors(**(b or {}))
 
 
 @dataclass
@@ -125,6 +154,7 @@ class UserConfig:
     aside_writer: str = "auto"
     behaviours: list | None = None  # row ids of behaviour/* rows, in order; None: the default library (noise, asides)
     perceives: list | None = None  # other streams it watches besides the agent's speech (e.g. world.event, user.view)
+    real_bed: bool = False  # continue a recorded first turn's own noise floor under the episode (realuser)
 
 
 @plugin("role", "user", config=UserConfig, refs={"source": (), "listener": (), "behaviours[]": (), **VOICE_REFS})
@@ -134,14 +164,10 @@ def user(ctx, cfg: UserConfig):
     from ...soundscape import Soundscape
     from ..compose import is_factory
 
-    timing = dict(cfg.timing)
-    rd = timing.pop("response_delay", None)
-    if rd is not None and rd is not False:  # {} or true: the default ResponseDelay; a dict: its fields
-        timing["response_delay"] = ResponseDelay(**(rd if isinstance(rd, dict) else {}))
     per_task_bg = cfg.soundscape is not None and cfg.soundscape.get("background") == "scenario"
+    tt = turn_taking(cfg.timing, "role/user")
     try:
-        tt = TurnTaking(**timing)
-        beh = cfg.behaviors if isinstance(cfg.behaviors, Behaviors) else Behaviors(**cfg.behaviors) if cfg.behaviors or not cfg.benchmark else None
+        beh = behaviors(cfg.behaviors) if cfg.behaviors or not cfg.benchmark else None
         soundscape = Soundscape(**{**cfg.soundscape, **({"background": True} if per_task_bg else {})}) if cfg.soundscape is not None else None
     except TypeError as e:
         raise PluginError(f"role/user: {e}") from None
@@ -158,7 +184,7 @@ def user(ctx, cfg: UserConfig):
         scape = soundscape
         if per_task_bg:  # a background track only for tasks that define one
             scape = Soundscape(**{**cfg.soundscape, "background": ep is not None and "background" in ep.task.scenario})
-        return UserSim(source(ep) if is_factory(source) else source, voice=voice, timing=tt, interrupt=listener, stream=cfg.stream,
+        return UserSim(source(ep) if is_factory(source) else source, voice=voice, timing=tt, interrupt=listener, stream=cfg.stream, real_bed=cfg.real_bed,
                        agent_stream=cfg.listens_to, behaviors=beh if beh is not None else Behaviors(), soundscape=scape,
                        aside_writer=cfg.aside_writer, behaviours=behaviours, perceives=tuple(cfg.perceives or ()))
     return make

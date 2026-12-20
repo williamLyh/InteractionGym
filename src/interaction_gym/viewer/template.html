@@ -481,6 +481,7 @@ function renderMain() {
     <section class="card"><h3>State at cursor <span class="hint" id="curT"></span></h3><div class="body state" id="state"></div></section>
     ${policyHtml(c)}
     <section class="card" id="evalwrap"><h3>Evaluation <span class="hint">content: did the task get done right (the task's own verifier) · duplex: was the timing right</span></h3><div class="body" id="evalcard"></div></section>
+    ${(VIEW[c.case_id] || {}).room_svg ? `<section class="card"><h3>Room acoustics <span class="hint">meta.env.acoustics — the room the agent's microphone is in: where the device, the user (and its path) and the noise are; the user-to-mic response's figures</span></h3><div class="body">${VIEW[c.case_id].room_svg}</div></section>` : ''}
     <section class="card"><h3>Environment context <span class="hint">meta.env — components, and what the environment gave the agent (tool schemas, instructions, context); never world state</span></h3><div class="body">${envHtml(c)}</div></section>
     <section class="card"><h3>User simulation <span class="hint">meta.user — who the simulated user is (persona, goal, voice) and how it was produced (models, barge-in, turn-taking)</span></h3><div class="body">${userHtml(c)}</div></section>
     <section class="card"><h3>Frames <span class="sp"></span><input type="search" id="ff" placeholder="filter stream / src / data" style="width:240px"></h3>

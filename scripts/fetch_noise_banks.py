@@ -1,4 +1,4 @@
-"""Download DEMAND and MUSAN (noise) and build a local sound bank for ``soundscape.SoundBank``.
+"""Download DEMAND and MUSAN (noise, speech) and build a local sound bank for ``soundscape.SoundBank``.
 
     python scripts/fetch_noise_banks.py --out ~/dig_soundbank            # download + build
     python scripts/fetch_noise_banks.py --out DIR --stage download       # just download (resumable)
@@ -11,6 +11,9 @@ The bank (``DIR/bank``) is laid out as the env expects (docs/FORMAT.md §4.2):
 - ``events/<label>/<musan id>.wav``: MUSAN noise clips with a clear label (``EVENT_RULES`` on a sound-bible clip's
   title; for the untitled free-sound clips the reviewed ``scripts/noise_labels.json``; anything else is left out), trimmed to their active part (at most ``MAX_EVENT_S[label]``), mono
   16 kHz 16-bit, normalised so the active part has an RMS of ``EVENT_DBFS`` (the env sets the level per label);
+- ``events/speech/<musan id>.wav``: other voices (the ``speech``, ``passerby`` and ``tv`` labels draw on them): up to
+  ``--speech-hours`` (default 2) of MUSAN's public-domain speech (LibriVox, US government hearings), every k-th
+  recording of each set, each cut to its first ``SPEECH_MAX_S`` (60 s) of active sound, at ``EVENT_DBFS``;
 - ``manifest.json``: every file with its source file, dataset, license (and the clip's own license and attribution),
   the rule that mapped it, plus per-label / per-kind counts.
 
@@ -20,7 +23,7 @@ Nothing here is redistributed by the repository: you download the datasets yours
 DEMAND comes from its Zenodo record (the code is shared with ``interaction_gym.noisebank``, which fetches the
 DEMAND part alone on first use); only ``ch01.wav`` of each zip is fetched (HTTP range requests on the zip, so
 ~7 MB per environment instead of ~100 MB). MUSAN is one 11 GB archive from OpenSLR (SLR17) or a mirror; only
-``musan/noise/`` is extracted. Standard library only.
+``musan/noise/`` and ``musan/speech/`` are extracted. Standard library only.
 """
 
 from __future__ import annotations
@@ -72,6 +75,12 @@ EVENT_RULES = [
 EXCLUDE = r"\bmusic|\bsong|\bspeech|\bvoices?\b|talking|crowd|applause|laugh|ringtone|vibrat|alarm"
 MAX_EVENT_S = {"siren": 8.0, "horn": 3.0, "dog_bark": 3.0, "phone_ring": 6.0, "door_slam": 2.0, "cough": 2.5,
                "sneeze": 2.0, "throat_clear": 2.0, "dishes": 3.0, "keyboard": 4.0, "cup": 3.0, "indicator": 4.0}
+# other voices (``events/speech/``: the noise labels speech, passerby and tv draw on it): MUSAN's speech part, public
+# domain (LibriVox readings, US government hearings); each recording kept up to this long (a window is cut at play time),
+# and only this many hours in all (every k-th recording of each set, so both sets are represented)
+SPEECH_MAX_S = 60.0
+SPEECH_HOURS = 2.0
+SPEECH_LICENSE = "Public domain (MUSAN speech: LibriVox and US government recordings; see musan/speech/*/LICENSE)"
 
 
 # ---------------------------------------------------------------- download
@@ -157,6 +166,7 @@ def download_musan(dl: Path, mirrors=MUSAN_MIRRORS, extra=MUSAN_EXTRA) -> Path:
     d.mkdir(parents=True, exist_ok=True)
     tgz, noise = d / "musan.tar.gz", d / "musan" / "noise"
     if (d / "noise.done").exists():
+        extract_speech(d)  # a download made before speech was part of the bank
         return noise
     if not tgz.exists():
         official = [f"{m}/{MUSAN_PATH}" for m in mirrors]
@@ -179,7 +189,24 @@ def download_musan(dl: Path, mirrors=MUSAN_MIRRORS, extra=MUSAN_EXTRA) -> Path:
     if not noise.is_dir():
         raise IOError(f"MUSAN extract failed ({r.returncode})")
     (d / "noise.done").write_text("")
+    extract_speech(d)
     return noise
+
+
+def extract_speech(d: Path) -> Path | None:
+    """``musan/speech`` extracted next to ``musan/noise`` (once; None when the archive is not there any more)."""
+    tgz, speech = d / "musan.tar.gz", d / "musan" / "speech"
+    if (d / "speech.done").exists():
+        return speech
+    if not tgz.exists():
+        log("MUSAN: no archive to extract musan/speech from; events/speech/ will be empty")
+        return None
+    log("MUSAN: extracting musan/speech")
+    r = subprocess.run(["tar", "-xzf", str(tgz), "-C", str(d), "--wildcards", "musan/speech/*"])
+    if not speech.is_dir():
+        raise IOError(f"MUSAN speech extract failed ({r.returncode})")
+    (d / "speech.done").write_text("")
+    return speech
 
 
 # ---------------------------------------------------------------- audio helpers
@@ -245,15 +272,45 @@ def label_of(text: str) -> tuple[str | None, str | None]:
     return hits[0][0], hits[0][1]
 
 
-def build(dl: Path, bank: Path, overrides: dict[str, str | None] | None = None) -> dict:
+def build_speech(dl: Path, tmp: Path, hours: float = SPEECH_HOURS) -> list[dict]:
+    """``events/speech/<musan id>.wav``: up to ``hours`` of MUSAN speech (every k-th recording of each of its sets, each
+    cut to its first ``SPEECH_MAX_S`` of active sound, at the event level); [] without ``musan/speech``."""
+    speech = dl / "musan" / "musan" / "speech"
+    if not speech.is_dir() or hours <= 0:
+        return []
+    files, budget = [], hours * 3600
+    sets = {p.name: sorted(p.glob("*.wav")) for p in sorted(speech.iterdir()) if p.is_dir()}
+    sets = {k: v for k, v in sets.items() if v}
+    if not sets:
+        return []
+    want = budget / SPEECH_MAX_S  # recordings in all, if every one were SPEECH_MAX_S long
+    for name, paths in sets.items():
+        n = max(1, round(want / len(sets)))
+        step = max(1, len(paths) // n)
+        for p in paths[::step][:n]:
+            a, sr = read_wav(p)
+            a = active_part(resample(a, sr), SR, SPEECH_MAX_S)
+            if a is None or len(a) < 2 * SR:
+                continue
+            act = [x for x in a if abs(x) > 0]
+            a = scale(a, 32768 * 10 ** (EVENT_DBFS / 20) / (rms(act) or 1))
+            out = tmp / "events" / "speech" / f"{p.stem}.wav"
+            write_wav(out, a)
+            files.append({"path": str(out.relative_to(tmp)), "group": "events", "name": "speech", "dataset": "MUSAN",
+                          "source": f"musan/speech/{name}/{p.name}", "license": SPEECH_LICENSE, "dur_s": round(len(a) / SR, 2)})
+    return files
+
+
+def build(dl: Path, bank: Path, overrides: dict[str, str | None] | None = None, speech_hours: float = SPEECH_HOURS) -> dict:
     """Write ``bank`` from the downloads; ``overrides`` ({musan id: label or None}, e.g. a reviewed labels file) win
-    over the rules."""
+    over the rules; ``speech_hours`` of other voices (``build_speech``)."""
     tmp = bank.with_name(bank.name + ".tmp")
     if tmp.exists():
         shutil.rmtree(tmp)
     man = {"sr": SR, "ambience_dbfs": AMBIENCE_DBFS, "event_dbfs": EVENT_DBFS,
            "sources": {"DEMAND": {"license": DEMAND_LICENSE, "url": DEMAND_RECORD, "map": DEMAND_MAP},
-                       "MUSAN": {"license": MUSAN_LICENSE, "url": f"https://www.openslr.org/17/"}},
+                       "MUSAN": {"license": MUSAN_LICENSE, "url": f"https://www.openslr.org/17/"},
+                       "MUSAN speech": {"license": SPEECH_LICENSE, "url": f"https://www.openslr.org/17/", "hours": speech_hours}},
            "files": [], "skipped": {}}
     man["files"] += build_ambience(dl, tmp)
     noise = dl / "musan" / "musan" / "noise"
@@ -288,6 +345,7 @@ def build(dl: Path, bank: Path, overrides: dict[str, str | None] | None = None) 
                              "license": MUSAN_LICENSE, "clip_license": m.get("license", "Public Domain"),
                              "attribution": " ".join(x for x in (m.get("author") and f"by {m['author']}", m.get("url")) if x)
                              or "Freesound (public domain, per MUSAN)", "dur_s": round(len(a) / SR, 2)})
+    man["files"] += build_speech(dl, tmp, speech_hours)
     counts: dict[str, dict[str, int]] = {"ambience": {}, "events": {}}
     for f in man["files"]:
         counts[f["group"]][f["name"]] = counts[f["group"]].get(f["name"], 0) + 1
@@ -307,6 +365,8 @@ def main(argv=None):
     ap.add_argument("--labels", default=str(Path(__file__).with_name("noise_labels.json")),
                     help="JSON {musan clip id: label or null}: reviewed labels for untitled clips / overrides (default: "
                          "scripts/noise_labels.json, if present)")
+    ap.add_argument("--speech-hours", type=float, default=SPEECH_HOURS,
+                    help=f"hours of MUSAN speech for events/speech/ (other voices: the speech, passerby and tv labels; default {SPEECH_HOURS}; 0: none)")
     a = ap.parse_args(argv)
     root = Path(os.path.expanduser(a.out))
     dl = root / "downloads"
@@ -316,7 +376,7 @@ def main(argv=None):
         download_musan(dl)
     if a.stage in ("build", "all"):
         over = json.loads(Path(a.labels).read_text()) if a.labels and Path(a.labels).exists() else None
-        man = build(dl, root / "bank", over)
+        man = build(dl, root / "bank", over, a.speech_hours)
         log("bank:", json.dumps(man["counts"]), f"{man['bytes'] / 1e6:.0f} MB", "skipped:", json.dumps(man["skipped"]))
 
 

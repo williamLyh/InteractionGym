@@ -27,7 +27,9 @@ pyshim/                           import alias MiniCPM-o's Code2Wav needs (on PY
      `httpx` and `uvicorn` for the TTS proxy;
    - `envs/omni`: vLLM-Omni for the duplex agents, **with InteractionGym's patch** (lockstep, token trace,
      per-session feature extractor, Thinker-only text sessions; [patches/vllm-omni/](../../../patches/vllm-omni/README.md)
-     has the contents and their upstream PRs). Install vllm-omni 0.31.0rc1 and apply the patch:
+     has the contents and their upstream PRs). Install vllm-omni 0.31.0rc1 and apply the patch (or, for upstream's
+     merged lockstep code, a source checkout of `main` at `02895a0b2` with `vllm==0.34.0` and the three-part patch, see
+     the patch README):
      ```bash
      python3.12 -m venv envs/omni
      envs/omni/bin/pip install vllm==0.31.0 vllm-omni==0.31.0rc1 stepaudio2-minicpmo   # stepaudio2: MiniCPM-o's Token2wav

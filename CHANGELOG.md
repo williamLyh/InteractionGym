@@ -20,6 +20,104 @@
   camera) and `agent/robot_rules` (no model; the baseline the tests run). Kernel-side changes: `UserSim(perceives=)`
   and `Behaviour.perceive`; a source taking `perceived` gets what the user watches; the trajectory records
   `world.{motion, events, views}` and leaves motions out of `turns`.
+- **Real user audio in a simulated episode** (`interaction_gym.realuser`, extra `realuser` = numpy): a recorded first
+  turn (`task.scenario["first_turn"] = {"audio", "text"}`, as fdb3 / audiomc arm B already do) now also sets the
+  *channel* of the later, cloned turns. `Voice(match_real=True)` (default; `voice.match_real` in the role config)
+  pins the clone reference to the recording from the start (whatever its length) and gives every cloned turn the
+  recording's long-term speech colour (a smoothed EQ within ±12 dB), its active-speech level, and 15 / 40 ms edge
+  fades (`realuser.match`). `UserSim(real_bed=True)` (`user.real_bed`; off by default so benchmarks are unchanged)
+  continues the recording's own noise floor under the rest of the episode (`realuser.continue_bed`: only speech-free,
+  burst-free grains of its pauses, at their median level — a breath or a word decay in the loop sounds like an echo of
+  the speaker), faded out under the real turns themselves (`Background.spec.under_real`); in a room (`acoustics`) a
+  real recording goes to the microphone as it is, not from the user's spot. Every turn now carries `source`
+  (`"real"` | `"synth"`) in the trajectory; `meta.user.real_turn` records the recording's floor, speech level, SNR and
+  whether it is noise-gated (phone recordings under −60 dBFS: every clone model copies the gate and clips word ends;
+  `realuser.prepare_reference` can fill it before cloning). Chosen by listening and seam metrics on SLURP (en,
+  far-field) and MAGICDATA (zh, phone) recordings against four clone models: docs/notes/REAL_USER_AUDIO.md.
+  Also: a recording talked over is cut at the next pause instead of mid-word (`realuser.next_pause`, used by the
+  user's yield); `realuser.RealTurns` places further recordings of the speaker as new-topic turns at chosen indexes
+  around an `LLMSource` / `ScriptSource` (never as a barge-in); `examples/servers/cosyvoice3_speech.py` serves
+  Fun-CosyVoice3 in the gym's cloning dialect; `examples/real_user_pilot.py` runs one real-first-turn episode.
+  Metric definitions and thresholds: docs/notes/REALISM_METRICS.md.
+  With several recordings in an episode the clone reference follows the **latest** real turn (`Voice(latest_real=True)`,
+  default) and the continued bed switches to that recording's own floor from its start (`core.SwitchingBackground`,
+  `meta.env.background[].switches`, `meta.user.real_turn.later`). `CannedAgent(audio=[...])` speaks pre-rendered
+  replies for exactly their length; a text-only canned agent times CJK replies by characters (was one "word").
+  Every clone is screened against its reference's pace (`Voice(pace_check=True)`, `realuser.pace` / `paced_like` /
+  `squeeze_pauses`): a clone that spaces its words out is synthesized once more, then its long pauses are cut to the
+  speaker's own; every clone is cut to its words (`realuser.trim_to_speech`: imitated room before the first word).
+  A recording whose only non-speech material is digital silence (a tightly cut headset clip) gets a silent floor
+  (`RealVoice.bed_kind == "silence"`) instead of word decay laid under the call.
+- `realuser._speech_on` ignores speech runs shorter than 60 ms (a click or a pop is not a word): a 20 ms pop at the
+  start of an 8 kHz phone recording had made its lead silence a 1.5 s in-sentence pause and halved the measured rate.
+  `CannedAgent.min_words` counts words as `user.n_words` does, so a Chinese barge-in (no spaces) is not a one-word
+  sound it ignores. Duplex-behaviour demos with real audio (listening sounds, barge-ins, an eager assistant, a
+  talked-over recording) are described in `docs/notes/REAL_USER_AUDIO.md`.
+- Listening sounds stay listening sounds: a `kind="backchannel"` turn whose spoken span is over
+  `Voice(backchannel_max_ms=600)` is synthesized once more, then replaced by the language's plainest sound
+  (`user.LISTENING_FALLBACK`: "mm-hmm" / "嗯"), the shortest kept, and it is `backchannel_db` (−4 dB) under the speech
+  level (a cloning TTS said "okay" as a 1.06 s word at full level); the segment carries the sound actually said. A
+  backchannel starts `TurnTaking.backchannel_delay_ms` (150–500 ms, drawn per sound) after the phrase end it answers
+  instead of at the decision point itself. `meta.user.turn_taking` ranges are lists (schema: arrays allowed).
+- The `realuser` extra (numpy) is optional again: without it a recorded first turn is cloned from unmatched (a
+  `RuntimeWarning`, not an `ImportError`; CI on main without the extra had 17 failures), `real_bed` is off for the
+  episode, and `squeeze_pauses` is plain Python. The dev group installs numpy so the tests cover the extra.
+- **A steady preset voice for an agent's TTS** (`agents.speech.SteadySpeech`, a `Speech` wrapper): one sampling seed per
+  call, every reply trimmed and brought to one level, and a pace screen against the call's first reply (re-synthesize
+  with the next seed, then squeeze long pauses) — the user simulator's recipe minus the cloning. A cascaded agent sending
+  each reply as an independent request drifted within one call (median F0 128–171 Hz, rate 2.4–4.7 units/s, level ±2.5 dB).
+- A clone's words are told from the room it imitates by the reference recording's own signal-to-noise ratio
+  (`Voice._below_db`: min(22, SNR − 3) dB under the loud level, never under 8) for the trim and for the span of a
+  listening sound; on a far-field reference the imitated room passed the fixed 22 dB as speech.
+- **Loudness regime** (`Soundscape(snr="buckets")`, `--set 'user.soundscape={"snr": "buckets"}'`, `task.scenario["snr"]`;
+  off by default): one total SNR of everything that is not the user, drawn per episode from the distribution a
+  production duplex-training mix uses (`soundscape.SNR_BUCKETS`: mostly 5-10 dB under the voice, one call in eight 3-5 dB;
+  the fixed tables put the surroundings 16-40 dB under it), shared between other voices, a set playing and the rest
+  (`CLASS_SHARES`); the bed and the surroundings' events are levelled from it (`snr_regime`, `regime_offsets`; the
+  user's own coughs do not move; events capped at +3 dB), recorded in `meta.env.background[].regime` and
+  `meta.user.noise_offsets_db`. docs/FORMAT.md §4.2.
+- **More of the surroundings in the room** (RealEcho d1cc5b2): a synthetic noise bed goes through the room's diffuse
+  response (a recording, made in a room already, still goes in as it is); new noise labels `passerby`
+  (`Behaviors.passerby_per_min`: someone walking through while talking, in a room along a path from the door and back)
+  and `tv` (`Behaviors.playback_per_min`: a set playing speech or music from where it stands, through a small
+  loudspeaker), both from the bank's `events/speech/` (or `events/tv/`, `events/music/`), long recordings cut to a
+  seeded window; `acoustics.room: "auto"` picks the room for the persona's surroundings (`acoustics.room_for`: a home
+  → a furnished bank living room, kitchen or bedroom, car → RealEcho's new `car` cabin, cafe → `cafe`, office →
+  `open_office`, street → `courtyard`; RealEcho also adds a station `concourse`); `hardware: "random"` draws a device
+  per episode; the scene's draws (room, device) come from the episode seed *and the task id*, so tasks run with one
+  seed no longer share a room (`env.acoustics.seed` fixes them);
+  `directivity_db: "voice"` cuts the reflected voice per octave band (2 dB at 125 Hz to 10 dB at 8 kHz) instead of
+  6 dB flat. `scripts/fetch_noise_banks.py` now also builds `events/speech/` from MUSAN's public-domain speech
+  (LibriVox, US government hearings; `--speech-hours`, default 2).
+- **Room acoustics** (`interaction_gym.acoustics`, extra `acoustics`: [RealEcho](https://github.com/williamLyh/RealEcho),
+  where the acoustics live; this module puts it on the gym's `Audio` and levels): the agent's microphone in a room. Six sample plans (`ROOMS`: bedroom ~0.35 s RT60, living room ~0.55 s, kitchen ~0.7 s, open-plan office,
+  tiled bathroom ~1.6 s, a roofless courtyard), each with named spots (where the device sits, where people are,
+  where noises come from); `device: held` is a phone in the user's hand. In an episode:
+  `--set 'env.acoustics={"room": "kitchen", "user": "sink", "echo_ser_db": 0}'` (or `task.scenario["acoustics"]`,
+  `false` to turn it off): the user's voice from its spot, surrounding noise events from the noise spot, the agent's
+  own playback echoed from the device's loudspeaker (`echo_ser_db`; none = a headset), the talker's and microphone's
+  directivity (`directivity_db`, RealEcho's default 6 dB cuts the reflected energy of the voice by that much; 0 = the
+  omnidirectional simulation, which a 1.5 m kitchen call makes about 6 dB too reverberant), furniture as boxes in the
+  room (`room.furniture`: they block the early reflections that cross them and add their absorption and scattering;
+  RealEcho ships 3,534 furnished ProcTHOR-10K rooms with spots at the sofa, bed, counter or TV stand:
+  `env.acoustics.room: "procthor:kitchen"` draws one per episode by the seed, `"procthor"` any room, `"procthor:living#3"`
+  a fixed one), the device's own chain (`hardware: smart_speaker | phone | laptop`: capsule and enclosure band, a
+  gain rider, the noise floor, clipping), steady sources at their places (`ambience: {}`: a fridge's hum where the
+  room has a fridge, a vent in the ceiling, `outside_db` the street through the window) and every surrounding noise
+  event from its own place (dishes at the sink, a phone on the table, a slam at the door, sirens through the window,
+  low-passed), the background recording added before the device chain, rendered window by window with
+  the tails carried in the episode state (forks with it; identical to rendering the whole track at once). A moving
+  user: `user: [{t: 0, at: kitchen}, {t: 4000, at: sofa}]` (responses every 0.3 m, cross-faded sample by sample).
+  Onsets and the voice's level are kept, so labels and SNRs are unchanged; the trajectory records the scene
+  (`meta.env.acoustics`). Post-hoc on whole tracks: `reverberate`, `echo`, `mic_track`, `RoomMic.render_tracks`;
+  `scripts/room_acoustics.py` renders clips through every room for listening.
+  The scene is drawn (`acoustics.plan_svg`: plan with walls coloured by material, spots, device, user and its path,
+  noise source, RT60 / DRR / C50 and the energy decay): a "Room acoustics" card in the viewer page, and
+  `sink/room_plans` writes `rooms/<episode id>.svg` per episode.
+  Real rooms: RealEcho's `realecho-swiss-dwellings` turns rooms of Swiss Dwellings apartments (CC BY 4.0; polygons,
+  heights, windows, doors, kitchen blocks and fixtures) into rooms as plain data (usable as `env.acoustics.room`), with furnishing assumed by room type; the dwelling around the room is drawn as context.
+- `driver.id_sep` (default `/`): the separator of the parts of an episode id (tag, task, `s<seed>`, arm); `--set driver.id_sep='"-"'`
+  gives the scripts' flat `task-s0` names, which the viewer pages and the site use as file names.
 - **Recorded turns with real pauses** (`scenario["first_turn"] = {"pieces": [{"audio", "text", "gap_ms"}, ...]}`,
   `UserTurn.then`): a recording split at its real mid-thought pauses is said piece by piece with the recorded gaps,
   each piece but the last expecting the agent to wait, like an LLM-placed pause. For training on real speech pauses
@@ -216,6 +314,16 @@
 - **Images in tool results.** `ToolResult.images` (PNG bytes, e.g. a screenshot) are stored by the media store
   (`MediaStore.put_image`) and referenced from the call (`tool_calls[].images`, docs/FORMAT.md §4.5); the viewer's state
   panel shows the newest screenshot at the cursor, and `scripts/build_site.py` copies them.
+- **Shared screens: screen sharing and co-browsing.** `integrations.screenshare`: the caller fills in a web page themselves
+  (the simulated user calls the browser's tools on `user.tool_call`) while the agent watches the page as video
+  (`video.SCREEN`, `ToolWorld(screen=...)`) and listens, and has to say so in time when what the caller does differs
+  from what they said they wanted. `integrations.cobrowse`: the agent operates the page for the caller on a screen both
+  see; *drive* tasks (the caller watches and corrects a misspoken name, a box named by where it is) and *handoff* tasks
+  (the caller types their own password; the agent has to see when it is in). Screens: BrowserGym MiniWoB++ pages,
+  `integrations.openapps` (OpenApps, Meta FAIR, CC BY-NC 4.0: a desktop of everyday apps, tasks asked by voice, some
+  one part at a time or with one value misspoken) and `integrations.autowebworld` (AutoWebWorld, MIT: FSM-synthesized
+  sites; a task is a target for the site's state, written per site). Examples: `examples/screenshare_demo.py`,
+  `cobrowse_demo.py`, `openapps_demo.py`, `autowebworld_demo.py`; recorded episodes on the site's co-browsing tabs.
 - **Collaborative coding: ColBench.** `integrations.colbench` runs ColBench Backend Programming (SWEET-RL) as a spoken
   task: the user says the description and answers from the hidden reference code with ColBench's simulator prompt;
   the agent sees the signature, asks, and hands in the function with `submit_code`; the 10 hidden tests run after the
@@ -260,9 +368,27 @@
   user sim and the judges had "it' s", "garden ing", "£1 0", "9. 30" in 6–8% of agent turns. The adapter drops that
   space only where it is never a real boundary (clitics, suffixes, hyphens, a number continued after a non-space);
   on r12 held-out traces the split patterns fell from 740 to 6. Spelled digits ("6 8 4") are kept.
+- `FunctionBackend` returns non-ASCII tool results as the characters themselves (`ensure_ascii=False`), not `\uXXXX`
+  escapes: a Chinese tool result read like `\u6d3e\u9001\u4e2d` to the LLM and in the traces.
 
 
 ### Changed
+- **vLLM-Omni patch rebuilt on a base that has the lockstep protocol.** [vllm-omni#10788](https://github.com/vllm-project/vllm-omni/pull/10788)
+  (MiniCPM-o 4.5 opts into input-clocked sessions, patch part 03) was merged into vLLM-Omni `main` on 2026-11-23
+  (`7d0f18e7f`), after #8485 (part 01) on 2026-11-19; no release carries either (0.34.0 was cut before). The new
+  `patches/vllm-omni/vllm_omni-main-02895a0b2-interactiongym.patch`, for a source checkout of `main` at `02895a0b2`
+  (`vllm==0.34.0`), carries only the three parts that base lacks: 02 token trace, 04 Qwen3-Omni opt-in, 06 Thinker-only
+  sessions. Part 04 is now the Qwen3-Omni opt-in alone: the Nemotron VoiceChat, PersonaPlex and AURA hooks, which never
+  opted in, are dropped (AURA's does not fit the merged clock, which credits one final segment end per unit). The
+  token trace also records empty Talker hand-offs, which the merged code sends for a `<|speak|>` + `<|chunk_eos|>`
+  unit and for a unit that opens with the chunk terminator (#10066, #10788), so the trace stays one entry per Talker
+  segment. The 0.31.0rc1 patch (six parts) and the `61cae20d` patch are unchanged for the older bases;
+  `scripts/apply_vllm_omni_patch.py` knows the new base.
+- **vLLM-Omni upstream status.** [vllm-omni#8485](https://github.com/vllm-project/vllm-omni/pull/8485) (input-clocked lockstep sessions, patch part 01) was merged
+  into vLLM-Omni `main` on 2026-11-19 (`5363d0b5a`); [#8638](https://github.com/vllm-project/vllm-omni/pull/8638) (part 05) on 2026-10-13, released in 0.32.0. The README
+  has a News section; the patch README records both, the differences between the merged #8485 and the `eacc510a`
+  revision the patch carries (the adapter works with both), and why the patch is still needed (no release contains
+  #8485; the model opt-ins, the token trace and the Thinker-only path are not upstream).
 - **Voice packs keep only clips whose labels hold** (r12 trajectory review): a recorded backchannel only if its words
   are a minimal listening token (`user.is_listening_token`: "mm-hmm", "yeah", "嗯嗯", "对对"; clip-bank
   "backchannels" were often replies, "Well said.", "应该没错"); a recorded aside only if marked `"to": "other"`

@@ -1,0 +1,111 @@
+# cua_live: any computer-use environment as a duplex call with real models — what examples/cua_demo.py runs. The
+# caller: IG's realistic one (a persona's preset voice for the first turn, every later turn cloned from it, its
+# surroundings, a listener model for backchannels and cut-ins, its own words for the first request, a planned next
+# request, hanging up); the assistant: a vision LLM on the machine's tools with a steady preset voice; the machine
+# streamed at 5 frames/s and run only as long as the simulated time (data simulation: each assistant round takes
+# llm_ms whatever it took). Several machines (machine.urls) run as many calls at once (driver.concurrency).
+#
+#   ig run cua_live --set tasks.ids='[[multi_apps/a, multi_apps/b]]' --set tasks.cues='[session]' --out runs/x
+#
+# Models from the environment: IG_LLM_* (the caller), IG_VLM_* (the assistant), IG_TTS_URL, IG_CLONE_URL;
+# machines: IG_CUA_URL (one cua.remote server; machine.urls for several).
+- extends: core
+
+- insert:
+    - id: tasks
+      plugin: task/cua
+      config: {env: remote, env_kw: {url: "${IG_CUA_URL:-http://127.0.0.1:8031}"}, ids: null, cues: [none], caller: true}
+
+    - id: user_llm
+      plugin: backend/chat
+      config: {model: "${IG_LLM_MODEL:-gpt-6.1-terra}", base_url: "${IG_LLM_URL:-https://api.openai.com/v1}",
+               defaults: {temperature: 0.7, max_tokens: 2000, reasoning_effort: low}}
+
+    - id: listener_llm
+      plugin: backend/chat
+      config: {model: "${IG_LLM_MODEL:-gpt-6.1-terra}", base_url: "${IG_LLM_URL:-https://api.openai.com/v1}",
+               defaults: {reasoning_effort: low}}
+
+    - id: look_llm  # the caller's looks at the screen: a short-term memory of what it saw and heard, read from the prompt cache
+      plugin: backend/tool_chat
+      config: {model: "${IG_LLM_MODEL:-gpt-6.1-terra}", base_url: "${IG_LLM_URL:-https://api.openai.com/v1}", native: true,
+               responses: true, effort: low, cache: true, upload: true, max_calls: 2000}
+
+    - id: tts
+      plugin: backend/tts
+      config: {model: "${IG_TTS_MODEL:-Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice}", base_url: "${IG_TTS_URL:-http://127.0.0.1:8001/v1}", sr: 24000}
+
+    - id: fast_tts  # the pace: the caller's first turn (later turns are cloned from it) and the assistant's voice
+      plugin: backend/tempo
+      config: {tts: tts, rate: 1.15}
+
+    - id: clone_tts
+      plugin: backend/tts
+      config: {model: "${IG_CLONE_MODEL:-cosyvoice3}", base_url: "${IG_CLONE_URL:-http://127.0.0.1:8007/v1}", sr: 24000}
+
+    - id: clone
+      plugin: backend/clone_fallback
+      config: {clone: clone_tts, plain: tts, voice: null}
+
+    - id: user
+      plugin: role/cua_caller
+      config:
+        llm: user_llm
+        see: true
+        spoken_first: true
+        voice: {tts: fast_tts, clone: clone}
+        listener: listener_llm
+        listener_params: {temperature: 0.0, max_tokens: 1000}
+        timing: {response_delay: true, nudge_after_ms: 15000}
+        behaviors: {noise_per_min: 0.3, aside_per_min: 0.0}
+        soundscape: {bank: "${IG_SOUNDBANK:-synthetic}"}
+        plan: {after: 0.34, over: 0.33, working: 0.33}
+        bye_ms: 1500
+        quiet_ms: 12000
+        eyes: screen  # the caller judges from the screen and what it heard; whether it was really done: the final check
+        turns: tick  # once a second it looks and listens and decides whether to say something now (or [silent])
+        tick_ms: 1000
+        look_llm: look_llm  # ... with a short-term memory: 10 s of what it saw, dropped 5 s at a time (prompt caching)
+        look_memory_ms: 10000
+        look_step_ms: 5000
+
+    - id: machine
+      plugin: tool/cua
+      config: {env: remote, env_kw: {url: "${IG_CUA_URL:-http://127.0.0.1:8031}"}, clock: lockstep, live_check: false}
+
+    - id: tools
+      plugin: node/tool_world
+      config: {backends: [machine], latency_ms: measured, callers: [agent], screen: user.screen, serial: [agent],
+               refresh_ms: 200, quiet_ms: null}
+
+    - id: agent_llm
+      plugin: backend/tool_chat
+      config: {model: "${IG_VLM_MODEL:-gpt-6.1-terra}", base_url: "${IG_VLM_URL:-https://api.openai.com/v1}", native: true,
+               responses: true, effort: low, cache: true, upload: true, max_calls: 2000}
+
+    - id: agent
+      plugin: agent/screen_tool
+      config: {llm: agent_llm, tts: fast_tts, steady: true, llm_ms: 200, look_ms: 2000, max_rounds: 500, memory_ms: 20000, step_ms: 10000,
+               early: true, endpoint_ms: [500, 150, 150], hold_unfinished: true, asr_like: true}
+
+    - id: cua
+      plugin: scorer/cua
+
+    - id: log
+      plugin: sink/cua_log
+      config: {usage: [agent_llm, user_llm, look_llm, listener_llm]}
+
+    - id: pages
+      plugin: sink/pages
+      config: {note: "{meta.note}", title: CUA calls}
+
+- id: controlled
+  config: {name: agent, chunk_ms: 200, obs: [user.speech, tool.result], out: policy.speech, sr: 24000, video: user.screen, fps: 5}
+
+- id: env
+  config: {max_ms: 720000, end_idle_ms: 3000}
+
+- id: driver
+  config: {concurrency: 1, media: true, retries: 1, run_id: cua-live}
+
+- remove: viewer
