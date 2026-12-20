@@ -5,7 +5,7 @@ of a CUA call without a model (like ``agent/tau_oracle``). It reads the task (an
 from __future__ import annotations
 
 from ..core import Chunk, Frame, Segment
-from ..tools import CALL, ToolCall
+from ..tools import CALL, ToolCall, ToolResult
 from .adapter import CUAEnv, Obs, TaskSpec
 
 
@@ -47,4 +47,49 @@ class ScriptedAgent:
                 out.append(Frame(self.spec.out, t, Segment(f"a{self.n}", t, 1200, arg)))
             else:
                 out.append(Frame(CALL["agent"], t, ToolCall(f"c{self.n}", name, arg)))
+        return out
+
+
+class ReactiveAgent:
+    """Plays an adapter's own ``policy(spec, text, memo)`` from the machine's screens — the model-free baseline of a
+    real-time task (``catch``), as ``ScriptedAgent`` is of a form-filling one. It watches from the caller's first words;
+    every decision reads the text of the last tool result and lands ``think_ms`` of simulated time after that result
+    arrived, so it acts on what it saw ``think_ms`` ago (0: a model whose thinking does not cost simulated time — IG's
+    data mode; a model's real round time: eval mode)."""
+
+    def __init__(self, spec, env: CUAEnv, task, think_ms: int = 0, start_ms: int = 300):
+        self.spec, self.env, self.think_ms, self.start_ms = spec, env, think_ms, start_ms
+        self.task_spec = TaskSpec.from_dict(task.scenario["steps"][0]["spec"])
+        self.started, self.pending, self.ready_at, self.text, self.memo = False, None, None, "", {}
+        self.n, self.trace, self.done, self.answered = 0, [], False, False
+
+    def describe(self) -> dict:
+        return {"name": f"reactive policy (the adapter's own), {self.think_ms} ms per decision", "kind": "text", "model": None}
+
+    async def act(self, t, obs):
+        out = []
+        for f in obs:
+            if isinstance(f.data, Chunk) and not self.started:  # it watches from the caller's first words
+                self.started, self.ready_at = True, t + self.start_ms
+            if isinstance(f.data, Chunk) and f.data.last and not self.answered:
+                self.answered = True
+                self.n += 1
+                out.append(Frame(self.spec.out, t, Segment(f"a{self.n}", t, 700, "Ready.")))
+            elif isinstance(f.data, ToolResult) and f.data.id == self.pending:
+                self.pending, self.text, self.ready_at = None, f.data.content, t + self.think_ms
+        if self.done or not self.started or self.pending is not None or self.ready_at is None or t < self.ready_at:
+            return out
+        acts = self.env.policy(self.task_spec, self.text, self.memo)
+        if not acts:
+            self.done = True
+        for name, args in acts:
+            self.n += 1
+            self.trace.append({"t": t, "call": name, "args": args})
+            if name == "say":
+                out.append(Frame(self.spec.out, t, Segment(f"a{self.n}", t, 900, args)))
+                self.ready_at = t + 1000
+            else:
+                self.pending = f"c{self.n}"
+                out.append(Frame(CALL["agent"], t, ToolCall(self.pending, name, args)))
+                break
         return out

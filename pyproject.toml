@@ -34,6 +34,7 @@ acoustics = ["realecho"]
 # realuser: a recorded first turn in a simulated episode (interaction_gym.realuser: the real turn's colour, level and
 # noise floor carried into the cloned turns); numpy only
 realuser = ["numpy"]
+world = ["mujoco", "numpy"]  # the MuJoCo robot worlds: world.mjview, cua adapter catch (also needs the Panda model, IG_PANDA_DIR)
 
 [dependency-groups]
 dev = ["pytest>=8", "jsonschema>=4", "interaction-gym-fdbench", "websockets>=13.0", "numpy"]  # the tests cover the FD-Bench loaders, the websocket clients (agent proxy, vLLM-Omni) and the realuser extra (numpy) too

@@ -3,6 +3,12 @@
 ## [Unreleased]
 
 ### Added
+- **A real-time embodied task through the CUA plumbing** (`cua/adapters/catch.py`, bundle `cua_catch`,
+  `examples/catch_demo.py`, extra `world`): a MuJoCo Panda with a basket catches balls a person throws at it (lob,
+  fast, the named colour of two, both of two). The machine's clock is exact under `pause` / `resume`, so lockstep runs
+  the world only as long as the simulated time: in data mode the world is frozen while the assistant thinks, in eval
+  mode the ball flies meanwhile. `agent/cua_reactive` (`cua.ReactiveAgent`) plays an adapter's own `policy` with a
+  fixed `think_ms` per decision: the model-free baseline. Details and results: `docs/notes/CUA_DUPLEX.md`.
 - **Robot world, setting A of [docs/WORLDSIM.md](docs/WORLDSIM.md)** (`interaction_gym.world`, bundles `robot_voice`,
   `robot_voice_vlm`, `robot_voice_ab`): an off-camera user voice-commands a robot arm at a table. `node/robot_world`
   runs a kinematic tabletop scene (pure Python, forkable), offers the skills as tools (`pick`, `place`, `put`,

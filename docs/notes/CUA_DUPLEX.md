@@ -61,6 +61,7 @@ work dir), then `--url` with all of them. The models' and TTS's waits overlap; t
 | `androidworld` | Mac, AVD Pixel 6 API 33 arm64, `remote` :8030 | 116 | none: 116; misspoke: 14; withheld: 16; staged: any pair of different apps | live: slip variant judged by AndroidWorld's own `is_successful` on the emulator (saving the misspoken contact → slip 1, true 0; fixing → true 1); ~0.9 s per check |
 | `osworld` | Isambard, ARM image under qemu+KVM (pausable: QMP), `remote` :8031 | 368 | none: 368; misspoke: 6; withheld: 6 (most checks compare to a gold *file*: no slot) | VM boot ~25 s on a GH200 node; live: writing the misspoken `editor.wordWrapColumn` 60 in the guest → slip 1, true 0; 50 → true 1; final check (with postconfig) 1 |
 | `workarena` | — | — | — | not started: needs a ServiceNow developer instance (the user registers it) |
+| `catch` | in-process, MuJoCo (pausable: exact) | 4 | none; misspoke: `catch_color` | tests (`tests/test_catch.py`, 7) incl. calls in both clock modes; see below |
 
 ## Clocks: the live machine vs. the simulated call
 
@@ -91,6 +92,45 @@ could not be held back (checks need the machine running; a machine without `paus
   lockstep only waits for it to catch up; `ahead_ms` shows the rest.
 - OSWorld: QMP `stop` / `cont` on the qemu VM (`-qmp unix:<work>/qmp.sock`), 2 ms for both. A true freeze: guest
   uptime +0.01 s over a 5.01 s pause (KVM on GH200; QEMU's `kvm-adjvtime` holds the virtual counter while stopped).
+
+## A real-time embodied task: `catch` (2026-12-20)
+
+The CUA plumbing with a physical world: a Franka Panda on a pedestal holds a basket; a person 3 m in front throws
+tennis balls (`cua/adapters/catch.py`, bundle `cua_catch`, demo `examples/catch_demo.py`). Balls fly, bounce and roll in
+MuJoCo; the arm follows the basket's set point with a Panda's speed and acceleration (DLS inverse kinematics, joint
+speed limits); a ball is caught when it rests in the basket. Actions: `move_basket(x, y, z)` (returns at once),
+`wait(ms)`, `hold()`; the screen is the robot's head camera plus, by default, a tracker's readout of the balls as text
+(`perception="state"`, the counterpart of an accessibility tree; `"none"`: pixels only).
+
+**The machine's clock is exact.** Physics is stepped lazily to the machine's running time, and whatever the adapter
+does itself (stepping, rendering) is `held_ms`, so `pause` / `resume` freeze it completely and lockstep keeps the ball
+on the simulated time to a few ms (`max_ahead_ms` ≤ 5 in every call). So the two IG modes become two tasks:
+
+- `data` (the assistant may stop simulated time; `agent.llm_ms: 0` / `agent/cua_reactive think_ms: 0`): the world is
+  frozen while it thinks — catching is a reasoning problem about a paused world;
+- `eval` (`llm_ms: "measured"`, or a fixed `think_ms`): the ball flies while it thinks.
+
+Tasks: `catch_lob` (~0.9 s flight), `catch_fast` (~0.6 s), `catch_color` (red and blue, catch the one named: a colour
+slot, so `misspoke` works and the checker judges the variant), `catch_two` (two balls 1.6 s apart, both). Throws are
+seeded (`throws()`), aimed 15–35 cm sideways from the rest point, released at `throw_at_ms` (default 8000, after the
+caller's request) after a visible 0.6 s wind-up.
+
+The model-free baseline `agent/cua_reactive` plays the adapter's `policy` (ballistic intercept from the readout), each
+decision landing `think_ms` after the observation it read. Stepped by hand (10 seeds per task):
+
+| think | lob | fast | colour | two |
+|---|---|---|---|---|
+| 0 | 10/10 | 9/10 | 10/10 | 9/10 |
+| 0.5 s | 9/10 | 1/10 | 10/10 | 3/10 |
+| 1.0 s | 0/10 | 0/10 | 0/10 | 0/10 |
+
+The oracle's misses at 0 are physical (a fast throw beyond the arm's reach in time; the second ball knocking the first
+out), left in rather than tuned away. Gotchas: a MuJoCo `Renderer` must be closed on the thread that made it (the
+machine's): collected on another thread, CGL's `make_current` hangs the process; conda's ffmpeg has no libx264
+(`_encoder` picks VideoToolbox / OpenH264); a lob over ~1.1 s peaks near 3 m, out of the head camera's view.
+
+Not yet: a vision LLM in the loop (`agent/screen_tool` on the head camera, `llm_ms` 0 vs measured; text readout and
+pixels only), the caller saying "now!" at the release (a sound cue), and a moving thrower.
 
 ## Gotchas
 
