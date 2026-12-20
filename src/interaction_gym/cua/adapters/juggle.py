@@ -546,13 +546,16 @@ class JuggleEnv(CUAEnv):
                     h.arms[hand].target = h.np.array(got)
             elif name != "wait":
                 err = f"unknown action {name}"
+        ms = 0.0  # (a command is immediate; the picture's rendering is the simulator's time, not the world's)
         if name == "wait":
             try:
                 ms = _clamp(float(args.get("ms", 200)), 0, 1000)
             except (TypeError, ValueError):
-                ms = 200
+                ms = 200.0
             time.sleep(ms / 1000)
-        return self._obs(h, err)
+        obs = self._obs(h, err)
+        obs.ms = ms  # (the action's duration on the machine: tool_world's latency_ms "measured" takes it as is)
+        return obs
 
     def observe(self, h):
         return self._obs(h)

@@ -1,8 +1,9 @@
 # cua_juggle: two robot arms juggling a two- or three-ball cascade (MuJoCo, cua/adapters/juggle.py), through the CUA
 # plumbing. A sustained real-time task: a throw is due every ~0.3 s, each timed to the ball coming down. The machine
 # runs in lockstep with the simulated time; the agent's rounds are 10 ms chunks (at 40 ms a round, even a paused
-# world is too coarse for the throws' timing), and a command takes no simulated time (``latency_ms: 0``: a robot's
-# command is immediate; rendering the camera's picture, 15-30 ms of wall time, is the simulator's, not the world's):
+# world is too coarse for the throws' timing); an action takes the simulated time the adapter says it took (a command
+# none, wait(ms) its ms; rendering the camera's picture is the simulator's time, not the world's). The caller hangs up
+# 1.5 s after the run has ended (every catch made, or a drop):
 #
 #   ig run cua_juggle --out runs/juggle_pause                             # think_ms 0: the world stops while it thinks
 #   ig run cua_juggle --set agent.think_ms=100 --out runs/juggle_live      # 0.1 s a decision, the balls flying meanwhile
@@ -20,7 +21,7 @@
 
     - id: user
       plugin: role/cua_caller
-      config: {llm: user_llm}
+      config: {llm: user_llm, end_on_ended_ms: 1500}
 
     - id: machine
       plugin: tool/cua
@@ -28,7 +29,7 @@
 
     - id: tools
       plugin: node/tool_world
-      config: {backends: [machine], latency_ms: 0, callers: [agent], screen: user.screen, serial: [agent],
+      config: {backends: [machine], latency_ms: measured, callers: [agent], screen: user.screen, serial: [agent],
                refresh_ms: 200, quiet_ms: null}
 
     - id: agent

@@ -279,7 +279,9 @@ class CUACaller(oa.AppUser):
     The caller hangs up (``st["hung_up"]``: the time; ``Env`` ends the call there): ``bye_ms`` after the last words
     once they have said goodbye and the agent's answer, if any, has ended; or, with every request asked, after
     ``quiet_ms`` in which nobody spoke and the agent did nothing on the screen (done, or given up on) — never while an
-    action of the agent's is still under way (typing a long text, say: they see it at work). None: never.
+    action of the agent's is still under way (typing a long text, say: they see it at work). None: never. And,
+    with ``end_on_ended_ms``, that long after the machine says the task has ended (``Obs.ended``: a game won or lost,
+    say), whatever was said.
 
     ``eyes``: "check" (``CheckEyes``: the checker's verdicts, which the backend must make during the call) or "screen"
     (``ScreenEyes``: the caller LLM looks at the screen — when the screen has changed or someone has spoken since its
@@ -299,8 +301,9 @@ class CUACaller(oa.AppUser):
 
     def __init__(self, *args, wait_ms: int = 30_000, lag_ms: int = 10_000, bye_ms: int | None = None, quiet_ms: int | None = None,
                  eyes: str = "check", look_ms: int = 3000, look_llm=None, look_memory_ms: int = 20_000, look_step_ms: int = 5000,
-                 turns: str = "events", tick_ms: int = 1000, **kw):
+                 turns: str = "events", tick_ms: int = 1000, end_on_ended_ms: int | None = None, **kw):
         super().__init__(*args, **kw)
+        self.end_on_ended_ms = end_on_ended_ms
         assert eyes in ("check", "screen"), eyes
         self.wait_ms, self.lag_ms, self.bye_ms, self.quiet_ms, self.look_ms = wait_ms, lag_ms, bye_ms, quiet_ms, look_ms
         self.look_llm, self.look_memory_ms, self.look_step_ms = look_llm, look_memory_ms, look_step_ms
@@ -340,6 +343,10 @@ class CUACaller(oa.AppUser):
                 work.discard(f.data.id)
                 c["acted_t"] = max(c.get("acted_t") or 0, f.t)
         inbox = [f for f in inbox if f.stream not in (CALL["agent"], RESULT["agent"])]
+        for f in inbox:  # (the machine's own state comes with its pictures, whatever eyes the caller judges with)
+            view = getattr(f.data, "view", None) if f.stream == self.screen else None
+            if view and view.get("ended") and c.get("ended_t") is None:
+                c["ended_t"] = f.t
         look = None
         if self.eyes is ScreenEyes:
             for f in inbox:
@@ -367,6 +374,8 @@ class CUACaller(oa.AppUser):
         c = st["co"]
         said = [x for x in (*st["mine"].values(), *st["agent"].values()) if getattr(x, "kind", None) is None]  # (its own sounds aside)
         last = max((x.end for x in said), default=0)
+        if self.end_on_ended_ms is not None and c.get("ended_t") is not None:
+            return c["ended_t"] + self.end_on_ended_ms
         if self.bye_ms is not None and st["done"] and not st["pending"]:
             return last + self.bye_ms  # (after its goodbye, and after an answer of the agent's still playing)
         if self.quiet_ms is not None and all(s["asked"] for s in c["steps"]) and not self._waiting(c, t) and not c.get("working"):

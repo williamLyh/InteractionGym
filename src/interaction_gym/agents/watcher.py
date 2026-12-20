@@ -331,9 +331,9 @@ class ScreenToolAgent:
             return out
         if kind == "glance":
             text = re.sub(rf"\b{SILENT}\b", "", text, flags=re.I).strip()
+            self.msgs.append({"role": "user", "content": "(Your screen changed: the caller did something on the page.)"})
         if self.quiet and r["tool_calls"]:  # working: only what is meant for the caller is said (the rest stays in its history)
             text = quiet(text)
-            self.msgs.append({"role": "user", "content": "(Your screen changed: the caller did something on the page.)"})
         audio = await self.tts.synth(text, self.voice, None, language=self.language) if text and self.tts is not None else None
         took = round((time.monotonic() - t0) * 1000)
         self.trace.append({"t": t, "kind": kind, "frame_t": self.frame_t, "frames": shown, "said": text or None, "calls": [c["name"] for c in r["tool_calls"]],

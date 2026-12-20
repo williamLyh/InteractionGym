@@ -106,6 +106,7 @@ class CuaCallerConfig:
     lag_ms: int = 10_000  # a step not shown done may be the check lagging this long after the agent spoke
     bye_ms: int | None = None  # hangs up this long after the last words once they have said goodbye (None: never)
     quiet_ms: int | None = None  # hangs up after this long with nobody speaking or acting, every request asked
+    end_on_ended_ms: int | None = None  # hangs up this long after the machine says the task has ended (needs tool/cua live_check)
     eyes: str = "screen"  # "screen": judges from the screen's picture and what it heard, as a person would (cua.ScreenEyes);
     # "check": the checker's verdicts (needs tool/cua live_check)
     look_ms: int = 3000  # eyes: screen — looks at most this often, when the screen changed or someone spoke
@@ -145,7 +146,7 @@ def cua_caller(ctx, cfg: CuaCallerConfig):
                              notice_ms=cfg.notice_ms, think_ms=cfg.think_ms, idle_ms=cfg.idle_ms, lag_ms=cfg.lag_ms, plan=plan,
                              bye_ms=cfg.bye_ms, quiet_ms=cfg.quiet_ms, eyes=cfg.eyes, look_ms=cfg.look_ms,
                              look_llm=ctx[cfg.look_llm] if cfg.look_llm else None, look_memory_ms=cfg.look_memory_ms, look_step_ms=cfg.look_step_ms,
-                             turns=cfg.turns, tick_ms=cfg.tick_ms,
+                             turns=cfg.turns, tick_ms=cfg.tick_ms, end_on_ended_ms=cfg.end_on_ended_ms,
                              **({"soundscape": scape} if scape else {}), **kw)
     return make
 
