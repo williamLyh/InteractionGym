@@ -51,7 +51,7 @@ build-backend = "hatchling.build"
 packages = ["src/interaction_gym"]
 
 [tool.hatch.build.targets.sdist]
-exclude = ["extras/"]  # the CC BY-NC FD-Bench component is distributed separately (extras/fdbench)
+exclude = ["extras/", "patches/opentyrian-stepio/"]  # the CC BY-NC FD-Bench component is distributed separately (extras/fdbench); the GPL OpenTyrian patch is not part of the package
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

@@ -1,0 +1,49 @@
+# cua_tyrian: Tyrian (OpenTyrian, a 1995 vertical-scrolling pixel shooter; cua/adapters/tyrian.py) through the CUA
+# plumbing. The caller asks for points, or to stay alive with the armor above half, or to get through the level; the
+# agent holds a stick. The game runs in lockstep with the simulated time at its own 34.8 frames a second, so how long
+# the assistant takes to decide is how many frames go by with the stick as it left it. The caller hangs up 1.5 s after
+# the machine says the task has ended (goal met, armor below half in a survive task, shot down, level done):
+#
+#   ig run cua_tyrian --out runs/tyrian_pause                             # think_ms 0: the game stops while it thinks
+#   ig run cua_tyrian --set agent.think_ms=1000 --out runs/tyrian_live     # 1 s a decision, the game running meanwhile
+#
+# Needs the patched OpenTyrian and the Tyrian 2.1 data (patches/opentyrian-stepio): IG_OPENTYRIAN, IG_TYRIAN_DATA;
+# machine.env_kw.record_dir writes an mp4 per call.
+- extends: core
+
+- insert:
+    - id: tasks
+      plugin: task/cua
+      config: {env: tyrian, ids: [tyrian_score, tyrian_survive], cues: [none], seeds: [0]}
+
+    - id: user_llm
+      plugin: backend/cua_rule_caller
+
+    - id: user
+      plugin: role/cua_caller
+      config: {llm: user_llm, end_on_ended_ms: 1500}
+
+    - id: machine
+      plugin: tool/cua
+      config: {env: tyrian, clock: lockstep}
+
+    - id: tools
+      plugin: node/tool_world
+      config: {backends: [machine], latency_ms: measured, callers: [agent], screen: user.screen, serial: [agent],
+               refresh_ms: 200, quiet_ms: null}
+
+    - id: agent
+      plugin: agent/cua_reactive
+      config: {env: tyrian, think_ms: 0, start: request}
+
+    - id: cua
+      plugin: scorer/cua
+
+- id: controlled
+  config: {name: agent, chunk_ms: 40, obs: [user.speech, user.screen, tool.result], out: policy.speech}
+
+- id: env
+  config: {max_ms: 90000, end_idle_ms: 3000}
+
+- id: driver
+  config: {concurrency: 1, media: false, run_id: cua-tyrian}
