@@ -3,8 +3,10 @@ CUA environment.
 
 The game runs as a subprocess, patched to be driven one frame at a time over pipes (``patches/opentyrian-stepio``:
 ``STEP <frames> <keys> <screen>`` in, a JSON line of state and optionally the 320×200 screen out; nothing runs between
-commands). The agent holds a stick: ``stick(move, fire)`` is held until the next call (eight directions or none; fire
-held is the ship's own auto-fire), ``wait(ms)`` lets the game run and shows it again. It sees the screen scaled 2×
+commands). The agent holds a stick: ``stick(move, fire, ms)`` holds it (eight directions or none; fire held is the ship's own
+auto-fire) and lets the game run ``ms`` (default 250) before showing it again, as a player commits to a move — the
+stick stays as it is after that, until the next call; ``wait(ms)`` lets the game run and shows it again. (A stick
+that took no game time let a paused model change direction every frame: the ship jittered in place, 2026-12-20.) It sees the screen scaled 2×
 (640×400) and a readout: score, armor and shield, the ship, the enemy shots near it (where, and which way they go) and
 the enemies, in the picture's pixels.
 
@@ -56,9 +58,16 @@ TASKS = {f"tyrian_{g}": g for g in GOALS}
 
 INSTRUCTIONS = (
     "You fly the ship in Tyrian, a vertical-scrolling shooter: enemies come down the screen and shoot at you. "
-    "stick(move, fire) sets what you hold until your next call: move is none, up, down, left, right, up-left, up-right, "
-    "down-left or down-right, fire true or false (held fire keeps shooting); it returns at once and the game goes on "
-    "with the stick held. wait(ms) lets the game run that long (up to 1000 ms) and shows it again. The picture is the "
+    "stick(move, fire, ms) holds the stick that way for ms milliseconds (50 to 1000, default 250) and then shows the "
+    "game again; you keep holding it until your next call. move is none, up, down, left, right, up-left, up-right, "
+    "down-left or down-right; fire true or false (held fire keeps shooting). wait(ms) lets the game run that long (up "
+    "to 1000 ms) with the stick as it is and shows it again. The ship crosses the screen in about a second. Enemies "
+    "come from the top: a pilot stays in the lower part of the screen, under the enemies, and moves up only to dodge "
+    "or to grab a pickup. Your gun fires straight up: to hit an enemy, get under it (the same x). Flying into an enemy "
+    "or its shots costs shield, then armor; the ship is lost when a hit is bigger than the armor left (at armor 0 it "
+    "still flies). Pickups (power-ups) make your gun stronger; in this arcade mode a lost ship comes back with the gun "
+    "one level weaker while you have spare ships (the readout counts them), and the game is over when there are none. "
+    "The picture is the "
     "game's screen, 640×400; the playfield is its left 528 pixels, the right is the status panel. The readout gives the "
     "score, your armor and shield (the shield takes hits first and recharges; at armor 0 the ship is lost), your ship, "
     "the enemy shots near you with the way they are going, and the enemies, in the picture's pixels (x right, y down). "
@@ -100,7 +109,7 @@ class _Game(_Machine):
         self.frame, self.t = 0, 0.0
         self.start_score = self.st["player"]["score"]
         self.armor_max = self.st["player"]["armor_max"]
-        self.done_at, self.failed_at, self.hits = None, None, 0
+        self.done_at, self.failed_at, self.hits, self.lost = None, None, 0, 0
         self.screen = None
         self.frames, self.record, self.renderer = [], record, None
         self.log: list[dict] = []
@@ -149,6 +158,9 @@ class _Game(_Machine):
                 self.log.append({"t": round(self.t, 3), "event": "hit", "armor": p["armor"], "shield": p["shield"]})
             if self.record and self.screen is not None and self.frame % REC_EVERY == 0:
                 self.frames.append(zlib.compress(self.screen, 1))
+            if p["lives"] < before["lives"]:  # (arcade mode: the front gun's power doubles as the lives)
+                self.lost += 1
+                self.log.append({"t": round(self.t, 3), "event": "ship lost", "spare": p["lives"] - 1})
             if self.st["ended"]:
                 self.log.append({"t": round(self.t, 3), "event": "level done" if self.st["ended"] == 1 else "shot down"})
             if self.done_at is None and all(met(self, s) for s in self.specs):
@@ -192,7 +204,7 @@ class _Game(_Machine):
         p = self.st["player"]
         stick = self.move + (", fire held" if self.fire else "")
         lines = [f"t = {self.t:.2f} s. Score {self.score()}. Armor {p['armor']}/{p['armor_max']}, shield {p['shield']}/{p['shield_max']}. "
-                 f"Front gun power {p['front_power']}. Stick: {stick}."
+                 f"Front gun power {p['front_power']}, spare ships {max(0, p['lives'] - 1)}. Stick: {stick}."
                  + (" LEVEL DONE." if self.st["ended"] == 1 else " SHOT DOWN." if self.st["ended"] == 2 or not p["alive"] else "")]
         if perception == "none":
             return lines[0]
@@ -262,8 +274,10 @@ class TyrianEnv(CUAEnv):
     coords = "pixels"
 
     def __init__(self, bin: str | None = None, data: str | None = None, difficulty: int = 2, perception: str = "state",
-                 record_dir: str | None = None, numbers: dict | None = None):
-        """``difficulty``: the game's own (1 easy, 2 normal, 3 hard). ``numbers``: ``{task_id: n}``."""
+                 record_dir: str | None = None, numbers: dict | None = None, hold_ms: int = 250):
+        """``difficulty``: the game's own (1 easy, 2 normal, 3 hard). ``numbers``: ``{task_id: n}``. ``hold_ms``: a
+        stick call's default hold."""
+        self.hold_ms = hold_ms
         self.bin = bin or os.environ.get("IG_OPENTYRIAN", "opentyrian")
         self.data = data or os.environ.get("IG_TYRIAN_DATA", "")
         self.difficulty, self.perception, self.record_dir = difficulty, perception, record_dir
@@ -282,7 +296,9 @@ class TyrianEnv(CUAEnv):
         if "n" not in spec.config:
             return []
         n = spec.config["n"]
-        return [Slot(("n",), str(n), "number", [n * 2, n + 10] if spec.config["goal"] == "survive" else [n * 2, n // 2],
+        # only larger numbers: score and time only go up, so a smaller one is met on the way to the true one, and a
+        # caller watching the checker took "750 met" for the agent stopping short (2026-12-20, "it stopped at 750")
+        return [Slot(("n",), str(n), "number", [n * 2, n + 10] if spec.config["goal"] == "survive" else [n * 2, n + 500],
                      "a certain number of")]
 
     def instruction_for(self, spec, changes):
@@ -294,8 +310,9 @@ class TyrianEnv(CUAEnv):
         return _Game(self.bin, self.data, specs, seed, self.difficulty, bool(self.record_dir))
 
     def tools(self):
-        return [ToolSpec("stick", "Hold the stick this way (and fire, or not) until the next call; returns at once.",
-                         {"type": "object", "properties": {"move": {"type": "string", "enum": list(MOVES)}, "fire": {"type": "boolean"}},
+        return [ToolSpec("stick", "Hold the stick this way (and fire, or not) for ms milliseconds, then look; it stays held after.",
+                         {"type": "object", "properties": {"move": {"type": "string", "enum": list(MOVES)}, "fire": {"type": "boolean"},
+                                                           "ms": {"type": "number", "description": "how long to hold before looking again (50-1000)"}},
                           "required": ["move", "fire"]}),
                 ToolSpec("wait", "Let the game run this many milliseconds (up to 1000), then look.",
                          {"type": "object", "properties": {"ms": {"type": "number"}}, "required": ["ms"]})]
@@ -309,6 +326,12 @@ class TyrianEnv(CUAEnv):
                     err, move = f"move must be one of {', '.join(MOVES)}", "none"
                 h.move, h.fire = move, bool(args.get("fire", False))
                 h.log.append({"t": round(h.t, 3), "event": "stick", "move": h.move, "fire": h.fire})
+            import time
+            try:
+                ms = min(max(float(args.get("ms", self.hold_ms)), 50.0), 1000.0)
+            except (TypeError, ValueError):
+                ms = float(self.hold_ms)
+            time.sleep(ms / 1000)  # (the machine runs meanwhile, the stick held: the backend measures the action's time)
         elif name == "wait":
             import time
             try:
@@ -351,7 +374,7 @@ class TyrianEnv(CUAEnv):
             d = Path(self.record_dir)
             d.mkdir(parents=True, exist_ok=True)
             h.video(d / f"{h.name}.mp4")
-            (d / f"{h.name}.json").write_text(json.dumps({"score": h.score(), "hits": h.hits, "player": h.st["player"], "ended": h.st["ended"],
+            (d / f"{h.name}.json").write_text(json.dumps({"score": h.score(), "hits": h.hits, "lost": h.lost, "player": h.st["player"], "ended": h.st["ended"],
                                                           "t_end": round(h.t, 3), "done_at": h.done_at, "failed_at": h.failed_at,
                                                           "log": h.log}, indent=1))
 
@@ -398,4 +421,4 @@ class TyrianEnv(CUAEnv):
         if memo.get("stick") == want:
             return [("wait", {"ms": 0})]
         memo["stick"] = want
-        return [("stick", {"move": move, "fire": True})]
+        return [("stick", {"move": move, "fire": True, "ms": 100})]
