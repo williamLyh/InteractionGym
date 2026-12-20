@@ -634,6 +634,7 @@ LIVE_ON_TOY = """
 - id: user
   config: {llm: user_llm, voice: {tts: fast_tts, clone: clone}, timing: {respond_after_ms: 600}, bye_ms: 1500, quiet_ms: 12000}
 - remove: agent_llm
+- remove: look_llm
 - {id: controlled, config: {video: null}}
 """
 
@@ -685,3 +686,39 @@ def test_osworld_checks_run_the_machine_only_while_reading_from_it(monkeypatch):
     assert state[0] == "paused" and seen == [("10.0.0.5:5000", "run"), ("huggingface.co", "paused")]
     restore()
     assert state[0] == "run" and requests.Session.request is fake and 100 <= env.held_ms(h) < 250
+
+
+def test_caller_looks_keep_a_memory_that_grows_at_its_end():
+    """CUACaller(look_llm=...): each look adds what was heard since and the screen now to one history, its question
+    last; pictures go look_step_ms at a time once older than look_memory_ms; between steps a look's history starts
+    with the whole last one (read from the prompt cache)."""
+    import asyncio
+    import copy
+    import json
+
+    from interaction_gym.cua.caller import CUACaller
+
+    class Look:
+        def __init__(self):
+            self.calls = []
+
+        async def complete(self, msgs, tools, **kw):
+            self.calls.append(copy.deepcopy(msgs))
+            return {"content": '[{"n": 1, "status": "not_yet", "note": ""}]', "tool_calls": [], "usage": {"input": 1}}
+
+    caller = CUACaller.__new__(CUACaller)
+    caller.look_llm, caller.look_memory_ms, caller.look_step_ms = Look(), 4000, 2000
+    c = {}
+    for k in range(10):  # a look a second
+        c["png"] = f"screen {k}".encode()
+        asyncio.run(caller._look_with_memory(c, k * 1000, [f"Assistant: line {k}"] if k % 3 == 0 else [], "1. a contact"))
+    calls = caller.look_llm.calls
+    times = lambda msgs: [p["text"] for m in msgs for p in (m["content"] if isinstance(m["content"], list) else []) if p.get("text", "").startswith("[screen")]
+    assert times(calls[-1]) == [f"[screen at {x}.0 s]" for x in (4, 5, 6, 7, 8, 9)]  # (cut at 4 s: 9 s - 4 s, a step of 2 s)
+    assert "line 0" in json.dumps(calls[-1]) and "line 9" in json.dumps(calls[-1])  # (what was said stays)
+    assert all("You have asked for" in m[-1]["content"] for m in calls)
+    for k in range(1, 10):
+        prev, now = calls[k - 1][:-1], calls[k][:-1]
+        same = (k * 1000 - 4000) // 2000 == ((k - 1) * 1000 - 4000) // 2000
+        assert (now[:len(prev)] == prev) == (same or k < 5), k
+    assert len(c["look_usage"]) == 10

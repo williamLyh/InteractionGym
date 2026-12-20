@@ -108,9 +108,13 @@ class CuaCallerConfig:
     eyes: str = "screen"  # "screen": judges from the screen's picture and what it heard, as a person would (cua.ScreenEyes);
     # "check": the checker's verdicts (needs tool/cua live_check)
     look_ms: int = 3000  # eyes: screen — looks at most this often, when the screen changed or someone spoke
+    look_llm: str | None = None  # eyes: screen — row id of a backend/tool_chat for the looks, with a short-term memory of
+    # what it saw and heard (look_memory_ms, dropped look_step_ms at a time; prompt caching); None: each look alone, on llm
+    look_memory_ms: int = 20_000
+    look_step_ms: int = 5000
 
 
-@plugin("role", "cua_caller", config=CuaCallerConfig, refs={"llm": (), "listener": (), **VOICE_REFS})
+@plugin("role", "cua_caller", config=CuaCallerConfig, refs={"llm": (), "listener": (), "look_llm": (), **VOICE_REFS})
 def cua_caller(ctx, cfg: CuaCallerConfig):
     """The caller watching the machine (``cua.CUACaller``): asks, corrects what it sees wrong, asks for the
     next step of a staged call, changes their mind when the session plans it, hangs up; per episode."""
@@ -135,7 +139,9 @@ def cua_caller(ctx, cfg: CuaCallerConfig):
         scape = Soundscape(**cfg.soundscape) if cfg.soundscape is not None else None
         return cua.CUACaller(cua.CUASource(llm, see=cfg.see, spoken_first=cfg.spoken_first), voice=voice, timing=tt,
                              notice_ms=cfg.notice_ms, think_ms=cfg.think_ms, idle_ms=cfg.idle_ms, lag_ms=cfg.lag_ms, plan=plan,
-                             bye_ms=cfg.bye_ms, quiet_ms=cfg.quiet_ms, eyes=cfg.eyes, look_ms=cfg.look_ms, **({"soundscape": scape} if scape else {}), **kw)
+                             bye_ms=cfg.bye_ms, quiet_ms=cfg.quiet_ms, eyes=cfg.eyes, look_ms=cfg.look_ms,
+                             look_llm=ctx[cfg.look_llm] if cfg.look_llm else None, look_memory_ms=cfg.look_memory_ms, look_step_ms=cfg.look_step_ms,
+                             **({"soundscape": scape} if scape else {}), **kw)
     return make
 
 

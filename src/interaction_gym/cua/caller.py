@@ -18,6 +18,7 @@ from __future__ import annotations
 import json
 import re
 
+from ..agents.memory import Pictures, cutoff
 from ..integrations import cobrowse as co
 from ..integrations import openapps as oa
 from ..tools import CALL, RESULT
@@ -113,6 +114,18 @@ LOOK = ("You are on a phone call with an assistant who is using your computer fo
         "screen says otherwise)\n- wrong: the screen shows it done differently from what you want (another value, "
         "name or place)\n- not_yet: not done yet, or still under way\n\nReply with JSON only: "
         '[{{"n": 1, "status": "done" | "wrong" | "not_yet", "note": "what you see, a few words"}}, ...]')
+
+
+# the looks with a memory (CUACaller(look_llm=...)): what it saw and heard, in order, then the question
+LOOK_SYSTEM = ("You are on a phone call with an assistant who is using your computer for you; you watch its screen, shared "
+               "on the call. Below, in order: the screen each time you looked at it (each picture followed by its time) and "
+               "what was said in between (You: / Assistant:). Only the last few seconds of pictures are kept.")
+LOOK_ASK = ("You have asked for:\n{asked}\n\nFor each request, say how it looks to you now, from the latest screen and what "
+            "you have heard — you see only the screen, not inside files or anything off it: what the screen cannot show, you "
+            "take the assistant's word for, unless the screen says otherwise.\n- done: it looks done as you want it (or the "
+            "assistant said so and nothing on the screen says otherwise)\n- wrong: the screen shows it done differently "
+            "from what you want (another value, name or place)\n- not_yet: not done yet, or still under way\n\nReply with "
+            'JSON only: [{{"n": 1, "status": "done" | "wrong" | "not_yet", "note": "what you see, a few words"}}, ...]')
 
 
 class ScreenEyes:
@@ -246,15 +259,20 @@ class CUACaller(oa.AppUser):
 
     ``eyes``: "check" (``CheckEyes``: the checker's verdicts, which the backend must make during the call) or "screen"
     (``ScreenEyes``: the caller LLM looks at the screen — when the screen has changed or someone has spoken since its
-    last look, at most every ``look_ms``)."""
+    last look, at most every ``look_ms``). ``look_llm`` (a ``ToolChat``, ideally with ``cache`` and ``upload``): the
+    looks keep a short-term memory (``agents.memory``) — every picture it looked at and every line heard, in order,
+    pictures kept ``look_memory_ms`` and dropped ``look_step_ms`` at a time — so a look reads the last one from the
+    prompt cache; without it each look is alone (one picture, the last lines heard) on the caller's LLM."""
 
     eyes = CheckEyes
 
     def __init__(self, *args, wait_ms: int = 30_000, lag_ms: int = 10_000, bye_ms: int | None = None, quiet_ms: int | None = None,
-                 eyes: str = "check", look_ms: int = 3000, **kw):
+                 eyes: str = "check", look_ms: int = 3000, look_llm=None, look_memory_ms: int = 20_000, look_step_ms: int = 5000,
+                 **kw):
         super().__init__(*args, **kw)
         assert eyes in ("check", "screen"), eyes
         self.wait_ms, self.lag_ms, self.bye_ms, self.quiet_ms, self.look_ms = wait_ms, lag_ms, bye_ms, quiet_ms, look_ms
+        self.look_llm, self.look_memory_ms, self.look_step_ms = look_llm, look_memory_ms, look_step_ms
         if eyes == "screen":
             self.eyes = ScreenEyes
         self.reads = self.reads + (CALL["agent"], RESULT["agent"])  # (only to see when the agent is at work on the screen)
@@ -329,14 +347,19 @@ class CUACaller(oa.AppUser):
         c["look_t"], c["looked"] = t, seen
         asked = [(k, s) for k, s in enumerate(c["steps"]) if s["asked"]]
         mine = {x.id for x in st["mine"].values()}
-        heard = "\n".join(("You: " if x.id in mine else "Assistant: ") + words(x) for x in lines[-8:]) or "(nothing yet)"
-        prompt = LOOK.format(asked="\n".join(f"{n}. {s['want']}" for n, (_, s) in enumerate(asked, 1)), heard=heard)
-        import base64
-        msg = [{"role": "user", "content": [{"type": "image_url", "image_url": {"url": "data:image/png;base64," + base64.b64encode(c["png"]).decode()}},
-                                            {"type": "text", "text": prompt}]}]
-        llm = getattr(self.source.llm, "inner", self.source.llm)  # (not one of the call's lines: kept off its record)
+        said = lambda x: ("You: " if x.id in mine else "Assistant: ") + words(x)  # noqa: E731
+        wants = "\n".join(f"{n}. {s['want']}" for n, (_, s) in enumerate(asked, 1))
         try:
-            raw = await llm.chat(msg)
+            if self.look_llm is not None:
+                raw = await self._look_with_memory(c, t, [said(x) for x in lines if x.id not in c.setdefault("heard_ids", set())], wants)
+                c["heard_ids"] |= {x.id for x in lines}
+            else:
+                heard = "\n".join(said(x) for x in lines[-8:]) or "(nothing yet)"
+                import base64
+                msg = [{"role": "user", "content": [{"type": "image_url", "image_url": {"url": "data:image/png;base64," + base64.b64encode(c["png"]).decode()}},
+                                                    {"type": "text", "text": LOOK.format(asked=wants, heard=heard)}]}]
+                llm = getattr(self.source.llm, "inner", self.source.llm)  # (not one of the call's lines: kept off its record)
+                raw = await llm.chat(msg)
             got = {int(r["n"]): r for r in json.loads(raw[raw.index("["): raw.rindex("]") + 1])}
         except Exception:  # noqa: BLE001 — (no answer, or not JSON: the last look stands)
             return None
@@ -351,6 +374,23 @@ class CUACaller(oa.AppUser):
         c.setdefault("looks", []).append({"t": t, "steps": rows})
         self._see(c, t, {"steps": rows, "ended": False, "looked": True})
         return None
+
+    async def _look_with_memory(self, c, t, new_lines: list[str], wants: str) -> str:
+        """One look in the looks' conversation: the lines heard since the last look and the screen now join its history
+        (for good), its question last; its answer joins the history too."""
+        if "eye" not in c:
+            c["eye"] = {"pics": Pictures(self.look_llm), "hist": [{"role": "system", "content": LOOK_SYSTEM}]}
+        eye = c["eye"]
+        msg = await eye["pics"].message([(t, c["png"])])
+        if new_lines:
+            msg["content"] = [{"type": "text", "text": "\n".join(new_lines)}] + msg["content"]
+        eye["hist"].append(msg)
+        msgs, eye["hist"] = eye["pics"].render(eye["hist"], cutoff(t, self.look_memory_ms, self.look_step_ms))
+        r = await self.look_llm.complete(msgs + [{"role": "user", "content": LOOK_ASK.format(asked=wants)}], [])
+        if r.get("usage"):
+            c.setdefault("look_usage", []).append(r["usage"])
+        eye["hist"].append({"role": "assistant", "content": r["content"] or "[]"})
+        return r["content"] or ""
 
     def _see(self, c, t, view):
         if self.eyes is ScreenEyes:  # (only its own looks: the checker's view, if the backend makes one, is not seen)

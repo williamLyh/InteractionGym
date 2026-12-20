@@ -1711,6 +1711,7 @@ class UserSim(Node):
             st["done"] = True
             return [], None
         if not turn.text and turn.audio is None and not turn.dur:  # nothing sayable came back: stay quiet, try again later
+            self._chose_quiet(st, t)
             return [], t + st["timing"].nudge_after_ms
         frame = await self._emit(st, t0, turn, sid=f"u{st['uid']}")
         seg = frame.data
@@ -1728,6 +1729,12 @@ class UserSim(Node):
             st["done"] = True
             return [frame], None
         return [frame], (seg.t0 if t0 > t else seg.end)
+
+    @staticmethod
+    def _chose_quiet(st, t: int) -> None:
+        """The user decided to say nothing: it holds until someone speaks again (``_react``)."""
+        st["quiet"] = (len(st["mine"]) + len(st["agent"]), t)
+        st["log"]["quiet_choices"] = st["log"].get("quiet_choices", 0) + 1
 
     async def _one_take(self, st, first: UserTurn, rest: list) -> tuple[UserTurn, list]:
         """With ``Behaviors.pause_one_take``: the pieces of one turn (``first`` and the ``rest`` of ``(turn, gap)``)
@@ -1865,6 +1872,14 @@ class UserSim(Node):
 
         if agent_speaking:
             return await self._while_other_talks(st, t, agent, agent.end)
+        q = st.get("quiet")
+        if q is not None and q[0] == len(st["mine"]) + len(st["agent"]):  # it chose to say nothing and nobody has spoken since:
+            # not asked again at every wake (a frame of the screen, a tool result) but once the nudge time is up
+            due = q[1] + st.get("nudge_ms", tt.nudge_after_ms)
+            if t < due:
+                return [], due
+            st.pop("quiet")
+            return await self._speak(st, t, t)
 
         agent_end = max((s.end for s in st["agent"].values() if s.t0 <= t), default=None)
         my_end = mine.end if mine is not None else None
@@ -1879,6 +1894,9 @@ class UserSim(Node):
                 if turn is None:
                     st["done"] = True
                     return [], None
+                if not turn.text and turn.audio is None and not turn.dur:  # nothing to say to that
+                    self._chose_quiet(st, t)
+                    return [], t + st.get("nudge_ms", tt.nudge_after_ms)
                 t0 = agent_end + self._delay(st, turn)
                 if t0 <= t:
                     return await self._speak(st, t, t, turn)

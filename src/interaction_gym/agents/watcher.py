@@ -3,9 +3,7 @@
 
 from __future__ import annotations
 
-import asyncio
 import base64
-import hashlib
 import json
 import random
 import re
@@ -15,6 +13,7 @@ from ..core import AgentSpec, Chunk, Frame, Segment
 from ..tools import CALL, ToolCall, ToolResult
 from ..video import SCREEN, VideoFrame
 from .cascaded import speakable
+from .memory import Pictures, cutoff
 
 SILENT = "SILENT"
 LOOK = ("(Your view of the caller's screen has changed: the image above is what it shows now. If something on it needs the "
@@ -226,7 +225,7 @@ class ScreenToolAgent:
                  rules: str = RULES, memory_ms: int | None = None, step_ms: int = 5000):
         self.rules = rules
         self.memory_ms, self.step_ms = memory_ms, step_ms
-        self.files: dict[str, str] = {}  # picture (sha1) -> uploaded file id
+        self.pictures = Pictures(llm)
         self.shown_t = -1  # the newest picture in the history
         self.spec, self.llm, self.llm_ms, self.look_ms, self.max_rounds = spec, llm, llm_ms, look_ms, max_rounds
         self.quiet = quiet
@@ -408,7 +407,7 @@ class ScreenToolAgent:
         the current picture. With a memory: all of them still in it, or, with nothing new, the current picture again
         (as seen now) only once the history no longer holds it."""
         if self.memory_ms is not None:
-            cut = self._cutoff(t)
+            cut = cutoff(t, self.memory_ms, self.step_ms)
             frames = [(ft, fr) for ft, fr in self.unseen if ft >= cut]
             if not frames and self.frame is not None and self.shown_t < cut:
                 frames = [(t, self.frame)]
@@ -417,49 +416,18 @@ class ScreenToolAgent:
         self.unseen = []
         return frames
 
-    def _cutoff(self, t: int) -> int:
-        """The oldest time the memory holds at ``t``: it moves ``step_ms`` at a time and keeps at least ``memory_ms``."""
-        return (t - self.memory_ms) // self.step_ms * self.step_ms
-
     async def _prompt(self, kind: str, frames: list[tuple[int, VideoFrame]], t: int, note: str | None = None) -> list[dict]:
-        """This call's messages: with a memory, the frames join the history for good and the call's note follows it."""
+        """This call's messages: with a memory (``agents.memory``), the frames join the history for good and the
+        call's note follows it."""
         if self.memory_ms is None:
             return self._with_screen(kind, frames)
         if frames:
-            pics = await asyncio.gather(*(self._picture(fr.png) for _, fr in frames))
-            parts = [p for (ft, _), pic in zip(frames, pics) for p in ({**pic, "_t": ft}, {"type": "text", "text": f"[screen at {ft / 1000:.1f} s]", "_t": ft})]
-            self.msgs.append({"role": "user", "content": parts, "_frames": True})
+            self.msgs.append(await self.pictures.message([(ft, fr.png) for ft, fr in frames]))
             self.shown_t = max(ft for ft, _ in frames)
-        cut, msgs, live = self._cutoff(t), [], set()
-        kept = []
-        for m in self.msgs:
-            if m.get("_frames"):
-                parts = [p for p in m["content"] if p["_t"] >= cut]
-                if not parts:
-                    continue  # (out of the memory for good)
-                live |= {p["file_id"] for p in parts if p.get("type") == "image_file"}
-                msgs.append({"role": "user", "content": [{k: v for k, v in p.items() if k != "_t"} for p in parts]})
-            elif m.get("role") == "tool" and m.get("_t", cut) < cut:
-                msgs.append({"role": "tool", "tool_call_id": m["tool_call_id"], "content": "(an earlier page; dropped: see the newest screen)"})
-            else:
-                msgs.append({k: v for k, v in m.items() if not k.startswith("_")})
-            kept.append(m)
-        self.msgs = kept
-        for h, fid in [(h, fid) for h, fid in self.files.items() if fid not in live]:
-            del self.files[h]
-            asyncio.ensure_future(self.llm.delete(fid))
+        msgs, self.msgs = self.pictures.render(self.msgs, cutoff(t, self.memory_ms, self.step_ms))
         if note is None:
             note = MEMORY + (" " + GLANCE_STREAM if kind == "glance" else "")
         return msgs + [{"role": "user", "content": note}]
-
-    async def _picture(self, png: bytes) -> dict:
-        """A picture part: by file id when the LLM uploads pictures, else inline."""
-        if not getattr(self.llm, "upload_images", False):
-            return _image(png)
-        h = hashlib.sha1(png).hexdigest()
-        if h not in self.files:
-            self.files[h] = await self.llm.upload(png)
-        return {"type": "image_file", "file_id": self.files[h]}
 
     def _with_screen(self, kind: str, frames: list[tuple[int, VideoFrame]]) -> list[dict]:
         """The history for this call, with the frames since the last call (and, for a glance, its question) last."""

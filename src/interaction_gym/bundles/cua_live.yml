@@ -26,6 +26,11 @@
       config: {model: "${IG_LLM_MODEL:-gpt-6.1-terra}", base_url: "${IG_LLM_URL:-https://api.openai.com/v1}",
                defaults: {reasoning_effort: low}}
 
+    - id: look_llm  # the caller's looks at the screen: a short-term memory of what it saw and heard, read from the prompt cache
+      plugin: backend/tool_chat
+      config: {model: "${IG_LLM_MODEL:-gpt-6.1-terra}", base_url: "${IG_LLM_URL:-https://api.openai.com/v1}", native: true,
+               responses: true, effort: low, cache: true, upload: true, max_calls: 2000}
+
     - id: tts
       plugin: backend/tts
       config: {model: "${IG_TTS_MODEL:-Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice}", base_url: "${IG_TTS_URL:-http://127.0.0.1:8001/v1}", sr: 24000}
@@ -58,7 +63,10 @@
         bye_ms: 1500
         quiet_ms: 12000
         eyes: screen  # the caller judges from the screen and what it heard; whether it was really done: the final check
-        look_ms: 3000
+        look_ms: 1000  # a look a second (when the screen changed or someone spoke), with 20 s of memory dropped 5 s at a time
+        look_llm: look_llm
+        look_memory_ms: 20000
+        look_step_ms: 5000
 
     - id: machine
       plugin: tool/cua
@@ -84,7 +92,7 @@
 
     - id: log
       plugin: sink/cua_log
-      config: {usage: [agent_llm, user_llm]}
+      config: {usage: [agent_llm, user_llm, look_llm, listener_llm]}
 
     - id: pages
       plugin: sink/pages

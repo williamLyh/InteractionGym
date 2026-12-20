@@ -72,7 +72,8 @@ def settings(a) -> list[str]:
     # the caller
     s.update({"user_llm.defaults": {"temperature": 0.7, "max_tokens": 2000, **({"reasoning_effort": a.user_effort} if a.user_effort else {})}
               if a.user_effort else {"temperature": 0.7, "max_tokens": 150},
-              "user.see": a.user_see, "user.spoken_first": a.spoken_first, "user.eyes": a.eyes, "machine.live_check": a.eyes == "check", "user.voice_packs": a.voice_packs,
+              "user.see": a.user_see, "user.spoken_first": a.spoken_first, "user.eyes": a.eyes, "user.look_ms": a.look_every_ms,
+              "user.look_llm": "look_llm" if a.look_memory_s > 0 else None, "user.look_memory_ms": round(a.look_memory_s * 1000), "machine.live_check": a.eyes == "check", "user.voice_packs": a.voice_packs,
               "user.plan": {k: float(v) for k, v in (x.split("=") for x in a.ask_plan.split(","))} if a.ask_plan else None,
               "user.bye_ms": round(a.bye_end_s * 1000) if a.bye_end_s is not None else None,
               "user.quiet_ms": round(a.idle_end_s * 1000) if a.idle_end_s else None})
@@ -127,6 +128,9 @@ def main(argv=None) -> int:
     ap.add_argument("--memory-s", type=float, default=20, help="the agent's short-term memory: every frame kept this long, "
                     "then dropped --memory-step-s at a time (prompt caching); 0: only the frames since its last call (--max-frames)")
     ap.add_argument("--memory-step-s", type=float, default=5)
+    ap.add_argument("--look-every-ms", type=int, default=1000, help="the caller looks at the screen at most this often (when it changed or someone spoke)")
+    ap.add_argument("--look-memory-s", type=float, default=20, help="the caller's looks remember this long (Responses API, cached); "
+                    "0: each look alone on the caller's LLM")
     ap.add_argument("--native", action="store_true", help="the VLM server parses tool calls itself")
     ap.add_argument("--vlm-responses", action="store_true", help="the agent on OpenAI's Responses API (IG_VLM_URL=https://api.openai.com/v1, "
                     "a model that takes function tools only there)")
