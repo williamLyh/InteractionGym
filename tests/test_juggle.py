@@ -28,7 +28,11 @@ def drive(env, spec, think_s: float, until_s: float = 15.0):
         h.step_to(t)
         if pending and t >= pending[0]:
             name, args = pending[1]
-            if name == "toss":
+            if name == "toss" and args.get("when") == "top":
+                h.armed[args["hand"]] = True
+            elif name == "catch":
+                h.auto[args["hand"]] = True
+            elif name == "toss":
                 h.toss(args["hand"])
             elif name == "feed":
                 h.feed()
@@ -36,7 +40,7 @@ def drive(env, spec, think_s: float, until_s: float = 15.0):
                 h.move(args["hand"], [args[k] for k in "xyz"])
             pending, busy = None, t
         if pending is None and t >= busy:
-            acts = [a for a in env.policy(spec, h.state_text("state"), memo) if a[0] in ("toss", "move_hand", "feed")]
+            acts = [a for a in env.policy(spec, h.state_text("state"), memo) if a[0] in ("toss", "move_hand", "feed", "catch")]
             if acts:
                 pending = (t + think_s, acts[0])
             else:
@@ -113,3 +117,16 @@ def test_a_call_in_lockstep(tmp_path, monkeypatch):
     ep = json.loads((tmp_path / "episodes.jsonl").read_text().splitlines()[0])
     assert ep["eval"]["reward"]["total"] == 1.0
     assert ep["meta"]["cua"]["clock"]["max_ahead_ms"] < 50
+
+
+@g1
+def test_with_the_bodys_primitives_a_tenth_of_a_second_a_decision_still_juggles():
+    env = JuggleEnv(robot="g1", model_dir=G1_DIR, primitives=True)
+    assert {"catch", "toss"} <= {t.name for t in env.tools()} and "primitives" in env.instructions_text
+    spec = env.load("juggle_three", 0)
+    h = drive(env, spec, 0.1)
+    assert env.check(h, spec) == 1.0 and h.catches >= 15
+    env.close(h)
+    h = drive(env, spec, 1.0)  # (a second a decision: the armed tosses come too late)
+    assert env.check(h, spec) == 0.0
+    env.close(h)

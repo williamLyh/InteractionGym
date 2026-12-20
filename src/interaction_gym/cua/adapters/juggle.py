@@ -108,6 +108,15 @@ def instructions(b) -> str:
              ly1=b.y_reach["left"][1], v=V_MAX)
 
 
+PRIMITIVES = (
+    " The robot also has two primitives of its own, which run at its control rate (every 10 ms) without you: "
+    "catch(hand) makes that hand catch on its own from then on (its cup goes under the next ball coming to it, and "
+    "takes a ball it caught to its throw point; move_hand on that hand stops it), and toss(hand, when=\"top\") arms a "
+    "throw that goes by itself once the ball is settled at the throw point and the ball coming to this hand is near "
+    "the top of its arc (or at once, with no ball coming). The readout says which hand catches on its own and which "
+    "toss is armed.")
+
+
 def other(hand: str) -> str:
     return "left" if hand == "right" else "right"
 
@@ -484,6 +493,9 @@ class _World(_Machine):
         self.t, self.catches, self.tosses, self.done_at = 0.0, 0, 0, None
         self.dropped: list[str] = []
         self.idle = {c: 0.0 for c in self.balls}
+        # the body's primitives: a hand that catches on its own (to the next ball coming, then the ball to its throw
+        # point), a toss armed to go when the ball coming to that hand is near the top of its arc
+        self.auto, self.armed, self.n = {p: False for p in HANDS}, {p: False for p in HANDS}, 0
         self.frames, self.record, self.next_frame, self.renderer = [], record, 0.0, None
         self.log: list[dict] = []
         self.start_clock()
@@ -590,9 +602,55 @@ class _World(_Machine):
                         self._drop(c)
             for p, a in self.arms.items():  # (a ball in the cup, caught or still landing: the cup carries it gently)
                 a.carrying = any(s["at"] in (p, "air") and self.inside(c, p) for c, s in self.state.items())
+            self.n += 1
+            if self.n % 5 == 0 and (any(self.auto.values()) or any(self.armed.values())):
+                self._reflexes()
             if self.record and self.t >= self.next_frame:
                 self.frames.append((round(self.t, 4), self.d.qpos.copy(), self.d.mocap_quat.copy()))
                 self.next_frame += 1.0 / FPS
+
+    def incoming(self, hand):
+        """The next ball coming down to this hand, from the tracker: (seconds until it is at the cup's rim, where)."""
+        np, b = self.np, self.body
+        best = None
+        for c, s in self.state.items():
+            if s["at"] != "air" or s["from"] == hand or (s["from"] == "feeder" and hand != "left"):
+                continue
+            p, v = self.ball(c)
+            zc = b.catch[hand][2] + AIM_UP
+            disc = v[2] * v[2] + 2 * G * (p[2] - zc)
+            if disc < 0:
+                continue
+            dt = (v[2] + math.sqrt(disc)) / G
+            if dt <= 0 or v[2] > 0 and p[2] < zc and abs(v[1]) < 0.05:
+                continue
+            if best is None or dt < best[0]:
+                best = (dt, np.array([p[0] + v[0] * dt, p[1] + v[1] * dt, b.catch[hand][2]]))
+        return best
+
+    def _reflexes(self):
+        np, b = self.np, self.body
+        for hand, a in self.arms.items():
+            if a.busy():
+                continue
+            held = [c for c, s in self.state.items() if s["at"] == hand]
+            inc = self.incoming(hand)
+            if self.auto[hand]:
+                if held:
+                    goal = b.throw[hand]
+                elif inc is not None:
+                    goal = inc[1] if inc[0] > 0.02 else a.target  # (about to land: the cup stays)
+                else:
+                    goal = b.catch[hand]
+                self.move(hand, list(goal))
+            if self.armed[hand] and held and self.resting(held[0], hand) and float(np.linalg.norm(a.sv)) < 0.05 \
+                    and float(np.linalg.norm(a.cup() - np.array(b.throw[hand]))) < 0.015:
+                lead = stroke_s(plan(hand, b.throw[hand], self.cfg["flight_s"], b.catch)[1])
+                quiet = not any(x["at"] == "air" for x in self.state.values()) and not any(x.busy() for x in self.arms.values())
+                if (inc is not None and inc[0] <= self.cfg["back_s"] + lead) or (inc is None and quiet):  # (with nothing
+                    # coming, only into a quiet air: one hand starts, the other then waits for that ball)
+                    self.armed[hand] = False
+                    self.toss(hand)
 
     def _drop(self, c):
         self.state[c] = {"at": "floor", "from": self.state[c]["from"]}
@@ -609,7 +667,8 @@ class _World(_Machine):
             lines.append(f"Hand {p}: cup at ({b[0]:.2f}, {b[1]:.2f}, {b[2]:.2f}) m"
                          + (", tossing" if a.busy() else ", still" if still else
                             f", moving toward ({a.target[0]:.2f}, {a.target[1]:.2f}, {a.target[2]:.2f})")
-                         + f"; holding: {', '.join(c + (' (settled)' if self.resting(c, p) else '') for c in held) or 'nothing'}.")
+                         + f"; holding: {', '.join(c + (' (settled)' if self.resting(c, p) else '') for c in held) or 'nothing'}."
+                         + (" It catches on its own." if self.auto[p] else "") + (" Its toss is armed." if self.armed[p] else ""))
         if self.feeder:
             fed = [c for c, s in self.state.items() if s["at"] == "feeder"]
             lines.append(f"Feeder: {'holding ' + fed[0] if fed else 'empty'}.")
@@ -631,12 +690,12 @@ class JuggleEnv(CUAEnv):
 
     @property
     def instructions_text(self):
-        return instructions(self.body)
+        return instructions(self.body) + (PRIMITIVES if self.primitives else "")
     coords = "metres"
 
     def __init__(self, robot: str = "g1", model_dir: str | None = None, panda_dir: str | None = None, perception: str = "state",
-                 record_dir: str | None = None, camera: str | None = None):
-        self.body = BODIES[robot]
+                 record_dir: str | None = None, camera: str | None = None, primitives: bool = False):
+        self.body, self.primitives = BODIES[robot], primitives
         self.dir = Path(model_dir or (panda_dir if robot == "panda" else None) or os.environ.get(self.body.model_env, ""))
         self.perception, self.record_dir, self.camera = perception, record_dir, camera or self.body.camera
 
@@ -659,22 +718,36 @@ class JuggleEnv(CUAEnv):
 
     def tools(self):
         num, hand = {"type": "number"}, {"type": "string", "enum": list(HANDS)}
-        return [ToolSpec("toss", "Throw the ball settled in this hand's still cup across to the other hand.",
-                         {"type": "object", "properties": {"hand": hand}, "required": ["hand"]}),
-                ToolSpec("move_hand", "Send this hand's cup (its bottom centre) to (x, y, z), metres; returns at once.",
-                         {"type": "object", "properties": {"hand": hand, "x": num, "y": num, "z": num}, "required": ["hand", "x", "y", "z"]}),
-                ToolSpec("feed", "Drop the third ball from the feeder above the left catch point.", {"type": "object", "properties": {}}),
-                ToolSpec("wait", "Let the world run this many milliseconds (up to 1000), then look.",
-                         {"type": "object", "properties": {"ms": num}, "required": ["ms"]})]
+        if self.primitives:
+            toss = [ToolSpec("toss", "Throw the ball settled in this hand's still cup across to the other hand: now, or (when: top) "
+                             "armed to go by itself once it is ready and the ball coming to this hand is near the top of its arc.",
+                             {"type": "object", "properties": {"hand": hand, "when": {"type": "string", "enum": ["now", "top"]}},
+                              "required": ["hand"]}),
+                    ToolSpec("catch", "This hand catches on its own from now on: its cup goes under the next ball coming to it, "
+                             "and takes a ball it caught to its throw point (until you move it yourself).",
+                             {"type": "object", "properties": {"hand": hand}, "required": ["hand"]})]
+        else:
+            toss = [ToolSpec("toss", "Throw the ball settled in this hand's still cup across to the other hand.",
+                             {"type": "object", "properties": {"hand": hand}, "required": ["hand"]})]
+        return toss + [
+            ToolSpec("move_hand", "Send this hand's cup (its bottom centre) to (x, y, z), metres; returns at once.",
+                     {"type": "object", "properties": {"hand": hand, "x": num, "y": num, "z": num}, "required": ["hand", "x", "y", "z"]}),
+            ToolSpec("feed", "Drop the third ball from the feeder above the left catch point.", {"type": "object", "properties": {}}),
+            ToolSpec("wait", "Let the world run this many milliseconds (up to 1000), then look.",
+                     {"type": "object", "properties": {"ms": num}, "required": ["ms"]})]
 
     def act(self, h: _World, name, args):
         err = ""
         hand = args.get("hand")
         with h.frozen():
-            if name in ("toss", "move_hand") and hand not in h.arms:
+            if name in ("toss", "move_hand", "catch") and hand not in h.arms:
                 err = f"{name} needs hand right or left"
+            elif name == "toss" and args.get("when") == "top" and self.primitives:
+                h.armed[hand] = True
             elif name == "toss":
                 err = h.toss(hand)
+            elif name == "catch" and self.primitives:
+                h.auto[hand] = True
             elif name == "feed":
                 err = h.feed() if h.feeder else "there is no feeder in this task"
             elif name == "move_hand":
@@ -683,6 +756,7 @@ class JuggleEnv(CUAEnv):
                 except (KeyError, TypeError, ValueError):
                     err = "move_hand needs numbers x, y, z"
                 else:
+                    h.auto[hand] = False  # (moved by hand: no longer on its own)
                     err = h.move(hand, want)
             elif name != "wait":
                 err = f"unknown action {name}"
@@ -743,6 +817,44 @@ class JuggleEnv(CUAEnv):
     # ---- a policy without a model (for agent/cua_reactive)
 
     def policy(self, spec: TaskSpec, text: str, memo: dict) -> list:
+        if self.primitives:
+            return self._policy_primitives(spec, text, memo)
+        return self._policy_moves(spec, text, memo)
+
+    def _policy_primitives(self, spec: TaskSpec, text: str, memo: dict) -> list:
+        """With the body's primitives: both hands catch on their own; a hand holding a ball arms its toss for the top of
+        the incoming arc (the right hand's first: it starts); the feeder's ball goes in once the left hand's toss is
+        armed, its ball settled at its throw point, and no ball is coming to it. One call per decision, as a model would make them."""
+        mt = re.search(r"t = ([\d.]+) s\. Catches: (\d+) of (\d+)", text)
+        if not mt:
+            return [("wait", {"ms": 0})]
+        if "on the floor" in text:
+            return []
+        caught = int(mt.group(2))
+        if caught >= spec.config["catches"]:
+            if not memo.get("said"):
+                memo["said"] = True
+                return [("say", f"That's {caught}.")]
+            return []
+        lines = {m.group(1): m.group(0) for m in re.finditer(r"Hand (\w+): [^\n]*", text)}
+        for hand in HANDS:
+            if hand in lines and "catches on its own" not in lines[hand]:
+                return [("catch", {"hand": hand})]
+        if not memo.get("started"):
+            memo["started"] = True
+            return [("toss", {"hand": "right", "when": "top"})]
+        for hand in HANDS:
+            ln = lines.get(hand, "")
+            if "holding: nothing" not in ln and "toss is armed" not in ln and ", tossing" not in ln:
+                memo["tossed"] = memo.get("tossed", 0) + 1
+                return [("toss", {"hand": hand, "when": "top"})]
+        left = lines.get("left", "")
+        if "Feeder: holding" in text and "toss is armed" in left and ", still" in left and "(settled)" in left \
+                and "thrown by right" not in text and memo.get("tossed", 0) >= 2:  # (the fed ball comes down as a thrown one would: the left hand's
+            return [("feed", {})]  # armed toss goes as it falls, and the hand is back to catch it)
+        return [("wait", {"ms": 0})]
+
+    def _policy_moves(self, spec: TaskSpec, text: str, memo: dict) -> list:
         """The cascade from the readout alone, timed as a juggler times it: a hand holding a settled ball in its
         still cup at its throw point tosses when the ball coming to it is near the top of its arc (``back_s`` before
         it lands); with no ball in the air the hands take turns. A hand holding a ball carries it to its throw
