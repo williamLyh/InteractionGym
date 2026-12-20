@@ -761,3 +761,31 @@ def test_tick_caller_runs_the_toy_phone(tmp_path, monkeypatch):
         assert len(looks) >= 3 and all(b["t"] - a["t"] >= 1000 for a, b in zip(looks, looks[1:]))  # (at most one a second)
     staged = next(e for e in eps if "staged" in e["meta"]["episode_id"])
     assert [a["stage"] for a in staged["meta"]["cua"]["asks"]] == [1]
+
+
+def test_tick_caller_holds_a_goodbye_until_the_plan_is_played_out(tmp_path, monkeypatch):
+    """A tick that says goodbye while a request is still to be asked (or the agent is at work) is not said: the
+    staged call still asks its second request and passes."""
+    import json
+
+    from interaction_gym.cua.caller import RuleCaller
+    from interaction_gym.plugins.cli import main
+
+    plain = RuleCaller.complete
+
+    async def eager(self, msgs, tools, **kw):  # (wants to hang up at every tick without a plan note)
+        r = await plain(self, msgs, tools, **kw)
+        out = json.loads(r["content"])
+        if isinstance(out, dict) and "Now ask the assistant" not in msgs[-1]["content"]:
+            out["say"] = "Thanks, bye! ###STOP###"
+        return {**r, "content": json.dumps(out)}
+
+    monkeypatch.setattr(RuleCaller, "complete", eager)
+    monkeypatch.setenv("IG_SOUNDBANK", "synthetic")
+    (tmp_path / "toy.yml").write_text(TICK_ON_TOY.replace("ids: [message, [add_contact, alarm]], cues: [none, staged]",
+                                                          "ids: [[add_contact, alarm]], cues: [staged]"))
+    assert main(["run", "cua_live", "--patch", str(tmp_path / "toy.yml"), "--set", "env.max_ms=120000", "--out", str(tmp_path / "run")]) in (0, None)
+    e = json.loads((tmp_path / "run" / "episodes.jsonl").read_text().splitlines()[0])
+    m = e["meta"]
+    assert [a["stage"] for a in m["cua"]["asks"]] == [1] and m["cua"]["success"]
+    assert any(x.get("held_bye") for x in m["cua"]["ticks"])

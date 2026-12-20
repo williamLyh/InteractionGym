@@ -454,6 +454,11 @@ class CUACaller(oa.AppUser):
             state = f'The assistant is talking right now; so far you have heard: "{agent.heard_text(t)}"'
         else:
             state = "Nobody is talking right now."
+        if c.get("working"):
+            state += " The assistant is still at work on the screen."
+        held = self._not_finished(st, t)
+        if held:
+            state += " You are not finished with this call yet: do not say goodbye."
         asked = [(k, s) for k, s in enumerate(c["steps"]) if s["asked"]]
         wants = "\n".join(f"{n}. {s['want']}" for n, (_, s) in enumerate(asked, 1))
         system = TICK_SYSTEM.format(persona=self.source.messages(st["task"], [])[0]["content"])
@@ -473,9 +478,23 @@ class CUACaller(oa.AppUser):
             c["raised"], c["notice_at"] = tuple(self.eyes.problems(c["steps"], c["view"])), None
         text = _spoken(say, keep_pauses=True)
         if STOP in say:
+            pending = any(r["status"] != "done" for s, r in zip(c["steps"], c["view"]["steps"]) if s["asked"])
+            if held or c.get("working") or pending:  # (a goodbye with the plan not played out, the agent still at work,
+                # or what it asked for not done as it sees it: not said)
+                c["ticks"][-1]["held_bye"] = True
+                return UserTurn("")
             text = text.replace(STOP, "").strip()
             return UserTurn(text, final=True, pause=_pause(say)) if _spoken(text) else None
         return UserTurn(text, pause=_pause(say))
+
+    def _not_finished(self, st, t) -> bool:
+        """The plan still has something for the caller (a request not asked, a change of mind to come, a code awaited),
+        or the agent has not said a word since the caller's latest request."""
+        c = st["co"]
+        last_ask = max((a["t"] for a in c["asks"]), default=None)
+        heard = [x.t0 for x in st["agent"].values() if x.kind is None and x.t0 <= t]
+        unanswered = last_ask is not None and not any(x > last_ask for x in heard)
+        return any(not s["asked"] for s in c["steps"]) or self._change_due(st) is not None or self._waiting(c, t) or unanswered
 
     def _judge(self, c, t, asked, got) -> None:
         """A look's judgement of each asked request, as the view the eyes read (``ScreenEyes``)."""
