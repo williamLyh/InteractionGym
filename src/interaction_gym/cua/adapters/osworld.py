@@ -235,13 +235,14 @@ class OSWorld(CUAEnv):
 
     def __init__(self, osworld_dir: str = "~/cua/OSWorld", disk: str = "", qemu: str = "", test_file: str = "test_all.json",
                  screen: tuple = (1920, 1080), max_rows: int = 120, work: str = "/tmp/osworld_qemu", coords: str = "pixels",
-                 fast: bool = False):
-        """``coords="norm1000"``: the agent's coordinates (and the element table's) are on a 0-1000 scale of the screen,
+                 fast: bool = False, cache: str | None = None):
+        """``cache``: where the tasks' input files are kept (default: under ``work``, so each run fetches them again
+        from Hugging Face, which rate-limits: HTTP 429). ``coords="norm1000"``: the agent's coordinates (and the element table's) are on a 0-1000 scale of the screen,
         the convention Qwen-VL models are trained on (2026-12-18: Qwen4 clicked on that scale whatever it was told —
         57 of 62 clicks fell outside the 1280x800 screen); the adapter converts them to pixels. The VM's screen is
         1280x800 whatever ``screen`` says (virtio-gpu): the scale is taken from the screenshots."""
         assert coords in ("pixels", "norm1000"), coords
-        self.coords = coords
+        self.coords, self.cache = coords, str(Path(cache).expanduser()) if cache else None
         if coords == "norm1000":
             self.instructions_text = ACTIONS_1000
         # ``fast``: an action only does what it says (OSWorld's own step also waits 1 s and fetches the screenshot and the
@@ -298,7 +299,7 @@ class OSWorld(CUAEnv):
             provider = self._provider = QemuProvider(self.disk, self.qemu, self.work)
             de.create_vm_manager_and_provider = lambda *a, **kw: (_NoManager(), provider)
             self._env = de.DesktopEnv(provider_name="docker", path_to_vm="qemu", action_space="pyautogui", screen_size=self.screen,
-                                      headless=True, require_a11y_tree=True, os_type="Ubuntu", cache_dir=str(Path(self.work) / "cache"),
+                                      headless=True, require_a11y_tree=True, os_type="Ubuntu", cache_dir=self.cache or str(Path(self.work) / "cache"),
                                       recording_update="off")  # (the ARM image's recorder has a signature OSWorld's updater does not know)
         return self._env
 
