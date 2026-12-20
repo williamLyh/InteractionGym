@@ -6,7 +6,7 @@ machine on the shared screen, the caller who watches it and the scoring — the 
 - ``role/cua_caller``: the caller (``cua.CUACaller``) on an LLM row, with a voice;
 - ``agent/cua_script``: replays the adapter's own solution of each task when it is asked (adapters that have one: the
   plumbing check, no model); ``agent/cua_reactive``: plays the adapter's own policy on its screens, a fixed time per
-  decision (real-time tasks: ``catch``); ``agent/screen_tool``: a vision LLM with the machine's tools (``agents.watcher``);
+  decision (real-time tasks: ``catch``, ``juggle``); ``agent/screen_tool``: a vision LLM with the machine's tools (``agents.watcher``);
 - ``scorer/cua``: the checker on the end state against what the caller meant (``cua.evaluate``) → ``eval.reward``.
 
 Bundle ``cua`` wires them on the toy phone; ``--set`` the adapter (``env``) and the model rows to run a real one.
@@ -184,7 +184,8 @@ class CuaReactiveConfig:
     env: str = "catch"
     env_kw: dict = field(default_factory=dict)
     think_ms: int = 0  # simulated time per decision (0: thinking stops the world — data mode)
-    start_ms: int = 300  # after the caller's first request
+    start_ms: int = 300  # after it starts
+    start: str = "words"  # "words": from the caller's first words (watching); "request": once the request is over
 
 
 @plugin("agent", "cua_reactive", requires=("controlled",), config=CuaReactiveConfig)
@@ -197,7 +198,7 @@ def cua_reactive(ctx, cfg: CuaReactiveConfig):
     if not hasattr(env, "policy"):
         raise PluginError(f"agent/cua_reactive: adapter {cfg.env!r} has no policy(spec, text, memo)")
     spec = ctx["controlled"].spec
-    return Factory(lambda ep: cua.ReactiveAgent(spec, env, ep.task, cfg.think_ms, cfg.start_ms))
+    return Factory(lambda ep: cua.ReactiveAgent(spec, env, ep.task, cfg.think_ms, cfg.start_ms, cfg.start))
 
 
 @dataclass

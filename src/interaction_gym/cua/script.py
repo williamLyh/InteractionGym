@@ -52,13 +52,15 @@ class ScriptedAgent:
 
 class ReactiveAgent:
     """Plays an adapter's own ``policy(spec, text, memo)`` from the machine's screens — the model-free baseline of a
-    real-time task (``catch``), as ``ScriptedAgent`` is of a form-filling one. It watches from the caller's first words;
+    real-time task (``catch``, ``juggle``), as ``ScriptedAgent`` is of a form-filling one. It starts acting from the
+    caller's first words (``start="words"``: watching for a throw) or once the request is over (``"request"``);
     every decision reads the text of the last tool result and lands ``think_ms`` of simulated time after that result
     arrived, so it acts on what it saw ``think_ms`` ago (0: a model whose thinking does not cost simulated time — IG's
     data mode; a model's real round time: eval mode)."""
 
-    def __init__(self, spec, env: CUAEnv, task, think_ms: int = 0, start_ms: int = 300):
-        self.spec, self.env, self.think_ms, self.start_ms = spec, env, think_ms, start_ms
+    def __init__(self, spec, env: CUAEnv, task, think_ms: int = 0, start_ms: int = 300, start: str = "words"):
+        assert start in ("words", "request"), start
+        self.spec, self.env, self.think_ms, self.start_ms, self.start = spec, env, think_ms, start_ms, start
         self.task_spec = TaskSpec.from_dict(task.scenario["steps"][0]["spec"])
         self.started, self.pending, self.ready_at, self.text, self.memo = False, None, None, "", {}
         self.n, self.trace, self.done, self.answered = 0, [], False, False
@@ -69,8 +71,8 @@ class ReactiveAgent:
     async def act(self, t, obs):
         out = []
         for f in obs:
-            if isinstance(f.data, Chunk) and not self.started:  # it watches from the caller's first words
-                self.started, self.ready_at = True, t + self.start_ms
+            if isinstance(f.data, Chunk) and not self.started and (self.start == "words" or f.data.last):
+                self.started, self.ready_at = True, t + self.start_ms  # from the caller's first words, or once asked
             if isinstance(f.data, Chunk) and f.data.last and not self.answered:
                 self.answered = True
                 self.n += 1

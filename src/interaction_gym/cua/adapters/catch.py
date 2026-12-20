@@ -178,42 +178,14 @@ def _encoder() -> list[str]:
     return ["-c:v", "mpeg4", "-q:v", "4"]
 
 
-class _World:
-    """One machine: the MuJoCo model, its lazily stepped clock, the basket's set point and the recording."""
+class _Machine:
+    """A MuJoCo world as a CUA machine: a clock that runs only between ``resume`` and ``pause`` (physics is stepped
+    lazily to it by the subclass's ``step_to``; what the adapter does itself is held back), and the recording of its
+    states as a video. A subclass sets ``m``, ``mj``, ``np``, ``frames`` (``(t, qpos, mocap_quat, ...)``)."""
 
-    def __init__(self, panda: Path, spec: TaskSpec, seed: int, record: bool):
-        import mujoco
-        import numpy as np
-        self.mj, self.np = mujoco, np
-        self.balls, self.name = list(spec.config["balls"]), f"{spec.id}_s{seed}"
-        self.m = mujoco.MjModel.from_xml_string(_xml(panda, self.balls))
-        self.d = mujoco.MjData(self.m)
-        self.throws = spec.meta["throws"]
-        self.arm_q = [self.m.joint(f"joint{i}").qposadr[0] for i in range(1, 8)]
-        self.arm_v = [self.m.joint(f"joint{i}").dofadr[0] for i in range(1, 8)]
-        self.lo = np.array([self.m.joint(f"joint{i}").range[0] for i in range(1, 8)])
-        self.hi = np.array([self.m.joint(f"joint{i}").range[1] for i in range(1, 8)])
-        self.site = self.m.site("basket").id
-        self.ball_q = {c: self.m.joint(f"ball_{c}").qposadr[0] for c in self.balls}
-        self.ball_v = {c: self.m.joint(f"ball_{c}").dofadr[0] for c in self.balls}
-        self.ball_geom = {c: self.m.geom(f"ball_{c}").id for c in self.balls}
-        self.floor = self.m.geom("floor").id
-        self.q = np.array(Q_HOME, dtype=float)
-        self._set_arm(np.zeros(7))
-        for _ in range(400):  # settle the arm at the rest point, basket upright
-            self._ik_step(np.array(HOME), 1.0, free=True)
-        self.sp, self.sv, self.target = self._basket(), np.zeros(3), np.array(HOME)
-        self.released, self.floored, self.t = set(), set(), 0.0
-        for c in self.balls:
-            self._hold_ball(c)
-        mujoco.mj_forward(self.m, self.d)
-        self.frames, self.record, self.next_frame = [], record, 0.0
-        self.renderer = None
+    def start_clock(self):
         # the machine's clock: running wall time, minus what the adapter held back itself
         self.ran, self.since, self.held = 0.0, time.monotonic(), 0.0
-        self.log: list[dict] = []
-
-    # ---- the clock
 
     def clock(self) -> float:
         return self.ran + ((time.monotonic() - self.since) if self.since is not None else 0.0) - self.held
@@ -245,6 +217,75 @@ class _World:
 
     def frozen(self):
         return self._Frozen(self)
+
+    def png(self, camera="head", size=SIZE) -> bytes:
+        from ...world.png import encode
+        if self.renderer is None or self.renderer.width != size[0]:
+            self.renderer = self.mj.Renderer(self.m, size[1], size[0])
+        self.renderer.update_scene(self.d, camera)
+        px = self.renderer.render()
+        return encode(size[0], size[1], px.tobytes())
+
+    def video(self, path: Path, cameras=("side", "head"), size=(640, 400)) -> str | None:
+        """The recording as an mp4 (ffmpeg), the cameras side by side."""
+        if not self.frames:
+            return None
+        np, mj = self.np, self.mj
+        d = mj.MjData(self.m)
+        w = size[0] * len(cameras)
+        cmd = ["ffmpeg", "-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{w}x{size[1]}", "-r", str(FPS),
+               "-i", "-", "-pix_fmt", "yuv420p", *_encoder(), str(path)]
+        r = mj.Renderer(self.m, size[1], size[0])
+        proc = subprocess.Popen(cmd, stdin=subprocess.PIPE)
+        try:
+            for f in self.frames:
+                d.qpos[:], d.mocap_quat[:] = f[1], f[2]
+                mj.mj_forward(self.m, d)
+                row = []
+                for cam in cameras:
+                    r.update_scene(d, cam)
+                    row.append(r.render())
+                proc.stdin.write(np.concatenate(row, axis=1).tobytes())
+        finally:
+            proc.stdin.close()
+            proc.wait()
+            r.close()
+        return str(path) if proc.returncode == 0 else None
+
+
+class _World(_Machine):
+    """One machine: the MuJoCo model, its lazily stepped clock, the basket's set point and the recording."""
+
+    def __init__(self, panda: Path, spec: TaskSpec, seed: int, record: bool):
+        import mujoco
+        import numpy as np
+        self.mj, self.np = mujoco, np
+        self.balls, self.name = list(spec.config["balls"]), f"{spec.id}_s{seed}"
+        self.m = mujoco.MjModel.from_xml_string(_xml(panda, self.balls))
+        self.d = mujoco.MjData(self.m)
+        self.throws = spec.meta["throws"]
+        self.arm_q = [self.m.joint(f"joint{i}").qposadr[0] for i in range(1, 8)]
+        self.arm_v = [self.m.joint(f"joint{i}").dofadr[0] for i in range(1, 8)]
+        self.lo = np.array([self.m.joint(f"joint{i}").range[0] for i in range(1, 8)])
+        self.hi = np.array([self.m.joint(f"joint{i}").range[1] for i in range(1, 8)])
+        self.site = self.m.site("basket").id
+        self.ball_q = {c: self.m.joint(f"ball_{c}").qposadr[0] for c in self.balls}
+        self.ball_v = {c: self.m.joint(f"ball_{c}").dofadr[0] for c in self.balls}
+        self.ball_geom = {c: self.m.geom(f"ball_{c}").id for c in self.balls}
+        self.floor = self.m.geom("floor").id
+        self.q = np.array(Q_HOME, dtype=float)
+        self._set_arm(np.zeros(7))
+        for _ in range(400):  # settle the arm at the rest point, basket upright
+            self._ik_step(np.array(HOME), 1.0, free=True)
+        self.sp, self.sv, self.target = self._basket(), np.zeros(3), np.array(HOME)
+        self.released, self.floored, self.t = set(), set(), 0.0
+        for c in self.balls:
+            self._hold_ball(c)
+        mujoco.mj_forward(self.m, self.d)
+        self.frames, self.record, self.next_frame = [], record, 0.0
+        self.renderer = None
+        self.start_clock()
+        self.log: list[dict] = []
 
     # ---- physics
 
@@ -395,40 +436,6 @@ class _World:
             lines.append(f"Ball {c}: {where}, at ({p[0]:.2f}, {p[1]:.2f}, {p[2]:.2f}) m, velocity ({v[0]:.2f}, {v[1]:.2f}, {v[2]:.2f}) m/s.")
         return "\n".join(lines)
 
-    def png(self, camera="head", size=SIZE) -> bytes:
-        from ...world.png import encode
-        if self.renderer is None or self.renderer.width != size[0]:
-            self.renderer = self.mj.Renderer(self.m, size[1], size[0])
-        self.renderer.update_scene(self.d, camera)
-        px = self.renderer.render()
-        return encode(size[0], size[1], px.tobytes())
-
-    def video(self, path: Path, cameras=("side", "head"), size=(640, 400)) -> str | None:
-        """The recording as an mp4 (ffmpeg), the cameras side by side."""
-        if not self.frames:
-            return None
-        np, mj = self.np, self.mj
-        d = mj.MjData(self.m)
-        w = size[0] * len(cameras)
-        cmd = ["ffmpeg", "-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{w}x{size[1]}", "-r", str(FPS),
-               "-i", "-", "-pix_fmt", "yuv420p", *_encoder(), str(path)]
-        r = mj.Renderer(self.m, size[1], size[0])
-        proc = subprocess.Popen(cmd, stdin=subprocess.PIPE)
-        try:
-            for _, qpos, mq, _ in self.frames:
-                d.qpos[:] = qpos
-                d.mocap_quat[:] = mq
-                mj.mj_forward(self.m, d)
-                row = []
-                for cam in cameras:
-                    r.update_scene(d, cam)
-                    row.append(r.render())
-                proc.stdin.write(np.concatenate(row, axis=1).tobytes())
-        finally:
-            proc.stdin.close()
-            proc.wait()
-            r.close()
-        return str(path) if proc.returncode == 0 else None
 
 
 @register

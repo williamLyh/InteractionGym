@@ -62,6 +62,7 @@ work dir), then `--url` with all of them. The models' and TTS's waits overlap; t
 | `osworld` | Isambard, ARM image under qemu+KVM (pausable: QMP), `remote` :8031 | 368 | none: 368; misspoke: 6; withheld: 6 (most checks compare to a gold *file*: no slot) | VM boot ~25 s on a GH200 node; live: writing the misspoken `editor.wordWrapColumn` 60 in the guest → slip 1, true 0; 50 → true 1; final check (with postconfig) 1 |
 | `workarena` | — | — | — | not started: needs a ServiceNow developer instance (the user registers it) |
 | `catch` | in-process, MuJoCo (pausable: exact) | 4 | none; misspoke: `catch_color` | tests (`tests/test_catch.py`, 7) incl. calls in both clock modes; see below |
+| `juggle` | in-process, MuJoCo (pausable: exact) | 3 | none | tests (`tests/test_juggle.py`, 4) incl. a call; see below |
 
 ## Clocks: the live machine vs. the simulated call
 
@@ -128,6 +129,44 @@ The oracle's misses at 0 are physical (a fast throw beyond the arm's reach in ti
 out), left in rather than tuned away. Gotchas: a MuJoCo `Renderer` must be closed on the thread that made it (the
 machine's): collected on another thread, CGL's `make_current` hangs the process; conda's ffmpeg has no libx264
 (`_encoder` picks VideoToolbox / OpenH264); a lob over ~1.1 s peaks near 3 m, out of the head camera's view.
+
+### Demo 2: two arms passing balls (`juggle`, 2026-12-20)
+
+Two Pandas 2 m apart, facing each other, pass two or three juggling balls (`cua/adapters/juggle.py`, bundle
+`cua_juggle`, `examples/juggle_demo.py`). Actions: `toss(arm)` (a throwing skill: the basket bobs 3 cm and the ball
+leaves it on the arc toward the other arm's catch point, with the throw's own error: speed ±15 %, direction ±3°),
+`move_basket(arm, x, y, z)`, `hold(arm)`, `wait(ms)`; the screen is an overview of both arms plus the tracker's
+readout. A drop ends the run. Tasks: `pass_two` (2 balls, 10 catches), `juggle_three` (3 balls, 12),
+`juggle_three_fast` (3 balls, flatter 0.65 s throws, 15).
+
+What it took to make the oracle reliable (each one a physical fact, not a tuning of the score):
+
+- **Lanes.** Two balls thrown along the same line in opposite directions always meet in the air (mirror arcs cross at
+  half the gap between the throws). Like passing jugglers, each arm catches on one side and throws from the other
+  (`LANE` = ±9 cm), so a → b and b → a fly 18 cm apart.
+- **Beanbags.** Tennis balls bounce off a ball already in the basket; juggling balls are beanbags (120 g, overdamped
+  contact, rolling friction), which also stop rolling after the basket's 18 cm step between its lanes.
+- **The throw moves one ball.** A 10 cm scoop flung the second ball in the basket out too; the bob is 3 cm, and the
+  tossed ball does not collide until it is above the rim (it leaves straight up, then takes the aimed arc).
+- **Throw error along the lane.** A sideways error large enough to need catching made incoming balls stray into the
+  other lane; the error is mostly in length (±15 % speed), so a basket left where it is catches 8/16 throws, and ten
+  in a row need catching.
+- **Policy.** A cascade (arms toss strictly in turn); an arm steps to its throw point only if the next ball is not
+  due for 0.75 s (step, settle, bob, step back), and once there tosses if it is not due for 0.42 s. (A regex that
+  stopped at the first "." of "moving toward (1.50, …)" hid every moving arm from the policy for a while.)
+
+Oracle, stepped by hand, 8 seeds per task (done = every catch, no drop):
+
+| think | pass_two | juggle_three | juggle_three_fast |
+|---|---|---|---|
+| 0 | 8/8 | 8/8 | 8/8 |
+| 0.15 s | 3/8 | 0/8 | 0/8 |
+| 0.3 s | 0/8 | 0/8 | 0/8 |
+| 1.0 s | 0/8 | 0/8 | 0/8 |
+
+Sustained real time is much less forgiving than one catch: 0.5 s still catches a single lob (demo 1), but 0.15 s
+already breaks three balls. The fast task runs at ~1 s a catch (the arrival windows leave fewer chances to throw);
+`juggle_three` at ~0.65 s.
 
 Not yet: a vision LLM in the loop (`agent/screen_tool` on the head camera, `llm_ms` 0 vs measured; text readout and
 pixels only), the caller saying "now!" at the release (a sound cue), and a moving thrower.
