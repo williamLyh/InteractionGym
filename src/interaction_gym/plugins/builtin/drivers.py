@@ -170,6 +170,8 @@ class EvalDriver:
                             raise
                         except Exception as ex:  # noqa: BLE001 — a server hiccup: wait, retry, give up after `retries`
                             log(f"  {e} attempt {attempt + 1}: {type(ex).__name__}: {str(ex)[:200]}", flush=True)
+                            import traceback  # (where it came from: which server refused, say)
+                            log("    " + "\n    ".join(traceback.format_exc().strip().splitlines()[-12:]), flush=True)
                             if attempt + 1 >= max(1, cfg.retries):
                                 log(f"  GAVE UP {e}", flush=True)
                                 return
