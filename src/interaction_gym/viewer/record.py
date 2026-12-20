@@ -103,7 +103,7 @@ async def _record(page_url: str, run: Path, fps: int, size: tuple[int, int], onl
                     continue
                 await p.eval(f"window.__player.record({i})")
                 await asyncio.sleep(1.0)  # fonts and first frames
-                out = out_dir / f"{e['id']}.mp4"
+                out = out_dir / f"{e['id'].replace('/', '_')}.mp4"  # (a seed suffix like /s0 is not a folder)
                 n = int(e["dur"] / 1000 * fps) + 1
                 rate = kbps if not max_mb else max(150, min(kbps, int(max_mb * 8000 / max(e["dur"] / 1000, 1)) - 48))  # (fits max_mb)
                 # (+discardcorrupt, ignore_err: a corrupt audio packet must not end the video)
