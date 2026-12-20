@@ -63,6 +63,7 @@ work dir), then `--url` with all of them. The models' and TTS's waits overlap; t
 | `workarena` | — | — | — | not started: needs a ServiceNow developer instance (the user registers it) |
 | `catch` | in-process, MuJoCo (pausable: exact) | 4 | none; misspoke: `catch_color` | tests (`tests/test_catch.py`, 7) incl. calls in both clock modes; see below |
 | `juggle` | in-process, MuJoCo (pausable: exact) | 3 | none | tests (`tests/test_juggle.py`, 4) incl. a call; see below (demo 2) |
+| `atari` | in-process, ALE (pausable: exact, 60 frames/s) | 9 (3 games × score / hits / survive) | none; misspoke: all (the number) | tests (`tests/test_atari.py`, 7) incl. a call; see below |
 
 ## Clocks: the live machine vs. the simulated call
 
@@ -183,6 +184,28 @@ anyway; three balls cannot be slowed down that way.
 
 Not yet: a vision LLM in the loop (`agent/screen_tool` on the head camera, `llm_ms` 0 vs measured; text readout and
 pixels only), the caller saying "now!" at the release (a sound cue), and a moving thrower.
+
+## A real-time game: `atari` (2026-12-21)
+
+Atari shooters on the Arcade Learning Environment (`cua/adapters/atari.py`, bundles `cua_atari`, `cua_atari_vlm`):
+Space Invaders, Demon Attack, Galaxian. The caller asks for N points, N hits, or N seconds without losing a ship (N is
+a slot: misspoke works). The agent holds a joystick: `joystick(move, fire)` is held until the next call (fire held =
+autofire, pressed/released every 4 frames — a held button fires once in some games), `wait(ms)`. It sees the console
+picture scaled 3× (480×630) and a readout: score, hits, ships lost, the ship's x and each enemy column's (x, lowest y),
+from a per-game colour tracker over the last two frames (Space Invaders' sprites flicker). The clock is `catch`'s
+`_Machine`: the emulator is stepped lazily to the machine clock at 60 Hz, so lockstep is exact (first call:
+`max_ahead_ms` 7).
+
+- `ale-py` is GPL-2.0 and ships the ROMs: **not** a dependency or an extra; the user installs it (THIRD_PARTY.md).
+- Galaxian's lives counter drops 4 → 3 a second in (the first ship comes out of the reserve): frames before
+  `start_f` are not counted as a ship lost.
+- The machine ends the task (`Obs.ended`) on game over, on a ship lost in a survive task, or when the goal is met.
+- The reactive policy (aim under the nearest enemy column, autofire; in survive, keep away from it) is a plumbing
+  baseline only: it does not dodge shots, so think time barely hurts it (by hand, seeds 0–3, think 0 / 1 / 3 s:
+  Space Invaders 150 points 0/4, 4/4, 4/4; Galaxian 30 s alive 0/4, 0/4, 4/4). The clock effect has to be measured
+  with a model (`cua_atari_vlm`, `agent.llm_ms` 0 vs "measured").
+- Seeds only vary the idle frames before the start (0–29): the emulator is deterministic and sticky actions are off,
+  so seeds of one task are close.
 
 ## Gotchas
 

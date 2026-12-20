@@ -63,6 +63,33 @@ Licences and some counts below are from abstracts/READMEs found by web search; "
 | SimuWoB (2605.25160) | 120 tasks, synthetic mobile apps | Possibly web-rendered → easy hosting ? |
 | iOSWorld, ElderBench (2609.04850), ColorBench | — | ElderBench interesting for voice-first users |
 
+## Real-time benchmarks (the world moves while the agent thinks; 2026-12-21)
+
+Read from abstracts unless noted; none has a spoken user.
+
+| Benchmark | What | Clock | Code |
+|---|---|---|---|
+| **LiveWorldBench** (2612.08593, Dec 2026) | ~17–40 tasks, three arenas: ops software (ZoneMinder, GNU Radio, OBS, QLC+, Node-RED, Grid2Op), games (0 A.D., Scorched3D, Blobby Volley 2, …), MuJoCo robots via operator consoles; screenshots in, mouse/keyboard out | gateway stamps every look and input on one clock; tempo ½×/1×/2× and a paused control; passes 22.9 → 12.2 → 7.6 → 0.3 % | repo 404 on 2026-12-21; most tasks private |
+| Gym-Anything-RT (2610.37567) | 100 generated visual minigames, 6 real-time capabilities | real-time / slowed / paused | "released", no link |
+| RealtimeBench ("The World Won't Wait", 2610.20665) | 180 tasks, 6 game types | runs during inference | none |
+| ROAR (2610.24282, NeurIPS 2026) | multiplayer action shooter, co-op / versus | env and agents on separate threads, fixed steps | none |
+| GameDojo (2611.30771) | 120 boss fights / 20 rebuilt games + 600 h trajectories | real-time | github.com/THUSI-Lab/GameDojo (paper CC BY-NC-ND) |
+| OmniGameArena (2606.09826) | 12 UE5 games | latency-controlled real time | none |
+| VideoGameBench (2505.18134) | 10 commercial 1990s games | real time + paused Lite | ROMs: licence problem |
+| RUABench (2612.25287) | 73 dynamic manipulation setups, 4 robots | 4 timing modes, non-blocking | project page |
+| RT-Safe (2610.09294) | urban navigation with traffic | real time vs static | none |
+| ALE (Atari) | 100+ games, ROMs shipped in `ale-py` (GPL-2.0) | ours: lockstep | **adapter `atari`** |
+
+**LiveWorldBench vs IG.** Theirs: evaluation only, a static `task.md`, screenshots → mouse/keyboard, wall clock with
+tempo multipliers, a deterministic verifier on the world's log with invariants held over the whole episode, and a
+task QA pipeline (oracle / negatives calibration, a red-team agent, a 1 % lucky-guess rule). Ours: a spoken caller
+during the task (misspoke, withheld, staged, cuts in), speech + screen video in, tools + speech out, eval vs data
+modes on a simulated clock, the benchmark's own checker against what the caller meant, and RL / data generation.
+Overlap: "the world moves while it thinks" and our pause = their paused control — cite them; our claim is the live
+spoken human during a live task. Worth borrowing: a tempo multiplier on lockstep (a sweep, not just paused vs live),
+per-decision windows (correct / wrong / late / missed), invariants checked throughout, the task QA steps. Wrapping
+their tasks waits on the code; their GUI apps would need arm64 builds for Isambard.
+
 ## Where IG can stand (vs DuplexWorld-Omni)
 
 1. **Real user audio**: real first turn + cloned continuation, real rooms/noise/acoustics (they: clean TTS, admitted).
