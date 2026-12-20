@@ -223,8 +223,10 @@ class ScreenToolAgent:
                  voice: str = "aiden", language: str = "English", screen: str = SCREEN, wps: float = 2.8, keep_results: int | None = None,
                  max_frames: int = 6, quiet: bool = False, early: bool = False, early_words: int = 3, early_ms: int = 400,
                  endpoint_ms: tuple | None = None, asr_like: bool = False, seed: int = 0, hold_unfinished: bool = False,
-                 rules: str = RULES, memory_ms: int | None = None, step_ms: int = 5000, memory_frames: int | None = None):
+                 rules: str = RULES, memory_ms: int | None = None, step_ms: int = 5000, memory_frames: int | None = None,
+                 wait_for_ask: bool = False):
         self.rules = rules
+        self.wait_for_ask, self.asked = wait_for_ask, False  # (no glances before the caller's first words)
         self.memory_ms, self.step_ms, self.memory_frames = memory_ms, step_ms, memory_frames
         self.pictures = Pictures(llm)
         self.shown_t = -1  # the newest picture in the history
@@ -304,6 +306,7 @@ class ScreenToolAgent:
             return out
         kind = None
         if self.inbox:
+            self.asked = True
             self.msgs += [{"role": "user", "content": u} for u in self.inbox]
             if self.hold_unfinished:
                 self.msgs[-1] = {"role": "user", "content": self.msgs[-1]["content"] + "\n\n" + HOLD}
@@ -311,7 +314,7 @@ class ScreenToolAgent:
         elif results and self.rounds < self.max_rounds:
             kind = "results"
         elif (self.frame is not None and self.frame_t > self.seen_t and self.frame_t > self.own_t and t - self.glanced >= self.look_ms
-              and not (self.speaking is not None and t < self.speaking.end)):
+              and not (self.speaking is not None and t < self.speaking.end) and (self.asked or not self.wait_for_ask)):
             kind = "glance"
             self.glanced = t
         if kind is None:

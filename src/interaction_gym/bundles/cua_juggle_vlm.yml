@@ -18,7 +18,11 @@
 
 - id: agent
   plugin: agent/screen_tool
-  config: {llm: agent_llm, tts: null, llm_ms: 0, look_ms: 200, max_rounds: 100000, max_frames: 1, keep_results: 2}
+  config: {llm: agent_llm, tts: null, llm_ms: 0, look_ms: 200, max_rounds: 100000, max_frames: 1, keep_results: 2,
+           wait_for_ask: true}
+
+- id: machine
+  config: {env: juggle, clock: lockstep, copies: 4}  # (as many calls at once as driver.concurrency allows)
 
 - id: env
   config: {max_ms: 20000, end_idle_ms: 3000, max_wall_s: 1800}

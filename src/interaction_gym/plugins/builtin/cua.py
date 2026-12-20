@@ -69,6 +69,7 @@ class CuaToolConfig:
     env: str = "toy"
     env_kw: dict = field(default_factory=dict)
     urls: list | None = None  # env remote: several machines (cua.remote servers); as many calls run at once (driver.concurrency)
+    copies: int = 1  # an in-process adapter (catch, juggle): this many machines, as many calls at once
     text: bool = True  # pass the screen's text in tool results (else only the picture)
     check_every: int = 1
     clock: str = "free"  # "lockstep": the machine runs only as long as the simulated time (paused otherwise; cua.backend)
@@ -82,7 +83,10 @@ def cua_tool(ctx, cfg: CuaToolConfig):
     """The adapter's machine(s): its actions as tools, its picture on the shared screen, the checker's verdicts as the view."""
     from ... import cua
 
-    machines = [_adapter(cfg.env, {**cfg.env_kw, "url": u}) for u in cfg.urls] if cfg.urls else _adapter(cfg.env, cfg.env_kw)
+    if cfg.urls:
+        machines = [_adapter(cfg.env, {**cfg.env_kw, "url": u}) for u in cfg.urls]
+    else:
+        machines = [_adapter(cfg.env, cfg.env_kw) for _ in range(cfg.copies)] if cfg.copies > 1 else _adapter(cfg.env, cfg.env_kw)
     return cua.CUABackend(machines, text=cfg.text, check_every=cfg.check_every, clock=cfg.clock, check_ms=cfg.check_ms,
                           recheck_ms=cfg.recheck_ms, live_check=cfg.live_check)
 
@@ -223,6 +227,7 @@ class ScreenToolConfig:
     memory_ms: int | None = None  # a short-term memory: every picture kept this long, dropped step_ms at a time (prompt caching)
     step_ms: int = 5000
     memory_frames: int | None = None  # at most this many pictures in memory (older ones go a step at a time): the model's context
+    wait_for_ask: bool = False  # no glances before the caller's first words: it starts on the request, not on the screen
 
 
 @plugin("agent", "screen_tool", requires=("controlled",), config=ScreenToolConfig, refs=("llm", "tts"))
@@ -240,7 +245,8 @@ def screen_tool(ctx, cfg: ScreenToolConfig):
                                keep_results=cfg.keep_results, max_frames=cfg.max_frames, quiet=not cfg.narrate, early=cfg.early,
                                endpoint_ms=tuple(cfg.endpoint_ms) if cfg.endpoint_ms else None, hold_unfinished=cfg.hold_unfinished,
                                asr_like=cfg.asr_like, seed=seed, rules=RULES if cfg.rules is None else cfg.rules,
-                               memory_ms=cfg.memory_ms, step_ms=cfg.step_ms, memory_frames=cfg.memory_frames)
+                               memory_ms=cfg.memory_ms, step_ms=cfg.step_ms, memory_frames=cfg.memory_frames,
+                               wait_for_ask=cfg.wait_for_ask)
     return Factory(make, audio_out=tts is not None)
 
 
