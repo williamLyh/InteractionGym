@@ -117,6 +117,29 @@ def parse_tool_calls(text: str) -> tuple[str, list[dict]]:
     return spoken, calls
 
 
+def _parts(it: dict) -> list:
+    c = it.get("output") if it.get("type") == "function_call_output" else it.get("content")
+    return c if isinstance(c, list) else []
+
+
+def _marked(it: dict) -> bool:
+    return any("prompt_cache_breakpoint" in p for p in _parts(it))
+
+
+def _unmarked(it: dict) -> dict:
+    key = "output" if it.get("type") == "function_call_output" else "content"
+    if not _parts(it):
+        return it
+    return {**it, key: [{k: v for k, v in p.items() if k != "prompt_cache_breakpoint"} for p in it[key]]}
+
+
+def _mark(it: dict) -> None:
+    """A cache breakpoint on the item's last text (an item that ends in a picture, or has no text, gets none)."""
+    ps = _parts(it)
+    if ps and ps[-1].get("type") == "input_text":
+        ps[-1]["prompt_cache_breakpoint"] = {"mode": "explicit"}
+
+
 class ToolChat:
     """Chat completions with tools against an OpenAI-compatible endpoint (vLLM), or the OpenAI API (``openai``;
     ``clients`` docs the request changes). ``complete`` returns
@@ -201,7 +224,10 @@ class ToolChat:
         for it in reversed(items[:-1]):
             if it.get("type") == "function_call_output":
                 out = it["output"]
-                it["output"] = [{"type": "input_text", "text": out if isinstance(out, str) else json.dumps(out), "prompt_cache_breakpoint": mark}]
+                if isinstance(out, list) and out and out[-1].get("type") == "input_text":
+                    out[-1]["prompt_cache_breakpoint"] = mark
+                else:
+                    it["output"] = [{"type": "input_text", "text": out if isinstance(out, str) else json.dumps(out), "prompt_cache_breakpoint": mark}]
                 return
             if it.get("role") in ("user", "developer") and len(items) > 1:
                 c = it["content"]
@@ -216,15 +242,43 @@ class ToolChat:
             if it.get("role") == "assistant" or it.get("type") == "function_call":
                 continue
 
+    def _reread(self, items: list[dict]) -> None:
+        """A second breakpoint where an earlier call's prompt ended (its write point), when this one starts with it:
+        the cache is read there (it does not look back over the items appended since, e.g. a tool call and its
+        result). Write points are remembered by the hash of the prompt up to them (the newest 256; the client may
+        serve several calls at once)."""
+        h, ends, last = hashlib.sha1(self.model.encode()), [], None
+        for k, it in enumerate(items):
+            h.update(json.dumps(_unmarked(it), sort_keys=True, default=str).encode())
+            ends.append(h.hexdigest())
+            if _marked(it):
+                last = k
+        seen = self.__dict__.setdefault("_written", {})
+        hit = next((k for k in range(len(items) - 1, -1, -1) if ends[k] in seen and k != last), None)
+        if hit is not None:
+            _mark(items[hit])
+        if last is not None:
+            seen[ends[last]] = True
+            while len(seen) > 256:
+                seen.pop(next(iter(seen)))
+
     async def _complete_responses(self, messages: list[dict], tools: list[dict], **kw) -> dict:
         if self.max_calls is not None and self.usage.get("requests", 0) >= self.max_calls:
             return {"content": "", "tool_calls": [], "completion_tokens": 0, "wall_ms": 0, "capped": True}
         instructions, items = self._responses_input(messages)
         if self.cache:  # (GPT-5.6 and later) the instructions, and the history before this call's pictures, as cached prefixes
+            # every text in the list form a breakpoint needs, marked or not: an item sent as a string in one call and
+            # as a list (with the breakpoint) in the one before is another prefix, and the cache misses at it
+            for it in items:
+                if it.get("type") == "function_call_output" and isinstance(it["output"], str):
+                    it["output"] = [{"type": "input_text", "text": it["output"]}]
+                elif it.get("role") in ("user", "developer") and isinstance(it.get("content"), str):
+                    it["content"] = [{"type": "input_text", "text": it["content"]}]
             if instructions:
                 items.insert(0, {"role": "developer", "content": [{"type": "input_text", "text": instructions, "prompt_cache_breakpoint": {"mode": "explicit"}}]})
                 instructions = None
             self._breakpoint(items)
+            self._reread(items)
         payload = {"model": self.model, "input": items, **kw}
         if self.cache:
             payload["prompt_cache_options"] = {"mode": "explicit"}  # (no implicit write of the prefix with this call's pictures)
