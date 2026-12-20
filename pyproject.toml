@@ -35,6 +35,7 @@ acoustics = ["realecho"]
 # noise floor carried into the cloned turns); numpy only
 realuser = ["numpy"]
 world = ["mujoco", "numpy"]  # the MuJoCo robot worlds: world.mjview, cua adapter catch (also needs the Panda model, IG_PANDA_DIR)
+overcooked = ["overcooked-ai"]  # cua adapter overcooked (MIT; pulls in pygame and the unmaintained gym)
 
 [dependency-groups]
 dev = ["pytest>=8", "jsonschema>=4", "interaction-gym-fdbench", "websockets>=13.0", "numpy"]  # the tests cover the FD-Bench loaders, the websocket clients (agent proxy, vLLM-Omni) and the realuser extra (numpy) too

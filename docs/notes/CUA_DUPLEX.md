@@ -64,6 +64,7 @@ work dir), then `--url` with all of them. The models' and TTS's waits overlap; t
 | `catch` | in-process, MuJoCo (pausable: exact) | 4 | none; misspoke: `catch_color` | tests (`tests/test_catch.py`, 7) incl. calls in both clock modes; see below |
 | `juggle` | in-process, MuJoCo (pausable: exact) | 3 | none | tests (`tests/test_juggle.py`, 4) incl. a call; see below (demo 2) |
 | `atari` | in-process, ALE (pausable: exact, 60 frames/s) | 9 (3 games × score / hits / survive) | none; misspoke: all (the number) | tests (`tests/test_atari.py`, 7) incl. a call; see below |
+| `overcooked` | in-process, overcooked_ai (pausable: exact, 7.5 steps/s) | 6 (3 layouts × the agent serves / cooks) | none; misspoke: all (the number of soups) | tests (`tests/test_overcooked.py`, 8) incl. a call; see below |
 
 ## Clocks: the live machine vs. the simulated call
 
@@ -206,6 +207,33 @@ from a per-game colour tracker over the last two frames (Space Invaders' sprites
   with a model (`cua_atari_vlm`, `agent.llm_ms` 0 vs "measured").
 - Seeds only vary the idle frames before the start (0–29): the emulator is deterministic and sticky actions are off,
   so seeds of one task are close.
+
+## A co-op game with the caller: `overcooked` (2026-12-21)
+
+Cooking onion soups with the caller in Overcooked (`overcooked_ai`, MIT, Carroll et al. 2019;
+`cua/adapters/overcooked.py`, bundles `cua_overcooked`, `cua_overcooked_vlm`, extra `overcooked`). The caller plays the
+green chef and splits the work in the request ("I'll put the onions in the pots; you grab dishes and serve"); the
+agent is the blue chef. The green chef is a script that does its half and nothing else, so nothing is served unless
+the agent listens to the split and does the other half; N soups within a minute (N is a slot). This is the first CUA
+task where the caller is *in* the world with the agent, not only watching it.
+
+- Actions: `go_to(target, interact)` (onion, dish, pot, serve, counter, or a cell "x,y"; BFS around the other chef,
+  one cell a step, then uses the station on arrival), `interact()`, `move(direction)`, `wait(ms)`. Readout: both chefs,
+  what they hold, each pot (onions / cooking, s left / ready), counters, stations; picture: overcooked_ai's renderer.
+- Rate 7.5 steps/s: the overcooked-demo server's AI partners act every 4 ticks at `MAX_FPS` 30
+  (github.com/HumanCompatibleAI/overcooked-demo, `server/config.json`, `server/game.py`). A soup cooks 20 steps
+  (2.7 s).
+- PyPI `overcooked-ai` 1.1.0 has no `old_dynamics`: a full pot waits for a chef to start it by hand. The adapter starts
+  a full pot itself after each step (the original dynamics).
+- Narrow kitchens deadlock: one cell serves the pot in Cramped Room. The green chef with nothing to do steps off the
+  blue chef's path (`_make_way`); the reactive policy steps away from a partner who is carrying. A model has to
+  learn this, and the caller saying "move, I need the pot" is natural duplex content (not implemented yet).
+- Reactive baseline, stepped by hand, seed 0, 2 soups, think 0 / 1 / 3 s, time to done: Cramped Room serve 10.4 /
+  13.7 / 26.1 s, cook 10.5 / 22.9 / 55.9 s; Asymmetric Advantages serve 13.5 / 15.5 / 26.7, cook 6.8 / 20.3 / 41.7;
+  Coordination Ring serve 14.3 / 17.9 / 28.1, cook 23.6 / 27.5 / 48.3. So, unlike `atari`, thinking time shows
+  directly in the result: at ~3 s a decision the cook role is at the edge of the minute.
+- Next: the green chef talking during the game (asking for a hand, warning that a soup is ready), a role swap as a
+  staged request, `forced_coordination` (handing items across the counter).
 
 ## Gotchas
 

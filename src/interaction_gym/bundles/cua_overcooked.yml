@@ -1,0 +1,49 @@
+# cua_overcooked: cooking onion soups with the caller in Overcooked (overcooked_ai, cua/adapters/overcooked.py). The
+# caller plays the green chef and splits the work when they ask ("I'll put the onions in; you serve"); the agent is the
+# blue chef and must do its half, in a shared kitchen with narrow aisles, N soups within a minute. The game runs in
+# lockstep with the simulated time at 7.5 steps a second, so how long the assistant takes to decide is how long its
+# chef stands still. The caller hangs up 1.5 s after the machine says the task has ended (served, or the minute is up):
+#
+#   ig run cua_overcooked --out runs/overcooked_pause                            # think_ms 0: the game stops while it thinks
+#   ig run cua_overcooked --set agent.think_ms=1000 --out runs/overcooked_live    # 1 s a decision, the game running meanwhile
+#
+# Needs the extra overcooked (overcooked-ai); machine.env_kw.record_dir writes an mp4 per call.
+- extends: core
+
+- insert:
+    - id: tasks
+      plugin: task/cua
+      config: {env: overcooked, ids: [cramped_room_serve, cramped_room_cook, asymmetric_advantages_serve, asymmetric_advantages_cook,
+                                      coordination_ring_serve, coordination_ring_cook], cues: [none], seeds: [0]}
+
+    - id: user_llm
+      plugin: backend/cua_rule_caller
+
+    - id: user
+      plugin: role/cua_caller
+      config: {llm: user_llm, end_on_ended_ms: 1500}
+
+    - id: machine
+      plugin: tool/cua
+      config: {env: overcooked, clock: lockstep}
+
+    - id: tools
+      plugin: node/tool_world
+      config: {backends: [machine], latency_ms: measured, callers: [agent], screen: user.screen, serial: [agent],
+               refresh_ms: 200, quiet_ms: null}
+
+    - id: agent
+      plugin: agent/cua_reactive
+      config: {env: overcooked, think_ms: 0, start: request}
+
+    - id: cua
+      plugin: scorer/cua
+
+- id: controlled
+  config: {name: agent, chunk_ms: 40, obs: [user.speech, user.screen, tool.result], out: policy.speech}
+
+- id: env
+  config: {max_ms: 75000, end_idle_ms: 3000}
+
+- id: driver
+  config: {concurrency: 1, media: false, run_id: cua-overcooked}
