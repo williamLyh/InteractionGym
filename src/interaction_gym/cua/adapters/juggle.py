@@ -245,8 +245,8 @@ def _head_camera(name: str, pitch: float, fovy: float) -> str:
 def _g1_xml(body, g1: Path, balls: list[str], feeder: bool) -> str:
     """MuJoCo Menagerie's Unitree G1 (29 DoF) standing still, its base, legs and waist fixed, its arms driven
     kinematically (no damping, a heavy armature, no friction loss: they move as commanded and a ball does not push
-    them), a cup on the back of each hand, and two head cameras: ``ego``, the juggler's (wide, tilted up from the stock
-    mount), and ``ego_stock``, the stock RealSense colour camera (42° high) pitched 47.6° down at the hands."""
+    them), a cup on the back of each hand, and two head cameras: ``ego``, the juggler's (level and 112° high, from the
+    hands to the top of the arcs: the stock mount looks 47.6° down), and ``ego_stock``, the stock RealSense colour camera (42° high) pitched 47.6° down at the hands."""
     x = (g1 / "g1.xml").read_text()
     x = x.replace('meshdir="assets"', f'meshdir="{g1}/assets"')
     x = re.sub(r"<freejoint[^>]*/>", "", x)
@@ -327,11 +327,11 @@ G1 = Body(
     # pitch and yaw, W4010 motors; unitree_rl_lab) — the G1's own, ~6x a Panda's: fast enough to juggle unaided
     (14.3, 14.3, 14.3, 14.3, 14.3, 15.3, 15.3), "ego", ("ego", "front"),
     {"front": ((1.35, 0.0, 1.25), (0.2, 0, 1.15), 55), "side": ((1.1, -1.2, 1.45), (0.25, 0, 1.15), 50)},
-    "IG_G1_DIR", "g1.xml", _g1_xml, ego=(0.14, 106), stroke_up=0.5,
+    "IG_G1_DIR", "g1.xml", _g1_xml, ego=(0.0, 112), stroke_up=0.5,
     # (its arms come back from a throw more slowly than the Pandas': the elbow is at its speed limit; a longer margin
     # for the way back, and with three balls a longer flight so the carry and the throw still fit)
     tasks={"juggle_two": {"back_s": 0.28}, "juggle_three": {"flight_s": 0.64, "back_s": 0.28},
-           "juggle_three_fast": {"flight_s": 0.6, "back_s": 0.28}})  # (head camera: 8° down, 106° high: the hands to the top of the arcs)
+           "juggle_three_fast": {"flight_s": 0.6, "back_s": 0.28}})  
 BODIES = {"g1": G1, "panda": PANDA}
 
 class _Arm:
