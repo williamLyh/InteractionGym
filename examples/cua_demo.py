@@ -54,18 +54,22 @@ def settings(a) -> list[str]:
               "tools.refresh_ms": a.refresh_ms or (round(1000 / a.fps) if a.fps else None)})
     s.update({"controlled.video": "user.screen" if a.fps else None, "controlled.fps": a.fps,
               "controlled.obs": ["user.speech", "tool.result"] if a.fps else ["user.speech", "user.screen", "tool.result"]})
-    s.update({"env.max_ms": a.max_s * 1000})
+    s.update({"env.max_ms": a.max_s * 1000, "env.max_wall_s": a.max_wall_s, "driver.retries": a.retries})
+    import signal
+
+    from interaction_gym.core import wrap_up_on
+    wrap_up_on(signal.SIGUSR1)  # (sbatch --signal=B:USR1@600, forwarded: the calls end and are saved before the limit)
     # the assistant
     s.update({"agent_llm.native": a.native or a.vlm_responses, "agent_llm.responses": a.vlm_responses,
               "agent_llm.effort": a.vlm_effort if a.vlm_responses else None, "agent_llm.cache": a.vlm_responses,
               "agent_llm.upload": a.vlm_responses and a.memory_s > 0, "agent_llm.max_calls": a.max_agent_calls, "agent_llm.model": getenv("IG_VLM_MODEL", getenv("IG_LLM_MODEL", "Qwen3.8-27B")),
               "agent_llm.base_url": getenv("IG_VLM_URL", getenv("IG_LLM_URL", "http://localhost:8000/v1"))})
-    if not a.vlm_responses:
-        s["agent_llm.defaults"] = {"max_tokens": 500, "temperature": 0}
+    if not a.vlm_responses:  # (--vlm-params: a model's own recommended sampling, e.g. a thinking model's)
+        s["agent_llm.defaults"] = json.loads(a.vlm_params) if a.vlm_params else {"max_tokens": 500, "temperature": 0}
     voiced = a.tts or a.voices
     s.update({"agent.llm_ms": "measured" if real else a.llm_ms, "agent.look_ms": a.look_ms, "agent.max_rounds": a.max_rounds,
               "agent.max_frames": a.max_frames, "agent.memory_ms": round(a.memory_s * 1000) if a.memory_s > 0 else None,
-              "agent.step_ms": round(a.memory_step_s * 1000), "agent.narrate": a.narrate, "agent.early": a.early, "agent.asr_like": a.asr_like,
+              "agent.step_ms": round(a.memory_step_s * 1000), "agent.memory_frames": a.memory_frames, "agent.narrate": a.narrate, "agent.early": a.early, "agent.asr_like": a.asr_like,
               "agent.hold_unfinished": a.hold_unfinished, "agent.voice": a.agent_voice, "agent.steady": a.voices,
               "agent.endpoint_ms": [float(x) for x in a.endpoint_ms.split(",")] if a.endpoint_ms else None,
               "agent.tts": "fast_tts" if voiced else None, "fast_tts.rate": a.speech_rate})
@@ -129,6 +133,7 @@ def main(argv=None) -> int:
     ap.add_argument("--memory-s", type=float, default=20, help="the agent's short-term memory: every frame kept this long, "
                     "then dropped --memory-step-s at a time (prompt caching); 0: only the frames since its last call (--max-frames)")
     ap.add_argument("--memory-step-s", type=float, default=10)
+    ap.add_argument("--memory-frames", type=int, help="at most this many frames in the agent's memory (its model's context)")
     ap.add_argument("--look-every-ms", type=int, default=1000, help="the caller's tick (or, with --caller-turns events, its looks at most this often)")
     ap.add_argument("--look-memory-s", type=float, default=10, help="the caller's looks remember this long (Responses API, cached); "
                     "0: each look alone on the caller's LLM")
@@ -139,7 +144,11 @@ def main(argv=None) -> int:
     ap.add_argument("--vlm-responses", action="store_true", help="the agent on OpenAI's Responses API (IG_VLM_URL=https://api.openai.com/v1, "
                     "a model that takes function tools only there)")
     ap.add_argument("--vlm-effort", default="low", help="its reasoning effort (with --vlm-responses)")
+    ap.add_argument("--vlm-params", help='a local VLM\'s request fields as JSON (default {"max_tokens": 500, "temperature": 0}; '
+                    'a thinking model wants room to think and its own sampling, e.g. {"max_tokens": 8000})')
     ap.add_argument("--max-agent-calls", type=int, help="stop calling the agent's model after this many requests in the run (a cost cap)")
+    ap.add_argument("--max-wall-s", type=float, help="end a call after this much real time (scored and saved as it stands)")
+    ap.add_argument("--retries", type=int, default=2, help="attempts per call (a server hiccup)")
     ap.add_argument("--out", default="runs/cua")
     ap.add_argument("--clock", choices=("eval", "data", "free"), default="eval")
     ap.add_argument("--fps", type=float, help="the agent sees the screen at this rate (AgentSpec.video); default: each change")

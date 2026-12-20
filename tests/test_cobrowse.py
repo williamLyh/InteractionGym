@@ -471,3 +471,23 @@ def test_screen_tool_agent_memory_grows_at_its_end_and_drops_a_step_at_a_time():
         assert (now[:len(prev)] == prev) == same_step or t < 2500, t  # (append-only between steps)
     assert shown(llm.calls[-1]) == [f"[screen at {x:.1f} s]" for x in (4.0, 4.5, 5.0, 5.5, 6.0)]
     assert sorted(llm.deleted) == sorted(f"file-{k}" for k in range(1, 9))  # (frames 0-3.5 s)
+
+
+def test_screen_tool_agent_memory_keeps_at_most_memory_frames_pictures():
+    """memory_frames: a busy screen streams more frames than the model's context takes; older ones go a step at a time."""
+    from interaction_gym.agents.watcher import ScreenToolAgent
+    from interaction_gym.video import VideoFrame
+
+    class LLM:
+        def __init__(self):
+            self.calls = []
+
+        async def complete(self, msgs, tools, **kw):
+            self.calls.append(sum(1 for m in msgs if isinstance(m["content"], list) for p in m["content"] if p["type"] == "image_url"))
+            return {"content": "SILENT", "tool_calls": []}
+
+    llm = LLM()
+    agent = ScreenToolAgent(AgentSpec(video=SCREEN, fps=5.0), llm, llm_ms=100, look_ms=0, memory_ms=4000, step_ms=1000, memory_frames=6)
+    for k in range(40):  # a new frame every 200 ms
+        asyncio.run(agent.act(k * 200, [Frame(SCREEN, k * 200, VideoFrame(f"s{k}".encode(), note="on its own"))]))
+    assert max(llm.calls) <= 6 and llm.calls[-1] >= 1

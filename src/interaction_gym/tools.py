@@ -208,6 +208,17 @@ class ToolWorld(Node):
 
     # ---- episode
 
+    def abort(self, state) -> None:
+        """The episode failed and will not be scored: each backend that holds something per episode (a machine)
+        lets it go (``close``)."""
+        for svc, b in self.backends.items():
+            close = getattr(b, "close", None)
+            if close is not None and state and svc in state.get("services", {}):
+                try:
+                    close(state["services"][svc])
+                except Exception:  # noqa: BLE001
+                    pass
+
     def init_state(self, task, rng):
         services, groups = {}, {}
         for svc, b in self.backends.items():

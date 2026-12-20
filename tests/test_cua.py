@@ -761,6 +761,7 @@ def test_tick_caller_runs_the_toy_phone(tmp_path, monkeypatch):
         assert len(looks) >= 3 and all(b["t"] - a["t"] >= 1000 for a, b in zip(looks, looks[1:]))  # (at most one a second)
     staged = next(e for e in eps if "staged" in e["meta"]["episode_id"])
     assert [a["stage"] for a in staged["meta"]["cua"]["asks"]] == [1]
+    assert all(e["meta"]["cua"]["accepted_wrong"] == [] for e in eps)  # (all passed: nothing wrong taken as done)
 
 
 def test_tick_caller_holds_a_goodbye_until_the_plan_is_played_out(tmp_path, monkeypatch):
@@ -789,3 +790,166 @@ def test_tick_caller_holds_a_goodbye_until_the_plan_is_played_out(tmp_path, monk
     m = e["meta"]
     assert [a["stage"] for a in m["cua"]["asks"]] == [1] and m["cua"]["success"]
     assert any(x.get("held_bye") for x in m["cua"]["ticks"])
+
+
+def test_a_call_past_its_wall_cap_ends_and_is_still_saved(tmp_path, monkeypatch):
+    """env.max_wall_s: a call that has taken that much real time ends there, is scored and saved (end_reason wall_cap)."""
+    import json
+
+    from interaction_gym.plugins.cli import main
+
+    monkeypatch.setenv("IG_SOUNDBANK", "synthetic")
+    (tmp_path / "toy.yml").write_text(TICK_ON_TOY.replace("ids: [message, [add_contact, alarm]], cues: [none, staged]",
+                                                          "ids: [[add_contact, alarm]], cues: [staged]"))
+    assert main(["run", "cua_live", "--patch", str(tmp_path / "toy.yml"), "--set", "env.max_ms=120000", "--set", "env.max_wall_s=0.000001",
+                 "--out", str(tmp_path / "run")]) in (0, None)
+    e = json.loads((tmp_path / "run" / "episodes.jsonl").read_text().splitlines()[0])
+    assert e["meta"]["end_reason"] == "wall_cap" and e["meta"]["duration_ms"] < 5000 and "cua" in e["eval"]
+    assert e["meta"]["cua"]["unfinished"] and e["meta"]["note"].startswith("unfinished (time cap)")
+
+
+def test_wrap_up_ends_running_calls_and_starts_no_new_one(tmp_path, monkeypatch):
+    """Env.WRAP_UP (set by the SIGUSR1 handler, wrap_up_on): the running call ends and is saved; none is started after."""
+    import json
+
+    from interaction_gym.core import Env
+    from interaction_gym.plugins.cli import main
+
+    monkeypatch.setenv("IG_SOUNDBANK", "synthetic")
+    monkeypatch.setattr(Env, "WRAP_UP", False)
+    real = Env.reset
+
+    async def reset(self, task, seed=0):  # (the signal comes while the first call runs)
+        out = await real(self, task, seed)
+        Env.WRAP_UP = True
+        return out
+
+    monkeypatch.setattr(Env, "reset", reset)
+    (tmp_path / "toy.yml").write_text(TICK_ON_TOY)
+    assert main(["run", "cua_live", "--patch", str(tmp_path / "toy.yml"), "--set", "env.max_ms=120000", "--out", str(tmp_path / "run")]) in (0, None)
+    eps = [json.loads(x) for x in (tmp_path / "run" / "episodes.jsonl").read_text().splitlines()]
+    assert len(eps) == 1 and eps[0]["meta"]["end_reason"] == "wall_cap" and eps[0]["meta"]["cua"]["unfinished"]
+
+
+def test_tick_corrections_are_recorded(tmp_path, monkeypatch):
+    """A tick that judges a request wrong and says so is a correction (by: tick), with what it saw and said."""
+    import json
+
+    from interaction_gym.cua.caller import RuleCaller
+    from interaction_gym.cua.score import summary
+    from interaction_gym.plugins.cli import main
+
+    plain, seen = RuleCaller.complete, []
+
+    async def picky(self, msgs, tools, **kw):  # (finds the first request wrong once, at its third tick)
+        r = await plain(self, msgs, tools, **kw)
+        out = json.loads(r["content"])
+        if isinstance(out, dict):
+            seen.append(1)
+            if len(seen) == 3:
+                out["steps"][0] = {"n": 1, "status": "wrong", "note": "the name is Alice Smyth"}
+                out["say"] = "Wait, the name should be Alice Smith."
+        return {**r, "content": json.dumps(out)}
+
+    monkeypatch.setattr(RuleCaller, "complete", picky)
+    monkeypatch.setenv("IG_SOUNDBANK", "synthetic")
+    (tmp_path / "toy.yml").write_text(TICK_ON_TOY.replace("ids: [message, [add_contact, alarm]], cues: [none, staged]",
+                                                          "ids: [[add_contact, alarm]], cues: [staged]"))
+    assert main(["run", "cua_live", "--patch", str(tmp_path / "toy.yml"), "--set", "env.max_ms=120000", "--out", str(tmp_path / "run")]) in (0, None)
+    m = json.loads((tmp_path / "run" / "episodes.jsonl").read_text().splitlines()[0])["meta"]
+    (x,) = m["cua"]["corrections"]
+    assert x["by"] == "tick" and "Alice Smith" in x["said"] and "Smyth" in x["problems"][0]
+    assert "1 correction" in m["note"]
+    res = {**m["cua"], "accepted_wrong": [1]}
+    assert "caller took request 2 as done (checker: not)" in summary(res)
+
+
+def test_a_call_that_errors_part_way_is_kept_and_a_failed_start_frees_its_machine(tmp_path, monkeypatch):
+    """An error part way through a call (e.g. the agent's model refuses a request) ends the call there and keeps it
+    (end_reason error, cua.unfinished, cua.error); an attempt that fails at once lets its machine go, so the retry
+    gets one (one toy machine for both calls)."""
+    import json
+
+    from interaction_gym.cua.script import ScriptedAgent
+    from interaction_gym.plugins.cli import main
+
+    real, n = ScriptedAgent.act, {"starts": 0}
+
+    async def flaky(self, t, obs):
+        if t == 0 and not getattr(self, "_started", False):
+            self._started = True
+            n["starts"] += 1
+            if n["starts"] == 1:
+                raise ConnectionRefusedError("the first attempt cannot reach its model")
+        if t >= 6000 and "add_contact" in self.steps[0]["spec"]["id"]:
+            raise RuntimeError("Input length (66453) exceeds model's maximum context length (65536).")
+        return await real(self, t, obs)
+
+    monkeypatch.setattr(ScriptedAgent, "act", flaky)
+    monkeypatch.setenv("IG_SOUNDBANK", "synthetic")
+    (tmp_path / "toy.yml").write_text(TICK_ON_TOY.replace("ids: [message, [add_contact, alarm]], cues: [none, staged]",
+                                                          "ids: [message, [add_contact, alarm]], cues: [none, staged]"))
+    assert main(["run", "cua_live", "--patch", str(tmp_path / "toy.yml"), "--set", "env.max_ms=120000", "--out", str(tmp_path / "run")]) in (0, None)
+    eps = {json.loads(x)["meta"]["task_id"]: json.loads(x)["meta"] for x in (tmp_path / "run" / "episodes.jsonl").read_text().splitlines()}
+    cut = next(m for k, m in eps.items() if "add_contact" in k)
+    assert cut["end_reason"] == "error" and cut["cua"]["unfinished"] and "context length" in cut["cua"]["error"]
+    assert cut["note"].startswith("unfinished (RuntimeError") and 6000 <= cut["duration_ms"] < 8000
+    assert len(eps) == 3  # (the first call's failed start was retried: its machine was let go)
+
+
+def test_a_rate_limit_is_waited_out_whatever_the_retries(monkeypatch):
+    """429 on tokens per minute (shared by every run on the account) clears by itself: waited out, not given up on."""
+    import io
+    import urllib.error
+
+    from interaction_gym import clients
+
+    calls, slept = [], []
+
+    class Resp(io.BytesIO):
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    def urlopen(req, timeout=0):
+        calls.append(1)
+        if len(calls) <= 4:
+            raise urllib.error.HTTPError(req.full_url, 429, "Too Many Requests", {"Retry-After": "0.3"},
+                                         io.BytesIO(b'{"error": {"message": "Rate limit reached ... tokens per min (TPM)"}}'))
+        return Resp(b"ok")
+
+    monkeypatch.setattr(clients.urllib.request, "urlopen", urlopen)
+    monkeypatch.setattr(clients.time, "sleep", slept.append)
+    assert clients._send("https://api.openai.com/v1/responses", b"{}", {}, retries=1) == b"ok" and len(calls) == 5
+    calls.clear()
+
+    def quota(req, timeout=0):
+        raise urllib.error.HTTPError(req.full_url, 429, "Too Many Requests", {}, io.BytesIO(b'{"error": {"code": "insufficient_quota"}}'))
+
+    monkeypatch.setattr(clients.urllib.request, "urlopen", quota)
+    try:
+        clients._send("https://api.openai.com/v1/responses", b"{}", {}, retries=1)
+        raise AssertionError("a used-up quota is not waited for")
+    except urllib.error.HTTPError as e:
+        assert e.code == 429
+
+
+def test_tick_caller_records_the_planned_ask_it_says(tmp_path, monkeypatch):
+    """A 'working' plan asks the next request while the first is under way, through a tick with the plan's note; the
+    tick's own look (the first step not yet done) must not drop the ask before it is said: it is recorded as the
+    plan's ask (not found later by its words, nor asked again by script)."""
+    import json
+
+    from interaction_gym.plugins.cli import main
+
+    monkeypatch.setenv("IG_SOUNDBANK", "synthetic")
+    (tmp_path / "toy.yml").write_text(
+        TICK_ON_TOY.replace("ids: [message, [add_contact, alarm]], cues: [none, staged]", "ids: [[add_contact, alarm]], cues: [staged]")
+        .replace("turns: tick, tick_ms: 1000, look_llm: look_llm}", "turns: tick, tick_ms: 1000, look_llm: look_llm, plan: {after: 0, over: 0, working: 1}}"))
+    assert main(["run", "cua_live", "--patch", str(tmp_path / "toy.yml"), "--set", "env.max_ms=120000", "--out", str(tmp_path / "run")]) in (0, None)
+    m = json.loads((tmp_path / "run" / "episodes.jsonl").read_text().splitlines()[0])["meta"]
+    (ask,) = m["cua"]["asks"]
+    assert ask["plan"] == "working" and not ask.get("own_words") and "+scripted" not in ask["how"]
+    assert m["cua"]["corrections"] == []  # (the planned ask is not a correction)

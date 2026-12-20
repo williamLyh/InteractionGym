@@ -32,6 +32,7 @@ import hashlib
 import io
 import json
 import os
+import random
 import re
 import time
 import urllib.error
@@ -56,31 +57,40 @@ class Speech(Protocol):
                     seed: int | None = None) -> Audio: ...
 
 
+RATE_WAIT_S = 900  # how long a rate-limited request is waited out (``_send``)
+
+
 def _send(url: str, data: bytes, headers: dict, timeout: float = 120, retries: int = 0) -> bytes:
     """POST ``data``. A server error (5xx), a rate limit (429, unless the quota is used up) or a dropped connection is
     retried ``retries`` times, after ``Retry-After`` if the server says, else 1, 2, 4 … (at most 30) s. A request
     error (4xx) is raised with the server's explanation in its message."""
-    for k in range(retries + 1):
+    waited, k = 0.0, -1
+    while True:
+        k += 1
         try:
             with urllib.request.urlopen(urllib.request.Request(url, data, headers), timeout=timeout) as r:
                 return r.read()
         except urllib.error.HTTPError as e:
             body = e.read()[:2000]
             retry = e.code >= 500 or (e.code == 429 and b"insufficient_quota" not in body)
-            if not retry or k == retries:
+            # a rate limit (tokens or requests per minute, shared by every run on the account) clears by itself: waited
+            # out for up to RATE_WAIT_S whatever ``retries`` says (simulated time does not move while a model is asked)
+            limited = retries > 0 and e.code == 429 and b"insufficient_quota" not in body and waited < RATE_WAIT_S
+            if not retry or (k >= retries and not limited):
                 e.msg = f"{e.msg}: {body.decode('utf-8', 'replace')}" if body else e.msg
                 raise e
             after = e.headers.get("Retry-After") if e.headers else None
         except (urllib.error.URLError, TimeoutError, ConnectionError):
-            if k == retries:
+            if k >= retries:
                 raise
             after = None
         try:
             delay = float(after) if after is not None else min(30.0, 2.0 ** k)
         except ValueError:
             delay = min(30.0, 2.0 ** k)
+        delay *= 0.75 + random.random() * 0.5  # (calls that were limited together do not all come back together)
         time.sleep(delay)
-    raise AssertionError("unreachable")
+        waited += delay
 
 
 def _post(url: str, payload: dict, api_key: str | None, timeout: float = 120, retries: int = 0) -> bytes:

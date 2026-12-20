@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import json
 import re
+import time
 
 from ..agents.memory import Pictures, cutoff
 from ..integrations import cobrowse as co
@@ -442,7 +443,7 @@ class CUACaller(oa.AppUser):
         """One tick: the judgement of each request (as a look) and what to say now — a ``UserTurn`` (empty text:
         nothing; None: the caller has nothing more to say and ends)."""
         c = st["co"]
-        c["tick_t"] = t
+        c["tick_t"], t0 = t, time.monotonic()
         words = lambda x: (x.text or (x.data if isinstance(x.data, str) else "") or "").strip()  # noqa: E731
         mine = {x.id for x in st["mine"].values()}
         lines = sorted((x for x in (*st["mine"].values(), *st["agent"].values()) if x.kind is None and words(x) and x.end <= t),
@@ -461,7 +462,15 @@ class CUACaller(oa.AppUser):
             state += " You are not finished with this call yet: do not say goodbye."
         asked = [(k, s) for k, s in enumerate(c["steps"]) if s["asked"]]
         wants = "\n".join(f"{n}. {s['want']}" for n, (_, s) in enumerate(asked, 1))
-        system = TICK_SYSTEM.format(persona=self.source.messages(st["task"], [])[0]["content"])
+        persona = self.source.messages(st["task"], [])[0]["content"]
+        for x in c["steps"]:  # (a changed mind: what they want is the new value from then on, as CUASource.messages)
+            ch = x.get("change")
+            if ch and ch.get("told_t") is not None:
+                persona = persona.replace(ch["want_old"], ch["want_new"])
+                state += f" You have changed your mind: you now want {ch['new']!r}, not {ch['old']!r}."
+        if any(not x["asked"] for x in c["steps"]) and not note.strip():
+            state += " Ask for nothing new now: you ask for your next request only when a note tells you to."
+        system = TICK_SYSTEM.format(persona=persona)
         ask = TICK_ASK.format(now=t / 1000, state=state, asked=wants, note=("\n" + note.strip()) if note.strip() else "")
         try:
             raw = await self._look_with_memory(c, t, new, ask, system)
@@ -470,12 +479,21 @@ class CUACaller(oa.AppUser):
             say = str(out.get("say") or "")
         except Exception:  # noqa: BLE001 — (no answer, or not JSON: the last look stands, nothing said)
             return UserTurn("")
-        c.setdefault("ticks", []).append({"t": t, "say": say, "note": bool(note.strip())})
+        c.setdefault("ticks", []).append({"t": t, "say": say, "note": bool(note.strip()), "ms": round((time.monotonic() - t0) * 1000)})
+        asking = c.get("note")
         self._judge(c, t, asked, got)
+        if asking is not None and c.get("note") is None:  # (the plan's ask this tick carries: the eyes' view of the earlier
+            c["note"] = asking  # steps must not drop it before the line is said, or the line is not taken as the request)
         if SILENT in say or not _spoken(say.replace(STOP, "")) and STOP not in say:
             return UserTurn("")
+        problems = self.eyes.problems(c["steps"], c["view"])
+        if problems and not c.get("noticing") and not note.strip():  # a correction of its own (one the eyes called for
+            # is recorded by _notice; a line the plan called for — a request, a changed mind — is not one)
+            agent = self._latest(st["agent"], t)
+            c["corrections"].append({"t": t, "problems": list(problems), "late": self.eyes.late(c["view"], problems),
+                                     "barge_in": agent is not None and agent.active(t), "said": say.replace(STOP, "").strip(), "by": "tick"})
         if c.get("notice_at") is not None:  # (it says what it sees itself: no second line about the same problem)
-            c["raised"], c["notice_at"] = tuple(self.eyes.problems(c["steps"], c["view"])), None
+            c["raised"], c["notice_at"] = tuple(problems), None
         text = _spoken(say, keep_pauses=True)
         if STOP in say:
             pending = any(r["status"] != "done" for s, r in zip(c["steps"], c["view"]["steps"]) if s["asked"])
@@ -514,6 +532,7 @@ class CUACaller(oa.AppUser):
         (for good), ``ask`` last; its answer joins the history too."""
         if "eye" not in c:
             c["eye"] = {"pics": Pictures(self.look_llm), "hist": [{"role": "system", "content": system}]}
+        c["eye"]["hist"][0] = {"role": "system", "content": system}  # (it changes only with a changed mind)
         eye = c["eye"]
         msg = await eye["pics"].message([(t, c["png"])])
         if new_lines:

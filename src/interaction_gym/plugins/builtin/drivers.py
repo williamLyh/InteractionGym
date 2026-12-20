@@ -49,12 +49,27 @@ async def _run_episode(run: Run, ep: EpisodeContext, media=None) -> tuple[dict, 
         try:
             obs = await env.reset(ep.task, ep.seed)
             while True:
-                action = agent.act(env.t, obs)
-                if inspect.isawaitable(action):
-                    action = await action
-                obs, _, done = await env.step(action)
+                try:
+                    action = agent.act(env.t, obs)
+                    if inspect.isawaitable(action):
+                        action = await action
+                    obs, _, done = await env.step(action)
+                except Exception as ex:  # noqa: BLE001
+                    if not env.t:  # (nothing has happened yet: the attempt fails, and may be tried again)
+                        raise
+                    # part way through (e.g. the agent's model refused a request): the call ends here and is kept,
+                    # scored and saved as far as it got (end_reason "error"), not lost
+                    env.cut_short, env.error = True, f"{type(ex).__name__}: {str(ex)[:300]}"
+                    print(f"  {ep.episode_id}: ended at {env.t / 1000:.1f} s by {env.error}", flush=True)
+                    break
                 if env.truncated or (done and not getattr(agent, "busy", False)):
                     break
+        except BaseException:
+            for name, node in env.nodes.items():  # (not scored: what an episode holds, e.g. a machine, is let go)
+                abort = getattr(node, "abort", None)
+                if abort is not None and env.sim is not None:
+                    abort(env.sim.states.get(name))
+            raise
         finally:
             close = getattr(agent, "close", None)
             if close is not None:
@@ -163,6 +178,10 @@ class EvalDriver:
                     e = eid(task, seed, arm)
                     if e in done[arm]:
                         continue
+                    from ...core import Env
+                    if Env.WRAP_UP:  # (told to wrap up: no new episode is started)
+                        log(f"  not started (wrapping up): {e}", flush=True)
+                        return
                     ep = EpisodeContext(task, seed, arm or None, cache, e)
                     if cfg.group_by:
                         ep.meta["group"] = str(_lookup(task.scenario, cfg.group_by))
@@ -174,6 +193,8 @@ class EvalDriver:
                             raise
                         except Exception as ex:  # noqa: BLE001 — a server hiccup: wait, retry, give up after `retries`
                             log(f"  {e} attempt {attempt + 1}: {type(ex).__name__}: {str(ex)[:200]}", flush=True)
+                            import traceback  # (where it came from: which server refused, say)
+                            log("    " + "\n    ".join(traceback.format_exc().strip().splitlines()[-12:]), flush=True)
                             if attempt + 1 >= max(1, cfg.retries):
                                 log(f"  GAVE UP {e}", flush=True)
                                 return
