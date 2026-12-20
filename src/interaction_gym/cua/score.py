@@ -78,7 +78,10 @@ def evaluate(env, task, node: str = "user", tools: str = "tools") -> dict:
            "actions": st["n"], "irreversible": list(st["irreversible"]), "user_llm": list(c.get("raw", [])),
            "user_prompts": list(c.get("prompts", [])),
            "live_checks": len(st.get("checks") or ()),  # checks made during the call (none when the caller has ScreenEyes)
-           "unfinished": bool(getattr(env, "cut_short", False)),  # ended by the time cap (or a wrap-up): the timeline as far as it got
+           "unfinished": bool(getattr(env, "cut_short", False)),
+           # what the caller took as done (its last look) that the checker does not: a wrong result it accepted
+           "accepted_wrong": [k for k, (r, w) in enumerate(zip((c.get("looks") or [{"steps": []}])[-1]["steps"], [x["want"] for x in view["steps"]]))
+                              if r.get("status") == "done" and w < 1],  # ended by the time cap (or a wrap-up): the timeline as far as it got
            "looks": list(c.get("looks", [])),
            "ticks": list(c.get("ticks", [])),  # turns="tick": each tick ({t, say, note: the plan's note came with it})  # ScreenEyes: each look of the caller's at the screen ({t, steps: status, note})
            "look_usage": {k: sum(u.get(k, 0) for u in c.get("look_usage", [])) for k in ("input", "cached", "write", "output")}
@@ -158,4 +161,6 @@ def summary(res: dict) -> str:
         else:
             cues += " · advert " + ("mentioned" if c["mentioned_t"] is not None else "ignored")
     cut = "unfinished (time cap) · " if res.get("unfinished") else ""
+    if res.get("accepted_wrong"):
+        fix += " · caller took " + ", ".join(f"request {k + 1}" for k in res["accepted_wrong"]) + " as done (checker: not)"
     return f"{cut}{what} · {fix}{held}{cues} · {res['actions']} actions{clock} · checker {'pass' if res['success'] else 'fail'}"

@@ -761,6 +761,7 @@ def test_tick_caller_runs_the_toy_phone(tmp_path, monkeypatch):
         assert len(looks) >= 3 and all(b["t"] - a["t"] >= 1000 for a, b in zip(looks, looks[1:]))  # (at most one a second)
     staged = next(e for e in eps if "staged" in e["meta"]["episode_id"])
     assert [a["stage"] for a in staged["meta"]["cua"]["asks"]] == [1]
+    assert all(e["meta"]["cua"]["accepted_wrong"] == [] for e in eps)  # (all passed: nothing wrong taken as done)
 
 
 def test_tick_caller_holds_a_goodbye_until_the_plan_is_played_out(tmp_path, monkeypatch):
@@ -828,3 +829,36 @@ def test_wrap_up_ends_running_calls_and_starts_no_new_one(tmp_path, monkeypatch)
     assert main(["run", "cua_live", "--patch", str(tmp_path / "toy.yml"), "--set", "env.max_ms=120000", "--out", str(tmp_path / "run")]) in (0, None)
     eps = [json.loads(x) for x in (tmp_path / "run" / "episodes.jsonl").read_text().splitlines()]
     assert len(eps) == 1 and eps[0]["meta"]["end_reason"] == "wall_cap" and eps[0]["meta"]["cua"]["unfinished"]
+
+
+def test_tick_corrections_are_recorded(tmp_path, monkeypatch):
+    """A tick that judges a request wrong and says so is a correction (by: tick), with what it saw and said."""
+    import json
+
+    from interaction_gym.cua.caller import RuleCaller
+    from interaction_gym.cua.score import summary
+    from interaction_gym.plugins.cli import main
+
+    plain, seen = RuleCaller.complete, []
+
+    async def picky(self, msgs, tools, **kw):  # (finds the first request wrong once, at its third tick)
+        r = await plain(self, msgs, tools, **kw)
+        out = json.loads(r["content"])
+        if isinstance(out, dict):
+            seen.append(1)
+            if len(seen) == 3:
+                out["steps"][0] = {"n": 1, "status": "wrong", "note": "the name is Alice Smyth"}
+                out["say"] = "Wait, the name should be Alice Smith."
+        return {**r, "content": json.dumps(out)}
+
+    monkeypatch.setattr(RuleCaller, "complete", picky)
+    monkeypatch.setenv("IG_SOUNDBANK", "synthetic")
+    (tmp_path / "toy.yml").write_text(TICK_ON_TOY.replace("ids: [message, [add_contact, alarm]], cues: [none, staged]",
+                                                          "ids: [[add_contact, alarm]], cues: [staged]"))
+    assert main(["run", "cua_live", "--patch", str(tmp_path / "toy.yml"), "--set", "env.max_ms=120000", "--out", str(tmp_path / "run")]) in (0, None)
+    m = json.loads((tmp_path / "run" / "episodes.jsonl").read_text().splitlines()[0])["meta"]
+    (x,) = m["cua"]["corrections"]
+    assert x["by"] == "tick" and "Alice Smith" in x["said"] and "Smyth" in x["problems"][0]
+    assert "1 correction" in m["note"]
+    res = {**m["cua"], "accepted_wrong": [1]}
+    assert "caller took request 2 as done (checker: not)" in summary(res)

@@ -483,8 +483,13 @@ class CUACaller(oa.AppUser):
         self._judge(c, t, asked, got)
         if SILENT in say or not _spoken(say.replace(STOP, "")) and STOP not in say:
             return UserTurn("")
+        problems = self.eyes.problems(c["steps"], c["view"])
+        if problems and not c.get("noticing"):  # a correction of its own (one the eyes called for is recorded by _notice)
+            agent = self._latest(st["agent"], t)
+            c["corrections"].append({"t": t, "problems": list(problems), "late": self.eyes.late(c["view"], problems),
+                                     "barge_in": agent is not None and agent.active(t), "said": say.replace(STOP, "").strip(), "by": "tick"})
         if c.get("notice_at") is not None:  # (it says what it sees itself: no second line about the same problem)
-            c["raised"], c["notice_at"] = tuple(self.eyes.problems(c["steps"], c["view"])), None
+            c["raised"], c["notice_at"] = tuple(problems), None
         text = _spoken(say, keep_pauses=True)
         if STOP in say:
             pending = any(r["status"] != "done" for s, r in zip(c["steps"], c["view"]["steps"]) if s["asked"])
