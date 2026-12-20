@@ -462,7 +462,15 @@ class CUACaller(oa.AppUser):
             state += " You are not finished with this call yet: do not say goodbye."
         asked = [(k, s) for k, s in enumerate(c["steps"]) if s["asked"]]
         wants = "\n".join(f"{n}. {s['want']}" for n, (_, s) in enumerate(asked, 1))
-        system = TICK_SYSTEM.format(persona=self.source.messages(st["task"], [])[0]["content"])
+        persona = self.source.messages(st["task"], [])[0]["content"]
+        for x in c["steps"]:  # (a changed mind: what they want is the new value from then on, as CUASource.messages)
+            ch = x.get("change")
+            if ch and ch.get("told_t") is not None:
+                persona = persona.replace(ch["want_old"], ch["want_new"])
+                state += f" You have changed your mind: you now want {ch['new']!r}, not {ch['old']!r}."
+        if any(not x["asked"] for x in c["steps"]) and not note.strip():
+            state += " Ask for nothing new now: you ask for your next request only when a note tells you to."
+        system = TICK_SYSTEM.format(persona=persona)
         ask = TICK_ASK.format(now=t / 1000, state=state, asked=wants, note=("\n" + note.strip()) if note.strip() else "")
         try:
             raw = await self._look_with_memory(c, t, new, ask, system)
@@ -515,6 +523,7 @@ class CUACaller(oa.AppUser):
         (for good), ``ask`` last; its answer joins the history too."""
         if "eye" not in c:
             c["eye"] = {"pics": Pictures(self.look_llm), "hist": [{"role": "system", "content": system}]}
+        c["eye"]["hist"][0] = {"role": "system", "content": system}  # (it changes only with a changed mind)
         eye = c["eye"]
         msg = await eye["pics"].message([(t, c["png"])])
         if new_lines:
