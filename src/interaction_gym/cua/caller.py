@@ -480,11 +480,15 @@ class CUACaller(oa.AppUser):
         except Exception:  # noqa: BLE001 — (no answer, or not JSON: the last look stands, nothing said)
             return UserTurn("")
         c.setdefault("ticks", []).append({"t": t, "say": say, "note": bool(note.strip()), "ms": round((time.monotonic() - t0) * 1000)})
+        asking = c.get("note")
         self._judge(c, t, asked, got)
+        if asking is not None and c.get("note") is None:  # (the plan's ask this tick carries: the eyes' view of the earlier
+            c["note"] = asking  # steps must not drop it before the line is said, or the line is not taken as the request)
         if SILENT in say or not _spoken(say.replace(STOP, "")) and STOP not in say:
             return UserTurn("")
         problems = self.eyes.problems(c["steps"], c["view"])
-        if problems and not c.get("noticing"):  # a correction of its own (one the eyes called for is recorded by _notice)
+        if problems and not c.get("noticing") and not note.strip():  # a correction of its own (one the eyes called for
+            # is recorded by _notice; a line the plan called for — a request, a changed mind — is not one)
             agent = self._latest(st["agent"], t)
             c["corrections"].append({"t": t, "problems": list(problems), "late": self.eyes.late(c["view"], problems),
                                      "barge_in": agent is not None and agent.active(t), "said": say.replace(STOP, "").strip(), "by": "tick"})

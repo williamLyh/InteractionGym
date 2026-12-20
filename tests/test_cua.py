@@ -934,3 +934,22 @@ def test_a_rate_limit_is_waited_out_whatever_the_retries(monkeypatch):
         raise AssertionError("a used-up quota is not waited for")
     except urllib.error.HTTPError as e:
         assert e.code == 429
+
+
+def test_tick_caller_records_the_planned_ask_it_says(tmp_path, monkeypatch):
+    """A 'working' plan asks the next request while the first is under way, through a tick with the plan's note; the
+    tick's own look (the first step not yet done) must not drop the ask before it is said: it is recorded as the
+    plan's ask (not found later by its words, nor asked again by script)."""
+    import json
+
+    from interaction_gym.plugins.cli import main
+
+    monkeypatch.setenv("IG_SOUNDBANK", "synthetic")
+    (tmp_path / "toy.yml").write_text(
+        TICK_ON_TOY.replace("ids: [message, [add_contact, alarm]], cues: [none, staged]", "ids: [[add_contact, alarm]], cues: [staged]")
+        .replace("turns: tick, tick_ms: 1000, look_llm: look_llm}", "turns: tick, tick_ms: 1000, look_llm: look_llm, plan: {after: 0, over: 0, working: 1}}"))
+    assert main(["run", "cua_live", "--patch", str(tmp_path / "toy.yml"), "--set", "env.max_ms=120000", "--out", str(tmp_path / "run")]) in (0, None)
+    m = json.loads((tmp_path / "run" / "episodes.jsonl").read_text().splitlines()[0])["meta"]
+    (ask,) = m["cua"]["asks"]
+    assert ask["plan"] == "working" and not ask.get("own_words") and "+scripted" not in ask["how"]
+    assert m["cua"]["corrections"] == []  # (the planned ask is not a correction)
