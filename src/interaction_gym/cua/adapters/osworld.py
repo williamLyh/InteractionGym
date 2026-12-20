@@ -190,9 +190,10 @@ class _NoManager:
 
 
 FAST = (" Actions return as soon as they are done, without a picture: you watch the screen as a video, a new frame every "
-        "fraction of a second; read what is on it, and where, from the pictures. read_screen() lists the screen's elements "
-        "(tag, name, text, position, size), but it is slow (the machine takes seconds to list them): do not use it to see "
-        "the screen, only when you cannot place a small element from the pictures. When there is nothing to do, or you are "
+        "fraction of a second; read what is on it, and where, from the pictures; that is how you see the screen. read_screen() lists the "
+        "screen's elements (tag, name, text, position, size), but it is slow (2 to 15 seconds, while you can do nothing "
+        "else): use it only when the pictures cannot tell you what you need, such as a long file name cut short under an "
+        "icon or text too small to read, never to look at the screen in general or before you have a picture. When there is nothing to do, or you are "
         "waiting for something (an app starting, a file saving), call no tool and say nothing: you are woken when the screen "
         "changes or the caller speaks. To enter more than a few words (code, a paragraph, a list), use paste(text): it puts "
         "the text on the clipboard and presses ctrl+v, as a person pastes what they prepared; type(text) is for short "
