@@ -83,6 +83,7 @@ class ToolChatConfig(ChatConfig):
     effort: str | None = None  # its reasoning effort
     cache: bool = False  # explicit prompt-cache breakpoints (the instructions and the history before the newest pictures)
     max_calls: int | None = None  # stop calling the model after this many requests (a cost cap, per client)
+    upload: bool = False  # (responses) pictures uploaded once and sent by file id: a long picture history stays a small request
 
 
 @plugin("backend", "tool_chat", config=ToolChatConfig)
@@ -93,7 +94,7 @@ def tool_chat(ctx, cfg: ToolChatConfig):
     base = cfg.base_url or "https://api.openai.com/v1"
     client = ToolChat(base, cfg.model, cfg.native, api_key_env=cfg.api_key_env, api=cfg.api, retries=cfg.retries, timeout=cfg.timeout,
                       reasoning_tokens=cfg.reasoning_tokens, responses=cfg.responses, effort=cfg.effort, cache=cfg.cache,
-                      max_calls=cfg.max_calls, **cfg.defaults)
+                      max_calls=cfg.max_calls, upload=cfg.upload, **cfg.defaults)
     if cfg.seed == "episode":
         raise PluginError("backend/tool_chat: the cascaded agent seeds its own calls per episode; use seed: null")
     return _seeded(client, cfg.seed, cfg.cached)

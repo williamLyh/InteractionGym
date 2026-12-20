@@ -36,11 +36,12 @@ import hashlib
 import json
 import re
 import time
+import urllib.request
 from array import array
 from dataclasses import dataclass, replace
 
 from ..audio import Audio
-from ..clients import OPENAI_URL, _client_http, _count, _count_tokens, _post, openai_chat_payload, openai_post
+from ..clients import OPENAI_URL, _client_http, _count, _count_tokens, _post, _send, openai_chat_payload, openai_post
 from ..core import SESSION, AgentSpec, Frame, Segment, Session
 from ..tools import CALL, ToolCall, ToolResult
 
@@ -124,11 +125,15 @@ class ToolChat:
 
     def __init__(self, base_url: str, model: str, native: bool = False, *, api_key_env: str | None = None,
                  api: str | None = None, retries: int | None = None, timeout: float = 180, reasoning_tokens: int = 2048,
-                 responses: bool = False, effort: str | None = None, cache: bool = False, max_calls: int | None = None, **defaults):
+                 responses: bool = False, effort: str | None = None, cache: bool = False, max_calls: int | None = None,
+                 upload: bool = False, **defaults):
         """``responses``: OpenAI's Responses API instead of chat completions (models that take function tools only
         there, e.g. gpt-6-astra: its reasoning cannot be turned off, and chat completions refuse tools with reasoning);
-        ``effort``: its reasoning effort."""
+        ``effort``: its reasoning effort. ``upload`` (the Responses API): pictures are uploaded once (``upload``) and
+        sent by file id (``{"type": "image_file", "file_id"}`` parts), so a history of many pictures stays a small request."""
         self.responses, self.effort, self.cache, self.max_calls = responses, effort, cache, max_calls
+        self.upload_images = upload and responses
+        self.base = base_url.rstrip("/")
         self.url = base_url.rstrip("/") + ("/responses" if responses else "/chat/completions")
         self.model, self.defaults = model, defaults
         _client_http(self, base_url, api, api_key_env, retries)
@@ -141,6 +146,27 @@ class ToolChat:
 
     def _post(self, payload: dict) -> dict:
         return json.loads(_post(self.url, payload, self.api_key, self.timeout, self.retries))
+
+    async def upload(self, png: bytes) -> str:
+        """Upload a picture (purpose ``vision``); its file id."""
+        bd = hashlib.sha1(png).hexdigest()
+        body = (f"--{bd}\r\nContent-Disposition: form-data; name=\"purpose\"\r\n\r\nvision\r\n--{bd}\r\nContent-Disposition: form-data; "
+                f"name=\"file\"; filename=\"screen.png\"\r\nContent-Type: image/png\r\n\r\n").encode() + png + f"\r\n--{bd}--\r\n".encode()
+        headers = {"Content-Type": "multipart/form-data; boundary=" + bd, "Authorization": f"Bearer {self.api_key}"}
+        out = await asyncio.to_thread(_send, self.base + "/files", body, headers, self.timeout, self.retries)
+        self.usage["uploads"] = self.usage.get("uploads", 0) + 1
+        return json.loads(out)["id"]
+
+    async def delete(self, file_id: str) -> None:
+        """Delete an uploaded picture (best effort: a failure leaves it on the account)."""
+        def go():
+            req = urllib.request.Request(f"{self.base}/files/{file_id}", method="DELETE", headers={"Authorization": f"Bearer {self.api_key}"})
+            with urllib.request.urlopen(req, timeout=60) as r:
+                r.read()
+        try:
+            await asyncio.to_thread(go)
+        except Exception:  # noqa: BLE001
+            pass
 
     @staticmethod
     def _responses_input(messages: list[dict]) -> tuple[str | None, list[dict]]:
@@ -161,6 +187,7 @@ class ToolChat:
             else:
                 if isinstance(content, list):
                     content = [{"type": "input_text", "text": p["text"]} if p.get("type") == "text"
+                               else {"type": "input_image", "file_id": p["file_id"]} if p.get("type") == "image_file"
                                else {"type": "input_image", "image_url": p["image_url"]["url"]} for p in content]
                 items.append({"role": role, "content": content})
         return instructions, items
@@ -222,7 +249,9 @@ class ToolChat:
                 calls.append({"name": o["name"], "arguments": json.loads(o.get("arguments") or "{}")})
             elif o.get("type") == "message":
                 content += "".join(c.get("text", "") for c in o.get("content") or [] if c.get("type") == "output_text")
-        return {"content": content.strip(), "tool_calls": calls, "completion_tokens": u.get("output_tokens", 0), "wall_ms": wall}
+        return {"content": content.strip(), "tool_calls": calls, "completion_tokens": u.get("output_tokens", 0), "wall_ms": wall,
+                "usage": {"input": u.get("input_tokens", 0), "cached": (u.get("input_tokens_details") or {}).get("cached_tokens", 0),
+                          "write": (u.get("input_tokens_details") or {}).get("cache_write_tokens", 0), "output": u.get("output_tokens", 0)}}
 
     async def complete(self, messages: list[dict], tools: list[dict], **kw) -> dict:
         if self.responses:

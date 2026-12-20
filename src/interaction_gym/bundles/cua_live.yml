@@ -72,11 +72,11 @@
     - id: agent_llm
       plugin: backend/tool_chat
       config: {model: "${IG_VLM_MODEL:-gpt-6.1-terra}", base_url: "${IG_VLM_URL:-https://api.openai.com/v1}", native: true,
-               responses: true, effort: low, cache: true, max_calls: 2000}
+               responses: true, effort: low, cache: true, upload: true, max_calls: 2000}
 
     - id: agent
       plugin: agent/screen_tool
-      config: {llm: agent_llm, tts: fast_tts, steady: true, llm_ms: 200, look_ms: 2000, max_rounds: 500, max_frames: 6,
+      config: {llm: agent_llm, tts: fast_tts, steady: true, llm_ms: 200, look_ms: 2000, max_rounds: 500, memory_ms: 20000, step_ms: 5000,
                early: true, endpoint_ms: [500, 150, 150], hold_unfinished: true, asr_like: true}
 
     - id: cua

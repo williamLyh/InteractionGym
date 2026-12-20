@@ -58,13 +58,14 @@ def settings(a) -> list[str]:
     # the assistant
     s.update({"agent_llm.native": a.native or a.vlm_responses, "agent_llm.responses": a.vlm_responses,
               "agent_llm.effort": a.vlm_effort if a.vlm_responses else None, "agent_llm.cache": a.vlm_responses,
-              "agent_llm.max_calls": a.max_agent_calls, "agent_llm.model": getenv("IG_VLM_MODEL", getenv("IG_LLM_MODEL", "Qwen3.8-27B")),
+              "agent_llm.upload": a.vlm_responses and a.memory_s > 0, "agent_llm.max_calls": a.max_agent_calls, "agent_llm.model": getenv("IG_VLM_MODEL", getenv("IG_LLM_MODEL", "Qwen3.8-27B")),
               "agent_llm.base_url": getenv("IG_VLM_URL", getenv("IG_LLM_URL", "http://localhost:8000/v1"))})
     if not a.vlm_responses:
         s["agent_llm.defaults"] = {"max_tokens": 500, "temperature": 0}
     voiced = a.tts or a.voices
     s.update({"agent.llm_ms": "measured" if real else a.llm_ms, "agent.look_ms": a.look_ms, "agent.max_rounds": a.max_rounds,
-              "agent.max_frames": a.max_frames, "agent.narrate": a.narrate, "agent.early": a.early, "agent.asr_like": a.asr_like,
+              "agent.max_frames": a.max_frames, "agent.memory_ms": round(a.memory_s * 1000) if a.memory_s > 0 else None,
+              "agent.step_ms": round(a.memory_step_s * 1000), "agent.narrate": a.narrate, "agent.early": a.early, "agent.asr_like": a.asr_like,
               "agent.hold_unfinished": a.hold_unfinished, "agent.voice": a.agent_voice, "agent.steady": a.voices,
               "agent.endpoint_ms": [float(x) for x in a.endpoint_ms.split(",")] if a.endpoint_ms else None,
               "agent.tts": "fast_tts" if voiced else None, "fast_tts.rate": a.speech_rate})
@@ -123,6 +124,9 @@ def main(argv=None) -> int:
     ap.add_argument("--check-ms", type=int, help="check the machine at most this often (simulated ms); default: after every action")
     ap.add_argument("--narrate", action="store_true", help="say the words that come with tool calls too (default: only what is for the caller)")
     ap.add_argument("--max-frames", type=int, default=6, help="frames per agent call (the stream since its last call)")
+    ap.add_argument("--memory-s", type=float, default=20, help="the agent's short-term memory: every frame kept this long, "
+                    "then dropped --memory-step-s at a time (prompt caching); 0: only the frames since its last call (--max-frames)")
+    ap.add_argument("--memory-step-s", type=float, default=5)
     ap.add_argument("--native", action="store_true", help="the VLM server parses tool calls itself")
     ap.add_argument("--vlm-responses", action="store_true", help="the agent on OpenAI's Responses API (IG_VLM_URL=https://api.openai.com/v1, "
                     "a model that takes function tools only there)")

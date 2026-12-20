@@ -3,7 +3,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
+import hashlib
 import json
 import random
 import re
@@ -162,6 +164,8 @@ EARLY = ("(The caller is still speaking. So far you have heard: \"{heard}\". Do 
 GIVE_UP = ("fail", "done", "finish", "give_up")  # tools an early round is not offered: a request half heard is not one to end
 HOLD = ("(The caller has paused. If their words so far are clearly an unfinished sentence — they stopped mid-thought — "
         "say nothing and call no tool: they will go on. Otherwise answer.)")
+MEMORY = ("(The images above are your screen as it streamed in, oldest first, each followed by its time; the last one is "
+          "now. Only the last few seconds of the screen are kept.)")
 STREAM = "(The images above are your screen as it streamed in since you last looked, oldest first; the last one is now.)"
 GLANCE_STREAM = ("(Your screen has changed and you did not do it. If you need to act or say something now, do; otherwise reply "
                  "with exactly " + SILENT + ".)")
@@ -206,14 +210,24 @@ class ScreenToolAgent:
     CUA demos), like a duplex model's time chunk. While the user
     is talking, the agent starts no new round, and stops (or never starts) speaking. ``keep_results``: only the newest
     so many tool results are sent in full (older pages are dropped from the history, like older pictures). ``rules``: its
-    manners (``RULES``), put before the session's instructions (what it operates and how); "" for those alone."""
+    manners (``RULES``), put before the session's instructions (what it operates and how); "" for those alone.
+
+    ``memory_ms`` (a short-term memory, for prompt caching): the history keeps every picture it was sent, in order,
+    for at least ``memory_ms`` of simulated time; older ones go ``step_ms`` at a time (older tool results too). So
+    between two steps the prompt only grows at its end and each call reads all of the last one from the cache; at a
+    step it is written once more from the first dropped picture on. ``max_frames`` and ``keep_results`` then do not
+    apply. With an LLM that uploads pictures (``ToolChat(upload=True)``) they are sent by file id, and deleted once
+    out of the memory."""
 
     def __init__(self, spec: AgentSpec, llm, llm_ms: int | str = 800, look_ms: int = 1000, max_rounds: int = 12, tts=None,
                  voice: str = "aiden", language: str = "English", screen: str = SCREEN, wps: float = 2.8, keep_results: int | None = None,
                  max_frames: int = 6, quiet: bool = False, early: bool = False, early_words: int = 3, early_ms: int = 400,
                  endpoint_ms: tuple | None = None, asr_like: bool = False, seed: int = 0, hold_unfinished: bool = False,
-                 rules: str = RULES):
+                 rules: str = RULES, memory_ms: int | None = None, step_ms: int = 5000):
         self.rules = rules
+        self.memory_ms, self.step_ms = memory_ms, step_ms
+        self.files: dict[str, str] = {}  # picture (sha1) -> uploaded file id
+        self.shown_t = -1  # the newest picture in the history
         self.spec, self.llm, self.llm_ms, self.look_ms, self.max_rounds = spec, llm, llm_ms, look_ms, max_rounds
         self.quiet = quiet
         # semantic endpointing: while the user talks, act on what has been heard once it is a request (tools only, silent)
@@ -243,7 +257,8 @@ class ScreenToolAgent:
         return {"name": "vision LLM + tools on a shared screen" + (" (TTS out)" if self.tts else " (text)"), "kind": "cascaded" if self.tts else "text",
                 "model": getattr(self.llm, "model", None), "hears": "the user's transcript (no ASR)",
                 "sees": f"{self.spec.video or self.screen} ({f'{self.spec.fps:g} frames/s, ' if self.spec.video else ''}every distinct frame since its last call, "
-                f"at most {self.max_frames}; a glance when the other side changes it, at most one per {self.look_ms} ms)",
+                + (f"all kept for {self.memory_ms / 1000:g}-{(self.memory_ms + self.step_ms) / 1000:g} s" if self.memory_ms is not None else f"at most {self.max_frames}")
+                + f"; a glance when the other side changes it, at most one per {self.look_ms} ms)",
                 "video": {"stream": self.spec.video or self.screen, "fps": self.spec.fps if self.spec.video else None, "max_frames": self.max_frames},
                 "acts": "the session's tools", "llm_ms": self.llm_ms, "tts": getattr(self.tts, "model", None), "voice": self.voice if self.tts else None}
 
@@ -278,7 +293,7 @@ class ScreenToolAgent:
                             mu, sd, lo = (tuple(self.endpoint_ms) + (150,))[:3]
                             self.speak_after = max(self.speak_after, end + max(lo, round(self.rng.gauss(mu, sd))))
             elif isinstance(f.data, ToolResult) and f.data.id in self.pending:
-                self.msgs.append({"role": "tool", "tool_call_id": f.data.id, "content": f.data.content})
+                self.msgs.append({"role": "tool", "tool_call_id": f.data.id, "content": f.data.content, "_t": t})
                 self.pending.discard(f.data.id)
                 results = True
         if self.early and self.heard and not self.pending and t >= self.ready_t:
@@ -302,14 +317,15 @@ class ScreenToolAgent:
         self.rounds += 1
         t0 = time.monotonic()
         frames = self._take(t)
-        r = await self.llm.complete(self._with_screen(kind, frames), self.tools)
+        r = await self.llm.complete(await self._prompt(kind, frames, t), self.tools)
         self.seen_t = self.frame_t
         shown = [ft for ft, _ in frames]
         text = speakable(r["content"] or "")
         if kind == "glance" and (re.search(rf"\b{SILENT}\b", text, re.I) or not text) and not r["tool_calls"]:
             took = round((time.monotonic() - t0) * 1000)
             self.ready_t = t + (took if self.llm_ms == "measured" else self.llm_ms)
-            self.trace.append({"t": t, "kind": kind, "frame_t": self.frame_t, "frames": shown, "said": None, "calls": [], "ms": took})
+            self.trace.append({"t": t, "kind": kind, "frame_t": self.frame_t, "frames": shown, "said": None, "calls": [], "ms": took,
+                               **({"usage": r["usage"]} if r.get("usage") else {})})
             return out
         if kind == "glance":
             text = re.sub(rf"\b{SILENT}\b", "", text, flags=re.I).strip()
@@ -319,7 +335,7 @@ class ScreenToolAgent:
         audio = await self.tts.synth(text, self.voice, None, language=self.language) if text and self.tts is not None else None
         took = round((time.monotonic() - t0) * 1000)
         self.trace.append({"t": t, "kind": kind, "frame_t": self.frame_t, "frames": shown, "said": text or None, "calls": [c["name"] for c in r["tool_calls"]],
-                           "ms": took})
+                           "ms": took, **({"usage": r["usage"]} if r.get("usage") else {})})
         t_act = self.ready_t = t + (took if self.llm_ms == "measured" else self.llm_ms)
         # speech and actions are separate channels: the calls go out as soon as the round is thought out, whether or not
         # it is still speaking; its words follow any speech still playing
@@ -354,19 +370,25 @@ class ScreenToolAgent:
         self.early_t, self.early_n = t, n
         t0 = time.monotonic()
         frames = self._take(t)
-        msgs = self._with_screen("early", frames)
         note = EARLY.format(heard=heard)
+        msgs = await self._prompt("early", frames, t, note)
         last = msgs[-1] if msgs else {"role": None}
-        if last["role"] == "user" and isinstance(last["content"], list):
+        if self.memory_ms is not None:
+            pass  # (the note is already the last message, after the history)
+        elif last["role"] == "user" and isinstance(last["content"], list):
             end = last["content"][-1]
             msgs[-1] = {"role": "user", "content": last["content"][:-1] + [{"type": "text", "text": end["text"] + "\n\n" + note}]}
         else:
             msgs.append({"role": "user", "content": note})
-        r = await self.llm.complete(msgs, [x for x in self.tools if x.get("function", {}).get("name") not in GIVE_UP])
+        if self.memory_ms is not None:  # the same tools as every round (they come before the history: another list misses the cache)
+            r = await self.llm.complete(msgs, self.tools)
+            r = {**r, "tool_calls": [c for c in r["tool_calls"] if c["name"] not in GIVE_UP]}
+        else:
+            r = await self.llm.complete(msgs, [x for x in self.tools if x.get("function", {}).get("name") not in GIVE_UP])
         took = round((time.monotonic() - t0) * 1000)
         t_act = self.ready_t = t + (took if self.llm_ms == "measured" else self.llm_ms)
         self.trace.append({"t": t, "kind": "early", "frame_t": self.frame_t, "frames": [ft for ft, _ in frames], "said": None,
-                           "calls": [c["name"] for c in r["tool_calls"]], "ms": took, "heard": heard})
+                           "calls": [c["name"] for c in r["tool_calls"]], "ms": took, "heard": heard, **({"usage": r["usage"]} if r.get("usage") else {})})
         if not r["tool_calls"]:
             return []
         self.early_acted |= set(self.heard)
@@ -383,14 +405,65 @@ class ScreenToolAgent:
 
     def _take(self, t: int) -> list[tuple[int, VideoFrame]]:
         """The frames for this call: those buffered since the last one (the newest ``max_frames``), or, with nothing new,
-        the current picture."""
-        frames = self.unseen[-self.max_frames:] if self.unseen else ([(self.frame_t, self.frame)] if self.frame is not None else [])
+        the current picture. With a memory: all of them still in it, or, with nothing new, the current picture again
+        (as seen now) only once the history no longer holds it."""
+        if self.memory_ms is not None:
+            cut = self._cutoff(t)
+            frames = [(ft, fr) for ft, fr in self.unseen if ft >= cut]
+            if not frames and self.frame is not None and self.shown_t < cut:
+                frames = [(t, self.frame)]
+        else:
+            frames = self.unseen[-self.max_frames:] if self.unseen else ([(self.frame_t, self.frame)] if self.frame is not None else [])
         self.unseen = []
         return frames
 
+    def _cutoff(self, t: int) -> int:
+        """The oldest time the memory holds at ``t``: it moves ``step_ms`` at a time and keeps at least ``memory_ms``."""
+        return (t - self.memory_ms) // self.step_ms * self.step_ms
+
+    async def _prompt(self, kind: str, frames: list[tuple[int, VideoFrame]], t: int, note: str | None = None) -> list[dict]:
+        """This call's messages: with a memory, the frames join the history for good and the call's note follows it."""
+        if self.memory_ms is None:
+            return self._with_screen(kind, frames)
+        if frames:
+            pics = await asyncio.gather(*(self._picture(fr.png) for _, fr in frames))
+            parts = [p for (ft, _), pic in zip(frames, pics) for p in ({**pic, "_t": ft}, {"type": "text", "text": f"[screen at {ft / 1000:.1f} s]", "_t": ft})]
+            self.msgs.append({"role": "user", "content": parts, "_frames": True})
+            self.shown_t = max(ft for ft, _ in frames)
+        cut, msgs, live = self._cutoff(t), [], set()
+        kept = []
+        for m in self.msgs:
+            if m.get("_frames"):
+                parts = [p for p in m["content"] if p["_t"] >= cut]
+                if not parts:
+                    continue  # (out of the memory for good)
+                live |= {p["file_id"] for p in parts if p.get("type") == "image_file"}
+                msgs.append({"role": "user", "content": [{k: v for k, v in p.items() if k != "_t"} for p in parts]})
+            elif m.get("role") == "tool" and m.get("_t", cut) < cut:
+                msgs.append({"role": "tool", "tool_call_id": m["tool_call_id"], "content": "(an earlier page; dropped: see the newest screen)"})
+            else:
+                msgs.append({k: v for k, v in m.items() if not k.startswith("_")})
+            kept.append(m)
+        self.msgs = kept
+        for h, fid in [(h, fid) for h, fid in self.files.items() if fid not in live]:
+            del self.files[h]
+            asyncio.ensure_future(self.llm.delete(fid))
+        if note is None:
+            note = MEMORY + (" " + GLANCE_STREAM if kind == "glance" else "")
+        return msgs + [{"role": "user", "content": note}]
+
+    async def _picture(self, png: bytes) -> dict:
+        """A picture part: by file id when the LLM uploads pictures, else inline."""
+        if not getattr(self.llm, "upload_images", False):
+            return _image(png)
+        h = hashlib.sha1(png).hexdigest()
+        if h not in self.files:
+            self.files[h] = await self.llm.upload(png)
+        return {"type": "image_file", "file_id": self.files[h]}
+
     def _with_screen(self, kind: str, frames: list[tuple[int, VideoFrame]]) -> list[dict]:
         """The history for this call, with the frames since the last call (and, for a glance, its question) last."""
-        msgs = list(self.msgs)
+        msgs = [{k: v for k, v in m.items() if not k.startswith("_")} for m in self.msgs]
         if self.keep_results is not None:
             old = [k for k, m in enumerate(msgs) if m["role"] == "tool"][: -self.keep_results or None]
             for k in old:

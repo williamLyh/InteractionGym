@@ -186,6 +186,8 @@ class ScreenToolConfig:
     hold_unfinished: bool = False  # say nothing when the caller paused mid-sentence
     asr_like: bool = False  # hear the words as a streaming ASR gives them
     rules: str | None = None  # its manners (None: agents.watcher.RULES)
+    memory_ms: int | None = None  # a short-term memory: every picture kept this long, dropped step_ms at a time (prompt caching)
+    step_ms: int = 5000
 
 
 @plugin("agent", "screen_tool", requires=("controlled",), config=ScreenToolConfig, refs=("llm", "tts"))
@@ -202,7 +204,8 @@ def screen_tool(ctx, cfg: ScreenToolConfig):
         return ScreenToolAgent(spec, llm, cfg.llm_ms, cfg.look_ms, cfg.max_rounds, tts=voice, voice=cfg.voice, language=cfg.language,
                                keep_results=cfg.keep_results, max_frames=cfg.max_frames, quiet=not cfg.narrate, early=cfg.early,
                                endpoint_ms=tuple(cfg.endpoint_ms) if cfg.endpoint_ms else None, hold_unfinished=cfg.hold_unfinished,
-                               asr_like=cfg.asr_like, seed=seed, rules=RULES if cfg.rules is None else cfg.rules)
+                               asr_like=cfg.asr_like, seed=seed, rules=RULES if cfg.rules is None else cfg.rules,
+                               memory_ms=cfg.memory_ms, step_ms=cfg.step_ms)
     return Factory(make, audio_out=tts is not None)
 
 

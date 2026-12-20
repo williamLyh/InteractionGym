@@ -428,3 +428,46 @@ def test_screen_tool_agent_starts_on_a_heard_request_and_speaks_after_an_endpoin
     out = asyncio.run(agent.act(t, [Frame("tool.result", t, ToolResult(calls[0].data.id, "set", "done"))]))
     said = [f for f in out if f.stream == agent.spec.out]
     assert said and said[0].t >= 2000 + 500  # after the user's end (2000) and the 500 ms gap
+
+
+def test_screen_tool_agent_memory_grows_at_its_end_and_drops_a_step_at_a_time():
+    """With a short-term memory every frame stays in the history (by file id when the LLM uploads) for at least
+    memory_ms; between steps each call's history starts with the whole last one (a prompt-cache read), older frames
+    go step_ms at a time, and their uploads are deleted."""
+    from interaction_gym.agents.watcher import ScreenToolAgent
+    from interaction_gym.video import VideoFrame
+
+    class Uploads:
+        upload_images = True
+
+        def __init__(self):
+            self.calls, self.n, self.deleted = [], 0, []
+
+        async def upload(self, png):
+            self.n += 1
+            return f"file-{self.n}"
+
+        async def delete(self, fid):
+            self.deleted.append(fid)
+
+        async def complete(self, msgs, tools, **kw):
+            self.calls.append(copy.deepcopy(msgs))
+            return {"content": "SILENT", "tool_calls": []}
+
+    llm = Uploads()
+    agent = ScreenToolAgent(AgentSpec(video=SCREEN, fps=2.0), llm, llm_ms=100, look_ms=0, memory_ms=2000, step_ms=1000)
+    for k in range(13):  # a new frame every 500 ms, a glance at each
+        t = k * 500
+        asyncio.run(agent.act(t, [Frame(SCREEN, t, VideoFrame(f"screen {k}".encode(), note="on its own"))]))
+    asyncio.run(asyncio.sleep(0))
+    shown = lambda msgs: [p["text"] for m in msgs[:-1] if isinstance(m["content"], list) for p in m["content"] if p["type"] == "text"]
+    assert all(m["content"][0]["type"] == "image_file" for m in llm.calls[-1][:-1] if isinstance(m["content"], list))
+    for k in range(1, len(llm.calls)):
+        t, prev, now = k * 500, llm.calls[k - 1][:-1], llm.calls[k][:-1]
+        cut = (t - 2000) // 1000 * 1000
+        assert all(float(s[11:-3]) * 1000 >= cut for s in shown(now))
+        assert 2000 <= t - min(float(s[11:-3]) * 1000 for s in shown(now)) < 3000 or t < 3000
+        same_step = (t - 500 - 2000) // 1000 == (t - 2000) // 1000
+        assert (now[:len(prev)] == prev) == same_step or t < 2500, t  # (append-only between steps)
+    assert shown(llm.calls[-1]) == [f"[screen at {x:.1f} s]" for x in (4.0, 4.5, 5.0, 5.5, 6.0)]
+    assert sorted(llm.deleted) == sorted(f"file-{k}" for k in range(1, 9))  # (frames 0-3.5 s)
