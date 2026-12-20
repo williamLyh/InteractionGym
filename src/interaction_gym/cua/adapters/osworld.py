@@ -190,11 +190,21 @@ class _NoManager:
 
 
 FAST = (" Actions return as soon as they are done, without a picture: you watch the screen as a video, a new frame every "
-        "fraction of a second. read_screen() returns the table of elements on the screen now (tag, name, text, position, "
-        "size), when you need exact positions. When there is nothing to do, call no tool and say nothing: you are woken "
-        "when the screen changes or the caller speaks (do not poll with wait; wait(seconds) only lets the machine work, "
-        "e.g. while an app starts).")
-READ_SCREEN = ToolSpec("read_screen", "The elements on the screen now, with their positions.", {"type": "object", "properties": {}})
+        "fraction of a second; read what is on it, and where, from the pictures. read_screen() lists the screen's elements "
+        "(tag, name, text, position, size), but it is slow (the machine takes seconds to list them): do not use it to see "
+        "the screen, only when you cannot place a small element from the pictures. When there is nothing to do, or you are "
+        "waiting for something (an app starting, a file saving), call no tool and say nothing: you are woken when the screen "
+        "changes or the caller speaks. To enter more than a few words (code, a paragraph, a list), use paste(text): it puts "
+        "the text on the clipboard and presses ctrl+v, as a person pastes what they prepared; type(text) is for short "
+        "entries such as a file name.")
+READ_SCREEN = ToolSpec("read_screen", "The elements on the screen now, with their positions (slow: seconds).", {"type": "object", "properties": {}})
+PASTE = ToolSpec("paste", "Put text on the clipboard and press ctrl+v (for more than a few words: code, a paragraph).",
+                 {"type": "object", "properties": {"text": {"type": "string"}}, "required": ["text"]})
+# (xclip or xsel in the guest; without either, typed at full speed)
+_PASTE = ("import subprocess\nt = {text!r}\nok = False\nfor c in (['xclip', '-selection', 'clipboard'], ['xsel', '--clipboard', '--input']):\n"
+          "    try:\n        subprocess.run(c, input=t.encode(), check=True, timeout=5)\n        ok = True\n        break\n"
+          "    except Exception:\n        pass\nif ok:\n    time.sleep(0.2)\n    pyautogui.hotkey('ctrl', 'v')\nelse:\n"
+          "    pyautogui.write(t, interval=0)")
 
 ACTIONS_1000 = ("Actions (coordinates on a 0-1000 scale of the screen: (0, 0) top left, (1000, 1000) bottom right; the element "
                 "table uses the same scale): click(x, y), double_click(x, y), right_click(x, y), move(x, y), drag(x1, y1, x2, y2), "
@@ -250,8 +260,10 @@ class OSWorld(CUAEnv):
         # screendump), and the element table is read on request (``read_screen``) — for an agent that watches the screen
         # as a stream and acts in 200 ms steps
         self.fast = bool(fast) and str(fast).lower() not in ("0", "false", "no")
-        if self.fast:
-            self.instructions_text = self.instructions_text + FAST
+        if self.fast:  # (no wait(): to wait it calls no tool; paste() for long text; the element table only on request)
+            self.instructions_text = (self.instructions_text.replace("wait(), and fail()", "paste(text), and fail()")
+                                      .replace(" Each returns the screen as a table of elements (tag, name, text, position, size).", "")
+                                      + FAST)
         self.dir = Path(os.path.expanduser(osworld_dir))
         self.disk, self.qemu, self.test_file, self.screen, self.max_rows, self.work = disk, qemu, test_file, tuple(screen), max_rows, work
         self._env = None
@@ -320,7 +332,9 @@ class OSWorld(CUAEnv):
         return {"env": env, "spec": spec, "task": task, "tasks": tasks, "obs": obs}
 
     def tools(self):
-        return list(TOOLS) + ([READ_SCREEN] if self.fast else [])
+        if self.fast:
+            return [x for x in TOOLS if x.name != "wait"] + [PASTE, READ_SCREEN]
+        return list(TOOLS)
 
     @staticmethod
     def _args(a: dict) -> dict:
@@ -366,6 +380,8 @@ class OSWorld(CUAEnv):
                     f"pyautogui.dragTo({int(a['x2'])}, {int(a['y2'])}, duration=0.5, button='left')")
         if name == "type":
             return f"import pyautogui; pyautogui.typewrite({a['text']!r}, interval=0.02)"
+        if name == "paste":
+            return "import pyautogui, time\n" + _PASTE.format(text=str(a["text"]))
         if name == "key":
             keys = [k.strip() for k in str(a["keys"]).replace(" ", "").split("+") if k.strip()]
             return f"import pyautogui; pyautogui.hotkey({', '.join(repr(k) for k in keys)})"
