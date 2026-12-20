@@ -133,7 +133,9 @@ def main(argv=None) -> int:
     ap.add_argument("--memory-s", type=float, default=20, help="the agent's short-term memory: every frame kept this long, "
                     "then dropped --memory-step-s at a time (prompt caching); 0: only the frames since its last call (--max-frames)")
     ap.add_argument("--memory-step-s", type=float, default=10)
-    ap.add_argument("--memory-frames", type=int, help="at most this many frames in the agent's memory (its model's context)")
+    ap.add_argument("--memory-frames", type=int, help="at most this many frames in the agent's memory (default: no cap; the window "
+                    "holds at most fps x (memory + step) distinct frames, 150 at 5 fps, 20 s, 10 s; a smaller cap drops a whole "
+                    "step when reached, so the agent forgets what it just did: 2026-12-20, Qwen4 3/4 at 20 vs 4/4 at 40)")
     ap.add_argument("--look-every-ms", type=int, default=1000, help="the caller's tick (or, with --caller-turns events, its looks at most this often)")
     ap.add_argument("--look-memory-s", type=float, default=10, help="the caller's looks remember this long (Responses API, cached); "
                     "0: each look alone on the caller's LLM")
