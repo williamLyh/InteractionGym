@@ -73,6 +73,7 @@ class CuaToolConfig:
     clock: str = "free"  # "lockstep": the machine runs only as long as the simulated time (paused otherwise; cua.backend)
     check_ms: int | None = None  # check at most this often (simulated ms); None: after every action
     recheck_ms: int | None = None  # also check this often while nobody acts
+    live_check: bool = True  # False: no checks during the call (a caller with eyes: screen needs none), the final one only
 
 
 @plugin("tool", "cua", config=CuaToolConfig)
@@ -82,7 +83,7 @@ def cua_tool(ctx, cfg: CuaToolConfig):
 
     machines = [_adapter(cfg.env, {**cfg.env_kw, "url": u}) for u in cfg.urls] if cfg.urls else _adapter(cfg.env, cfg.env_kw)
     return cua.CUABackend(machines, text=cfg.text, check_every=cfg.check_every, clock=cfg.clock, check_ms=cfg.check_ms,
-                          recheck_ms=cfg.recheck_ms)
+                          recheck_ms=cfg.recheck_ms, live_check=cfg.live_check)
 
 
 @dataclass
@@ -104,11 +105,14 @@ class CuaCallerConfig:
     lag_ms: int = 10_000  # a step not shown done may be the check lagging this long after the agent spoke
     bye_ms: int | None = None  # hangs up this long after the last words once they have said goodbye (None: never)
     quiet_ms: int | None = None  # hangs up after this long with nobody speaking or acting, every request asked
+    eyes: str = "screen"  # "screen": judges from the screen's picture and what it heard, as a person would (cua.ScreenEyes);
+    # "check": the checker's verdicts (needs tool/cua live_check)
+    look_ms: int = 3000  # eyes: screen — looks at most this often, when the screen changed or someone spoke
 
 
 @plugin("role", "cua_caller", config=CuaCallerConfig, refs={"llm": (), "listener": (), **VOICE_REFS})
 def cua_caller(ctx, cfg: CuaCallerConfig):
-    """The caller watching the machine (``cua.CUACaller``): asks, corrects what the checker shows wrong, asks for the
+    """The caller watching the machine (``cua.CUACaller``): asks, corrects what it sees wrong, asks for the
     next step of a staged call, changes their mind when the session plans it, hangs up; per episode."""
     import json
     from pathlib import Path
@@ -131,7 +135,7 @@ def cua_caller(ctx, cfg: CuaCallerConfig):
         scape = Soundscape(**cfg.soundscape) if cfg.soundscape is not None else None
         return cua.CUACaller(cua.CUASource(llm, see=cfg.see, spoken_first=cfg.spoken_first), voice=voice, timing=tt,
                              notice_ms=cfg.notice_ms, think_ms=cfg.think_ms, idle_ms=cfg.idle_ms, lag_ms=cfg.lag_ms, plan=plan,
-                             bye_ms=cfg.bye_ms, quiet_ms=cfg.quiet_ms, **({"soundscape": scape} if scape else {}), **kw)
+                             bye_ms=cfg.bye_ms, quiet_ms=cfg.quiet_ms, eyes=cfg.eyes, look_ms=cfg.look_ms, **({"soundscape": scape} if scape else {}), **kw)
     return make
 
 

@@ -1,6 +1,6 @@
 """``ScriptedAgent``: replays an adapter's own ``solution(spec)`` for each task the caller asks for — the plumbing check
 of a CUA call without a model (like ``agent/tau_oracle``). It reads the task (an oracle), so it does what the caller
-*meant*; it says one line before acting and leaves ``look_ms`` before any irreversible action."""
+*meant*; it says one line before acting and reports when done, and leaves ``look_ms`` before any irreversible action."""
 
 from __future__ import annotations
 
@@ -26,6 +26,7 @@ class ScriptedAgent:
                     at += self.look_ms
                 out.append((at, name, args))
                 at += self.gap_ms
+        out.append((at, "say", "Done."))  # (it reports: a caller who sees only the screen goes by it too)
         return out
 
     async def act(self, t, obs):

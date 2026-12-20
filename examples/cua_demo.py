@@ -71,7 +71,7 @@ def settings(a) -> list[str]:
     # the caller
     s.update({"user_llm.defaults": {"temperature": 0.7, "max_tokens": 2000, **({"reasoning_effort": a.user_effort} if a.user_effort else {})}
               if a.user_effort else {"temperature": 0.7, "max_tokens": 150},
-              "user.see": a.user_see, "user.spoken_first": a.spoken_first, "user.voice_packs": a.voice_packs,
+              "user.see": a.user_see, "user.spoken_first": a.spoken_first, "user.eyes": a.eyes, "machine.live_check": a.eyes == "check", "user.voice_packs": a.voice_packs,
               "user.plan": {k: float(v) for k, v in (x.split("=") for x in a.ask_plan.split(","))} if a.ask_plan else None,
               "user.bye_ms": round(a.bye_end_s * 1000) if a.bye_end_s is not None else None,
               "user.quiet_ms": round(a.idle_end_s * 1000) if a.idle_end_s else None})
@@ -110,6 +110,9 @@ def main(argv=None) -> int:
     ap.add_argument("--ask-plan", help="when each next staged request comes, e.g. after=0.5,over=0.25,working=0.25 (AppUser plan)")
     ap.add_argument("--spoken-first", action="store_true", help="the caller says the first request in their own spoken words (keeps every detail)")
     ap.add_argument("--idle-end-s", type=float, help="the caller hangs up when, every request asked, nobody has spoken or acted for this long")
+    ap.add_argument("--eyes", choices=["screen", "check"], default="screen",
+                    help="how the caller judges the work: from the screen and what it heard (screen; no checks during the call) or "
+                         "from the checker's verdicts (check)")
     ap.add_argument("--user-see", action="store_true", help="the caller's LLM gets the screen as an image each time it decides (a vision model)")
     ap.add_argument("--user-effort", help="the caller LLM's reasoning effort (an OpenAI reasoning model)")
     ap.add_argument("--voice-packs", help="JSON list of real-speaker voice packs ({id, gender, lang, ref: {audio, text}, license, source})")

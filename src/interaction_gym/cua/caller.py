@@ -1,14 +1,21 @@
 """The caller of a CUA call: asks for the task, watches the shared screen, corrects what the world shows wrong.
 
 ``CUACaller`` is the co-browsing caller (``integrations.cobrowse.CoUser``, with the staged requests of
-``integrations.openapps.AppUser``) with eyes that work for any adapter: ``CheckEyes`` reads only the checker's
-verdicts that ``cua.backend.CUABackend`` puts in each frame's ``view``. A problem is a variant of an asked task —
-the misspoken value, or a decoy — that the state satisfies while the true task is not: "the screen shows it done with
-Bob, where you want Alice". Nothing is judged by the LLM, which only words the turn.
+``integrations.openapps.AppUser``) with eyes that work for any adapter, one of two:
+
+- ``ScreenEyes`` (``eyes="screen"``): as a person on the call sees it — the caller LLM looks at the shared screen's
+  picture with what it has heard, and says of each request whether it looks done, wrong (what it sees) or not done
+  yet. What the screen does not show (inside a file) they take the assistant's word for; they can be wrong, as a
+  person can. Whether the work was really done is the framework's to say (the final check), not the caller's.
+- ``CheckEyes`` (``eyes="check"``): the checker's verdicts that ``cua.backend.CUABackend`` puts in each frame's
+  ``view`` (it needs ``live_check``). A problem is a variant of an asked task — the misspoken value, or a decoy — that
+  the state satisfies while the true task is not: "the screen shows it done with Bob, where you want Alice". Nothing
+  is judged by the LLM, which only words the turn.
 """
 
 from __future__ import annotations
 
+import json
 import re
 
 from ..integrations import cobrowse as co
@@ -98,6 +105,59 @@ class CheckEyes:
                  "what you want now.)")
 
 
+LOOK = ("You are on a phone call with an assistant who is using your computer for you; you watch its screen, shared "
+        "on the call (the image). You have asked for:\n{asked}\n\nWhat was said lately:\n{heard}\n\nFor each request, "
+        "say how it looks to you now, from what the screen shows and what you have heard — you see only the screen, "
+        "not inside files or anything off it: what the screen cannot show, you take the assistant's word for, unless "
+        "the screen says otherwise.\n- done: it looks done as you want it (or the assistant said so and nothing on the "
+        "screen says otherwise)\n- wrong: the screen shows it done differently from what you want (another value, "
+        "name or place)\n- not_yet: not done yet, or still under way\n\nReply with JSON only: "
+        '[{{"n": 1, "status": "done" | "wrong" | "not_yet", "note": "what you see, a few words"}}, ...]')
+
+
+class ScreenEyes:
+    """How the caller reads the screen as a person on the call does (``CUACaller(eyes="screen")``): the view is the
+    caller LLM's own look (``LOOK``) — per step ``{"status": "done" | "wrong" | "not_yet", "note"}`` — not the
+    checker's."""
+
+    @staticmethod
+    def problems(steps: list[dict], view: dict, final: bool = False) -> list[str]:
+        out = []
+        for step, row in zip(steps, view["steps"]):
+            if step.get("asked", True) and row["status"] == "wrong":
+                out.append(Problem(f"the screen shows {row['note'] or 'it done another way'}, where you want: {step['want']}"))
+            elif final and step.get("asked", True) and row["status"] != "done":
+                out.append(Problem(f"not done: {step['want']}"))
+        return out
+
+    @staticmethod
+    def describe(steps: list[dict], view: dict | None) -> str:
+        if view is None:
+            return "The shared screen shows the start screen."
+        words = {"done": "done, as you want it", "wrong": "done, but not as you want it", "not_yet": "not done yet"}
+        lines = [f"- {s['want']}: {words[row['status']]}" + (f" ({row['note']})" if row["note"] else "")
+                 for s, row in zip(steps, view["steps"]) if s.get("asked", True)]
+        return "The shared screen, as you see it:\n" + "\n".join(lines)
+
+    @staticmethod
+    def satisfied(step: dict, view: dict) -> bool:
+        return view["steps"][step["stage_index"]]["status"] == "done"
+
+    want = CheckEyes.want
+
+    @staticmethod
+    def misspoke(slip: dict | None, steps: list[dict], view: dict) -> bool:
+        """The screen shows what the caller misspoke (they see their own words there)."""
+        if not slip:
+            return False
+        said = str(slip.get("said") or slip.get("value") or "").lower()
+        return bool(said) and said in (view["steps"][slip["step"]]["note"] or "").lower()
+
+    @staticmethod
+    def late(view: dict, problems: list[str]) -> bool:
+        return False  # (whether it can still be undone is not on the screen)
+
+
 SPOKEN_FIRST = ("Rewrite this request as the caller would actually say it at the start of a phone call to an assistant "
                 "using their computer: casual and spoken, contractions, one or two short sentences, any natural opening "
                 "(not always a greeting). Keep every name, number, file name, setting and value exactly as written; drop "
@@ -182,13 +242,21 @@ class CUACaller(oa.AppUser):
     The caller hangs up (``st["hung_up"]``: the time; ``Env`` ends the call there): ``bye_ms`` after the last words
     once they have said goodbye and the agent's answer, if any, has ended; or, with every request asked, after
     ``quiet_ms`` in which nobody spoke and the agent did nothing on the screen (done, or given up on) — never while an
-    action of the agent's is still under way (typing a long text, say: they see it at work). None: never."""
+    action of the agent's is still under way (typing a long text, say: they see it at work). None: never.
+
+    ``eyes``: "check" (``CheckEyes``: the checker's verdicts, which the backend must make during the call) or "screen"
+    (``ScreenEyes``: the caller LLM looks at the screen — when the screen has changed or someone has spoken since its
+    last look, at most every ``look_ms``)."""
 
     eyes = CheckEyes
 
-    def __init__(self, *args, wait_ms: int = 30_000, lag_ms: int = 10_000, bye_ms: int | None = None, quiet_ms: int | None = None, **kw):
+    def __init__(self, *args, wait_ms: int = 30_000, lag_ms: int = 10_000, bye_ms: int | None = None, quiet_ms: int | None = None,
+                 eyes: str = "check", look_ms: int = 3000, **kw):
         super().__init__(*args, **kw)
-        self.wait_ms, self.lag_ms, self.bye_ms, self.quiet_ms = wait_ms, lag_ms, bye_ms, quiet_ms
+        assert eyes in ("check", "screen"), eyes
+        self.wait_ms, self.lag_ms, self.bye_ms, self.quiet_ms, self.look_ms = wait_ms, lag_ms, bye_ms, quiet_ms, look_ms
+        if eyes == "screen":
+            self.eyes = ScreenEyes
         self.reads = self.reads + (CALL["agent"], RESULT["agent"])  # (only to see when the agent is at work on the screen)
 
     def init_state(self, task, rng):
@@ -218,7 +286,15 @@ class CUACaller(oa.AppUser):
                 work.discard(f.data.id)
                 c["acted_t"] = max(c.get("acted_t") or 0, f.t)
         inbox = [f for f in inbox if f.stream not in (CALL["agent"], RESULT["agent"])]
+        look = None
+        if self.eyes is ScreenEyes:
+            for f in inbox:
+                if f.stream == self.screen and getattr(f.data, "png", None) is not None:
+                    c["png"] = f.data.png
+            look = await self._look(st, t)
         frames, wake = await super().step(st, t, inbox)
+        if look is not None and look > t:
+            wake = look if wake is None else min(wake, look)
         end = self._hang_up_at(st, t)
         if end is not None and st.get("hung_up") is None:
             if t >= end:
@@ -238,7 +314,57 @@ class CUACaller(oa.AppUser):
             return max(last, c.get("acted_t") or 0) + self.quiet_ms
         return None
 
+    async def _look(self, st, t) -> int | None:
+        """``ScreenEyes``: the caller looks at the screen now if it has changed or someone has spoken since the last
+        look and ``look_ms`` has passed (else: when it will look next)."""
+        c = st["co"]
+        words = lambda x: (x.text or (x.data if isinstance(x.data, str) else "") or "").strip()  # noqa: E731
+        lines = sorted((x for x in (*st["mine"].values(), *st["agent"].values()) if x.kind is None and words(x) and x.end <= t),
+                       key=lambda x: x.t0)
+        seen = (c.get("png"), len(lines))
+        if c.get("png") is None or seen == c.get("looked"):
+            return None
+        if t < c.get("look_t", -10**9) + self.look_ms:
+            return c["look_t"] + self.look_ms
+        c["look_t"], c["looked"] = t, seen
+        asked = [(k, s) for k, s in enumerate(c["steps"]) if s["asked"]]
+        mine = {x.id for x in st["mine"].values()}
+        heard = "\n".join(("You: " if x.id in mine else "Assistant: ") + words(x) for x in lines[-8:]) or "(nothing yet)"
+        prompt = LOOK.format(asked="\n".join(f"{n}. {s['want']}" for n, (_, s) in enumerate(asked, 1)), heard=heard)
+        import base64
+        msg = [{"role": "user", "content": [{"type": "image_url", "image_url": {"url": "data:image/png;base64," + base64.b64encode(c["png"]).decode()}},
+                                            {"type": "text", "text": prompt}]}]
+        llm = getattr(self.source.llm, "inner", self.source.llm)  # (not one of the call's lines: kept off its record)
+        try:
+            raw = await llm.chat(msg)
+            got = {int(r["n"]): r for r in json.loads(raw[raw.index("["): raw.rindex("]") + 1])}
+        except Exception:  # noqa: BLE001 — (no answer, or not JSON: the last look stands)
+            return None
+        rows = [dict(r) for r in (c["view"] or {"steps": [{"status": "not_yet", "note": ""} for _ in c["steps"]]})["steps"]]
+        for n, (k, s) in enumerate(asked, 1):
+            r = got.get(n) or {}
+            status = r.get("status") if r.get("status") in ("done", "wrong", "not_yet") else "not_yet"
+            told = (s.get("change") or {}).get("told_t")
+            if status == "wrong" and told is not None and t - told < self.lag_ms:
+                status = "not_yet"  # (just told of a changed mind: the old way on the screen is not yet a mistake)
+            rows[k] = {"status": status, "note": str(r.get("note") or "")[:200]}
+        c.setdefault("looks", []).append({"t": t, "steps": rows})
+        self._see(c, t, {"steps": rows, "ended": False, "looked": True})
+        return None
+
     def _see(self, c, t, view):
+        if self.eyes is ScreenEyes:  # (only its own looks: the checker's view, if the backend makes one, is not seen)
+            if not view.get("looked"):
+                return
+        else:
+            view = self._lagging(c, t, view)
+        super()._see(c, t, view)
+        if c["all_done_t"] is not None and any(s.get("change") and s["change"].get("told_t") is None and s["asked"] for s in c["steps"]):
+            c["extra"], c["next_at"] = "", t  # (a change of mind still to come: said now, not a goodbye)
+        if c["all_done_t"] is not None and self._waiting(c, t):
+            c["extra"] = "\n\n" + STILL_WAITING
+
+    def _lagging(self, c, t, view):
         # a step not shown done may only be the check lagging until lag_ms after the agent first spoke since it was asked
         lagging = set()
         for k, s in enumerate(c["steps"]):
@@ -251,12 +377,7 @@ class CUACaller(oa.AppUser):
             told = (s.get("change") or {}).get("told_t")
             if told is not None and t - told < self.lag_ms and rows[k]["variants"].get("before", 0) >= 1:
                 rows[k] = {**rows[k], "variants": {**rows[k]["variants"], "before": 0.0}}
-        view = {**view, "steps": rows, "lagging": lagging}
-        super()._see(c, t, view)
-        if c["all_done_t"] is not None and any(s.get("change") and s["change"].get("told_t") is None and s["asked"] for s in c["steps"]):
-            c["extra"], c["next_at"] = "", t  # (a change of mind still to come: said now, not a goodbye)
-        if c["all_done_t"] is not None and self._waiting(c, t):
-            c["extra"] = "\n\n" + STILL_WAITING
+        return {**view, "steps": rows, "lagging": lagging}
 
     @staticmethod
     def _content(text: str) -> set[str]:
@@ -367,10 +488,15 @@ class RuleCaller:
         self.calls = 0
 
     async def chat(self, msgs, **kw) -> str:
-        import re
-
         self.calls += 1
         last, system = msgs[-1]["content"], msgs[0]["content"]
+        if isinstance(last, list):  # (a look at the screen, ScreenEyes: it cannot see, so it goes by what it heard —
+            text = last[-1]["text"]   # all done once the assistant's last line reports it)
+            n = len(re.findall(r"^\d+\. ", text.split("What was said lately:")[0], re.M))
+            heard = [x for x in text.split("What was said lately:")[1].split("\n\n")[0].splitlines() if x.strip()]
+            report = heard and heard[-1].startswith("Assistant:") and re.search(r"\b(done|finished|saved|sent|set|added)\b", heard[-1], re.I)
+            status = "done" if report else "not_yet"
+            return json.dumps([{"n": k, "status": status, "note": ""} for k in range(1, n + 1)])
         if "cannot be undone" in last:
             return "Oh no, that's not what I wanted, and it can't be undone now. ###STOP###"
         if "Tell the assistant right away" in last:

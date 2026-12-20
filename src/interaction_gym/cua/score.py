@@ -76,7 +76,9 @@ def evaluate(env, task, node: str = "user", tools: str = "tools") -> dict:
            "corrections": list(c["corrections"]),
            "late_correction": any(x["late"] for x in c["corrections"]), "asks": list(c.get("asks", [])), "plans": dict(c.get("plans") or {}),
            "actions": st["n"], "irreversible": list(st["irreversible"]), "user_llm": list(c.get("raw", [])),
-           "user_prompts": list(c.get("prompts", []))}
+           "user_prompts": list(c.get("prompts", [])),
+           "live_checks": len(st.get("checks") or ()),  # checks made during the call (none when the caller has ScreenEyes)
+           "looks": list(c.get("looks", []))}  # ScreenEyes: each look of the caller's at the screen ({t, steps: status, note})
     timing = st.get("timing") or []
     if timing:  # how the machine's clock kept to the episode's (``CUABackend`` clock)
         out["clock"] = {"mode": getattr(st.get("backend"), "clock_mode", None), "act_ms": round(sum(x["act_ms"] for x in timing) / len(timing)),

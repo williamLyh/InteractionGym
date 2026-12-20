@@ -76,8 +76,9 @@ class CUABackend(ToolBackend):
     few hundred ms a check per action would run the machine well ahead of the simulated time."""
 
     def __init__(self, adapter: CUAEnv, text: bool = True, check_every: int = 1, max_text: int = 6000, clock: str = "free",
-                 check_ms: int | None = None, recheck_ms: int | None = None):
+                 check_ms: int | None = None, recheck_ms: int | None = None, live_check: bool = True):
         assert clock in ("free", "lockstep"), clock
+        self.live_check = live_check  # False: no checks during the call (a caller with ScreenEyes needs none), the final one only
         self.machines = list(adapter) if isinstance(adapter, (list, tuple)) else [adapter]
         self.free = list(self.machines)
         adapter = self.machines[0]
@@ -102,7 +103,8 @@ class CUABackend(ToolBackend):
         st = {"backend": self, "h": h, "steps": steps, "specs": specs, "obs": h.pool.submit(h.env.observe, h.h).result(), "n": 0,
               "irreversible": [], "checks": [], "t": 0, "timing": [],
               "cues": [dict(c) for c in task.scenario.get("screen_cues") or []]}  # shown: when it was on the screen (None: could not)
-        st["view"] = h.pool.submit(self._check, st, True).result()
+        st["view"] = (h.pool.submit(self._check, st, True).result() if self.live_check else
+                      {"steps": [{"want": 0.0, "variants": {}, "since": {}} for _ in steps], "ended": False, "irreversible": [], "n": 0})
         if self.clock_mode == "lockstep":
             h.pool.submit(h.hold).result()
         return st
@@ -160,7 +162,9 @@ class CUABackend(ToolBackend):
         st["obs"], st["n"] = obs, st["n"] + 1
         if await h.run(h.env.irreversible, h.h, call.name, dict(call.arguments), obs):
             st["irreversible"].append({"n": st["n"], "name": call.name, "args": dict(call.arguments)})
-        if self.check_ms is None or st["t"] - st.get("checked_t", -10**9) >= self.check_ms:
+        if not self.live_check:
+            pass
+        elif self.check_ms is None or st["t"] - st.get("checked_t", -10**9) >= self.check_ms:
             await h.run(self._check_now, st)
         else:
             st["unchecked"] = True  # (done at the next refresh that is due)
@@ -184,7 +188,7 @@ class CUABackend(ToolBackend):
             if "shown" not in c and c["at_ms"] <= t:
                 c["shown"] = t if await h.run(h.env.notify, h.h, c["sender"], c.get("number", ""), c["text"]) else None
         since = t - st.get("checked_t", -10**9)
-        if (st.get("unchecked") and (self.check_ms is None or since >= self.check_ms)) or (self.recheck_ms and since >= self.recheck_ms):
+        if self.live_check and ((st.get("unchecked") and (self.check_ms is None or since >= self.check_ms)) or (self.recheck_ms and since >= self.recheck_ms)):
             await h.run(self._check_now, st)
         png = await h.run(h.env.snapshot, h.h)
         if png is not None:  # (the text, and what the agent's actions refer to, stay the last action's)

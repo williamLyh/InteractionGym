@@ -57,10 +57,12 @@
         plan: {after: 0.34, over: 0.33, working: 0.33}
         bye_ms: 1500
         quiet_ms: 12000
+        eyes: screen  # the caller judges from the screen and what it heard; whether it was really done: the final check
+        look_ms: 3000
 
     - id: machine
       plugin: tool/cua
-      config: {env: remote, env_kw: {url: "${IG_CUA_URL:-http://127.0.0.1:8031}"}, clock: lockstep, check_ms: 1000, recheck_ms: 5000}
+      config: {env: remote, env_kw: {url: "${IG_CUA_URL:-http://127.0.0.1:8031}"}, clock: lockstep, live_check: false}
 
     - id: tools
       plugin: node/tool_world

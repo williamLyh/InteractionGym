@@ -629,7 +629,7 @@ LIVE_ON_TOY = """
 - {id: listener_llm, plugin: backend/cua_rule_caller, config: {}}
 - {id: tts, plugin: backend/tts_fake, config: {}}
 - {id: clone_tts, plugin: backend/tts_fake, config: {}}
-- {id: machine, config: {env: toy, clock: free}}
+- {id: machine, config: {env: toy, clock: free, live_check: false}}
 - {id: agent, plugin: agent/cua_script, config: {env: toy}}
 - id: user
   config: {llm: user_llm, voice: {tts: fast_tts, clone: clone}, timing: {respond_after_ms: 600}, bye_ms: 1500, quiet_ms: 12000}
@@ -654,6 +654,8 @@ def test_live_bundle_runs_on_the_toy_phone_without_models(tmp_path, monkeypatch)
         m = e["meta"]
         assert m["hung_up"] is not None and m["duration_ms"] < 60_000 and "checker pass" in m["note"] and m["cua"]["success"]
         assert m["agent_rounds"] is not None and m["goal"]
+        # the caller judged from the screen (its own looks), with no checks during the call: only the final one
+        assert m["cua"]["live_checks"] == 0 and m["cua"]["looks"] and all(r["status"] in ("done", "wrong", "not_yet") for x in m["cua"]["looks"] for r in x["steps"])
     notes = json.loads((tmp_path / "run" / "notes.json").read_text())
     assert all("checker pass" in n for n in notes.values())
 
