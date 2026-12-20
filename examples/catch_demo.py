@@ -37,6 +37,7 @@ def stack(videos: list[tuple[Path, str, bool]], out: Path, start_s: float) -> No
         ins += ["-ss", str(start_s), "-i", str(v)]
         verdict = "caught" if ok else "missed"
         color = "0x1b7a2f" if ok else "0xb3261e"
+        text = text.replace(":", "\\:")  # (drawtext's option separator)
         parts.append(f"[{i}:v]drawtext={font}text='{text}':x=12:y=10:fontsize=22:fontcolor=white:box=1:boxcolor=black@0.55:boxborderw=6,"
                      f"drawtext={font}text='{verdict}':x=w-tw-14:y=10:fontsize=26:fontcolor=white:box=1:boxcolor={color}@0.9:boxborderw=6,"
                      f"drawtext={font}text='t = %{{eif\\:t+{start_s}\\:d}}.%{{eif\\:mod((t+{start_s})*10\\,10)\\:d}} s':x=12:y=h-36:fontsize=20:"
