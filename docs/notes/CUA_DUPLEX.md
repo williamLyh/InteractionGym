@@ -214,7 +214,15 @@ moving the cups itself, it never completed a run. Panda, front view, juggle_two,
 prompt 0 catches (it tosses, then `wait`s); a controller prompt 0-1; + the cascade's steps 0-1; + the landing-point
 formula and an example 0-9 (best); the same without thinking 0. G1, head camera, the ballistic prompt, a fixed
 simulated cost per round: 0 ms 0-3 catches, 20/50/100/300 ms 0-2, eval (its real 3-6 s) 0: it fails with the world
-waiting already, so no latency curve shows at this level. With the primitives: see the run below.
+waiting already, so no latency curve shows at this level.
+
+With the primitives (G1, head camera, 2 seeds each; `primitives_strategy.txt` says to turn catching on, arm each
+hand's toss, feed when the left hand is ready; `controller.txt` only the role): juggle_two completed with the world
+waiting (controller 1/2, strategy 1/2) and with 100 / 200 / 300 ms charged per round (1/2, 2/2, 2/2); at its real
+round time (eval: 3-6 s thinking, or ~0.7 s without thinking) 0/2. juggle_three: 0/2 everywhere (at most 5
+catches). The primitives turn juggling into deciding when, which a model can do while the world waits or each round
+costs up to 0.3 s; its real latency is still 10x too slow, and three balls (the feed, two hands busy at once) are not
+yet in reach.
 
 Not yet: a vision LLM in the loop (`agent/screen_tool` on the head camera, `llm_ms` 0 vs measured; text readout and
 pixels only), the caller saying "now!" at the release (a sound cue), and a moving thrower.
