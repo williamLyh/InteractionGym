@@ -14,7 +14,7 @@ from ..core import AgentSpec, Chunk, Frame, Segment
 from ..tools import CALL, ToolCall, ToolResult
 from ..video import SCREEN, VideoFrame
 from .cascaded import speakable
-from .memory import Pictures, cutoff
+from .memory import Pictures, capped, cutoff
 
 SILENT = "SILENT"
 LOOK = ("(Your view of the caller's screen has changed: the image above is what it shows now. If something on it needs the "
@@ -223,9 +223,9 @@ class ScreenToolAgent:
                  voice: str = "aiden", language: str = "English", screen: str = SCREEN, wps: float = 2.8, keep_results: int | None = None,
                  max_frames: int = 6, quiet: bool = False, early: bool = False, early_words: int = 3, early_ms: int = 400,
                  endpoint_ms: tuple | None = None, asr_like: bool = False, seed: int = 0, hold_unfinished: bool = False,
-                 rules: str = RULES, memory_ms: int | None = None, step_ms: int = 5000):
+                 rules: str = RULES, memory_ms: int | None = None, step_ms: int = 5000, memory_frames: int | None = None):
         self.rules = rules
-        self.memory_ms, self.step_ms = memory_ms, step_ms
+        self.memory_ms, self.step_ms, self.memory_frames = memory_ms, step_ms, memory_frames
         self.pictures = Pictures(llm)
         self.shown_t = -1  # the newest picture in the history
         self.spec, self.llm, self.llm_ms, self.look_ms, self.max_rounds = spec, llm, llm_ms, look_ms, max_rounds
@@ -428,7 +428,8 @@ class ScreenToolAgent:
         if frames:
             self.msgs.append(await self.pictures.message([(ft, fr.png) for ft, fr in frames]))
             self.shown_t = max(ft for ft, _ in frames)
-        msgs, self.msgs = self.pictures.render(self.msgs, cutoff(t, self.memory_ms, self.step_ms))
+        cut = capped(self.msgs, cutoff(t, self.memory_ms, self.step_ms), self.step_ms, self.memory_frames)
+        msgs, self.msgs = self.pictures.render(self.msgs, cut)
         if note is None:
             note = MEMORY + (" " + GLANCE_STREAM if kind == "glance" else "")
         return msgs + [{"role": "user", "content": note}]

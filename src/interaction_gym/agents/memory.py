@@ -22,6 +22,17 @@ def cutoff(t: int, memory_ms: int, step_ms: int) -> int:
     return (t - memory_ms) // step_ms * step_ms
 
 
+def capped(history: list[dict], cut: int, step_ms: int, max_pictures: int | None) -> int:
+    """``cut`` moved on a step at a time until the memory holds at most ``max_pictures`` (a model's context: a busy
+    screen streams more distinct frames than a quiet one); None: no cap."""
+    if max_pictures is None:
+        return cut
+    times = sorted(p["_t"] for m in history if m.get("_frames") for p in m["content"] if "_t" in p and p.get("type") != "text")
+    while sum(1 for x in times if x >= cut) > max_pictures:
+        cut += step_ms
+    return cut
+
+
 class Pictures:
     """Picture parts for one conversation: by file id when ``llm`` uploads pictures (``ToolChat(upload=True)``), each
     uploaded once and deleted once out of the memory; else inline."""

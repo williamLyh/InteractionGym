@@ -69,7 +69,7 @@ def settings(a) -> list[str]:
     voiced = a.tts or a.voices
     s.update({"agent.llm_ms": "measured" if real else a.llm_ms, "agent.look_ms": a.look_ms, "agent.max_rounds": a.max_rounds,
               "agent.max_frames": a.max_frames, "agent.memory_ms": round(a.memory_s * 1000) if a.memory_s > 0 else None,
-              "agent.step_ms": round(a.memory_step_s * 1000), "agent.narrate": a.narrate, "agent.early": a.early, "agent.asr_like": a.asr_like,
+              "agent.step_ms": round(a.memory_step_s * 1000), "agent.memory_frames": a.memory_frames, "agent.narrate": a.narrate, "agent.early": a.early, "agent.asr_like": a.asr_like,
               "agent.hold_unfinished": a.hold_unfinished, "agent.voice": a.agent_voice, "agent.steady": a.voices,
               "agent.endpoint_ms": [float(x) for x in a.endpoint_ms.split(",")] if a.endpoint_ms else None,
               "agent.tts": "fast_tts" if voiced else None, "fast_tts.rate": a.speech_rate})
@@ -133,6 +133,7 @@ def main(argv=None) -> int:
     ap.add_argument("--memory-s", type=float, default=20, help="the agent's short-term memory: every frame kept this long, "
                     "then dropped --memory-step-s at a time (prompt caching); 0: only the frames since its last call (--max-frames)")
     ap.add_argument("--memory-step-s", type=float, default=10)
+    ap.add_argument("--memory-frames", type=int, help="at most this many frames in the agent's memory (its model's context)")
     ap.add_argument("--look-every-ms", type=int, default=1000, help="the caller's tick (or, with --caller-turns events, its looks at most this often)")
     ap.add_argument("--look-memory-s", type=float, default=10, help="the caller's looks remember this long (Responses API, cached); "
                     "0: each look alone on the caller's LLM")

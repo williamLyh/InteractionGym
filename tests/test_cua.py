@@ -862,3 +862,36 @@ def test_tick_corrections_are_recorded(tmp_path, monkeypatch):
     assert "1 correction" in m["note"]
     res = {**m["cua"], "accepted_wrong": [1]}
     assert "caller took request 2 as done (checker: not)" in summary(res)
+
+
+def test_a_call_that_errors_part_way_is_kept_and_a_failed_start_frees_its_machine(tmp_path, monkeypatch):
+    """An error part way through a call (e.g. the agent's model refuses a request) ends the call there and keeps it
+    (end_reason error, cua.unfinished, cua.error); an attempt that fails at once lets its machine go, so the retry
+    gets one (one toy machine for both calls)."""
+    import json
+
+    from interaction_gym.cua.script import ScriptedAgent
+    from interaction_gym.plugins.cli import main
+
+    real, n = ScriptedAgent.act, {"starts": 0}
+
+    async def flaky(self, t, obs):
+        if t == 0 and not getattr(self, "_started", False):
+            self._started = True
+            n["starts"] += 1
+            if n["starts"] == 1:
+                raise ConnectionRefusedError("the first attempt cannot reach its model")
+        if t >= 6000 and "add_contact" in self.steps[0]["spec"]["id"]:
+            raise RuntimeError("Input length (66453) exceeds model's maximum context length (65536).")
+        return await real(self, t, obs)
+
+    monkeypatch.setattr(ScriptedAgent, "act", flaky)
+    monkeypatch.setenv("IG_SOUNDBANK", "synthetic")
+    (tmp_path / "toy.yml").write_text(TICK_ON_TOY.replace("ids: [message, [add_contact, alarm]], cues: [none, staged]",
+                                                          "ids: [message, [add_contact, alarm]], cues: [none, staged]"))
+    assert main(["run", "cua_live", "--patch", str(tmp_path / "toy.yml"), "--set", "env.max_ms=120000", "--out", str(tmp_path / "run")]) in (0, None)
+    eps = {json.loads(x)["meta"]["task_id"]: json.loads(x)["meta"] for x in (tmp_path / "run" / "episodes.jsonl").read_text().splitlines()}
+    cut = next(m for k, m in eps.items() if "add_contact" in k)
+    assert cut["end_reason"] == "error" and cut["cua"]["unfinished"] and "context length" in cut["cua"]["error"]
+    assert cut["note"].startswith("unfinished (RuntimeError") and 6000 <= cut["duration_ms"] < 8000
+    assert len(eps) == 3  # (the first call's failed start was retried: its machine was let go)

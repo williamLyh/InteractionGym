@@ -198,6 +198,7 @@ class ScreenToolConfig:
     rules: str | None = None  # its manners (None: agents.watcher.RULES)
     memory_ms: int | None = None  # a short-term memory: every picture kept this long, dropped step_ms at a time (prompt caching)
     step_ms: int = 5000
+    memory_frames: int | None = None  # at most this many pictures in memory (older ones go a step at a time): the model's context
 
 
 @plugin("agent", "screen_tool", requires=("controlled",), config=ScreenToolConfig, refs=("llm", "tts"))
@@ -215,7 +216,7 @@ def screen_tool(ctx, cfg: ScreenToolConfig):
                                keep_results=cfg.keep_results, max_frames=cfg.max_frames, quiet=not cfg.narrate, early=cfg.early,
                                endpoint_ms=tuple(cfg.endpoint_ms) if cfg.endpoint_ms else None, hold_unfinished=cfg.hold_unfinished,
                                asr_like=cfg.asr_like, seed=seed, rules=RULES if cfg.rules is None else cfg.rules,
-                               memory_ms=cfg.memory_ms, step_ms=cfg.step_ms)
+                               memory_ms=cfg.memory_ms, step_ms=cfg.step_ms, memory_frames=cfg.memory_frames)
     return Factory(make, audio_out=tts is not None)
 
 

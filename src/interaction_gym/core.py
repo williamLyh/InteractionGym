@@ -553,7 +553,7 @@ class Env:
         self.log_patterns = log
         self.max_ms = max_ms
         self.end_idle_ms = end_idle_ms
-        self.max_wall_s, self.wall0, self.cut_short = max_wall_s, None, False
+        self.max_wall_s, self.wall0, self.cut_short, self.error = max_wall_s, None, False, None
         self.peek = peek
         self.sim: Sim | None = None
         self.seed: int | None = None
@@ -698,7 +698,7 @@ class Env:
         self.room = scene(cfg, sseed, self.agent.sr)
 
     async def reset(self, task: Task, seed: int = 0) -> list[Frame]:
-        self.seed, self.wall0, self.cut_short = seed, time.monotonic(), False
+        self.seed, self.wall0, self.cut_short, self.error = seed, time.monotonic(), False, None
         self._episode_background(task, seed)
         self._episode_room(task, seed)
         self.sim = Sim(self.nodes, task, seed, self.log_patterns)
