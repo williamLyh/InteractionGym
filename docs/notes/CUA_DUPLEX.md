@@ -181,6 +181,41 @@ is unforgiving: 50 ms a decision already breaks it. Two balls at 0.3 s are an ar
 policy falls into a slow exchange (throw, throw, both caught, pause) that does not need timing, and 12 catches come
 anyway; three balls cannot be slowed down that way.
 
+#### On a Unitree G1, with its primitives, and with Qwen4 (2026-12-21)
+
+**Body** (`robot="g1"`, now the default; `IG_G1_DIR` = MuJoCo Menagerie's `unitree_g1`, BSD-3): base, legs and waist
+fixed, arms kinematic within the G1's own joint speeds (14.3 / 15.3 rad/s; the Pandas needed 3.5x theirs), a funnel
+cup on a 3.5 cm stem on each hand (lower, balls landed on the wrist links). The throw planes sit close to the body
+(x 0.23 / 0.31: an upright cup reaches ~3.5 m/s there, 2.5 at 0.35), each arm's rest posture the fastest-throwing of
+200 IK solutions at its throw point (a linear program over joint speeds). IK lessons: the damped null-space pull
+leaked ~1 cm into the cup's place far from rest (now the exact null space), and holding a fixed cup heading fought far
+reaches (now: resist turning from the last step's heading). The agent sees through a head camera where the RealSense
+sits, level and 112° high; the stock RealSense (47.6° down, 42° high) sees the hands but not the arcs (`ego_stock`).
+
+**Primitives** (`primitives=True`): `catch(hand)` (at 100 Hz the cup goes under the next ball coming to it, and
+carries a caught ball to its throw point) and `toss(hand, when="top")` (armed, it goes when the incoming ball is near
+the top of its arc). The model then decides what and when, not where.
+
+Oracle on the G1, seeds 0-7, simulated time per decision:
+
+| per decision | two | three | three fast | three, with primitives |
+|---|---|---|---|---|
+| 0 | 8/8 | 6/8 | 7/8 | 5/8 |
+| 0.02 s | 8/8 | 2/8 | 1/8 | - |
+| 0.05 s | 0/8 | 0/8 | 0/8 | 4/8 |
+| 0.1 s | 0/8 | 0/8 | 0/8 | 8/8 |
+| 0.2 s | - | - | - | 8/8 |
+| 0.3 s | 5/8 (slow exchange) | 0/8 | 0/8 | 0/8 |
+
+With primitives the budget is about a ball's time in the hand (~0.3 s), not a control period.
+
+**Qwen4-35B-A3B** (thinking, `cua_juggle_vlm`, prompts in `examples/prompts/juggle/`, `agent.rules="@file"`):
+moving the cups itself, it never completed a run. Panda, front view, juggle_two, 4 seeds, world waiting: the voice-call
+prompt 0 catches (it tosses, then `wait`s); a controller prompt 0-1; + the cascade's steps 0-1; + the landing-point
+formula and an example 0-9 (best); the same without thinking 0. G1, head camera, the ballistic prompt, a fixed
+simulated cost per round: 0 ms 0-3 catches, 20/50/100/300 ms 0-2, eval (its real 3-6 s) 0: it fails with the world
+waiting already, so no latency curve shows at this level. With the primitives: see the run below.
+
 Not yet: a vision LLM in the loop (`agent/screen_tool` on the head camera, `llm_ms` 0 vs measured; text readout and
 pixels only), the caller saying "now!" at the release (a sound cue), and a moving thrower.
 
