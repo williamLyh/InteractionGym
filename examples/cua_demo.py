@@ -64,8 +64,8 @@ def settings(a) -> list[str]:
               "agent_llm.effort": a.vlm_effort if a.vlm_responses else None, "agent_llm.cache": a.vlm_responses,
               "agent_llm.upload": a.vlm_responses and a.memory_s > 0, "agent_llm.max_calls": a.max_agent_calls, "agent_llm.model": getenv("IG_VLM_MODEL", getenv("IG_LLM_MODEL", "Qwen3.8-27B")),
               "agent_llm.base_url": getenv("IG_VLM_URL", getenv("IG_LLM_URL", "http://localhost:8000/v1"))})
-    if not a.vlm_responses:
-        s["agent_llm.defaults"] = {"max_tokens": 500, "temperature": 0}
+    if not a.vlm_responses:  # (--vlm-params: a model's own recommended sampling, e.g. a thinking model's)
+        s["agent_llm.defaults"] = json.loads(a.vlm_params) if a.vlm_params else {"max_tokens": 500, "temperature": 0}
     voiced = a.tts or a.voices
     s.update({"agent.llm_ms": "measured" if real else a.llm_ms, "agent.look_ms": a.look_ms, "agent.max_rounds": a.max_rounds,
               "agent.max_frames": a.max_frames, "agent.memory_ms": round(a.memory_s * 1000) if a.memory_s > 0 else None,
@@ -144,6 +144,8 @@ def main(argv=None) -> int:
     ap.add_argument("--vlm-responses", action="store_true", help="the agent on OpenAI's Responses API (IG_VLM_URL=https://api.openai.com/v1, "
                     "a model that takes function tools only there)")
     ap.add_argument("--vlm-effort", default="low", help="its reasoning effort (with --vlm-responses)")
+    ap.add_argument("--vlm-params", help='a local VLM\'s request fields as JSON (default {"max_tokens": 500, "temperature": 0}; '
+                    'a thinking model wants room to think and its own sampling, e.g. {"max_tokens": 8000})')
     ap.add_argument("--max-agent-calls", type=int, help="stop calling the agent's model after this many requests in the run (a cost cap)")
     ap.add_argument("--max-wall-s", type=float, help="end a call after this much real time (scored and saved as it stands)")
     ap.add_argument("--retries", type=int, default=2, help="attempts per call (a server hiccup)")
