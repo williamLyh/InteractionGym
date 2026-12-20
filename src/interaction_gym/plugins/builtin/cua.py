@@ -223,7 +223,7 @@ class ScreenToolConfig:
     endpoint_ms: list | None = None  # speak this long after the caller stops: [mean, sd, min] ms
     hold_unfinished: bool = False  # say nothing when the caller paused mid-sentence
     asr_like: bool = False  # hear the words as a streaming ASR gives them
-    rules: str | None = None  # its manners (None: agents.watcher.RULES)
+    rules: str | None = None  # its manners (None: agents.watcher.RULES); "@<path>": read from that file
     memory_ms: int | None = None  # a short-term memory: every picture kept this long, dropped step_ms at a time (prompt caching)
     step_ms: int = 5000
     memory_frames: int | None = None  # at most this many pictures in memory (older ones go a step at a time): the model's context
@@ -237,6 +237,10 @@ def screen_tool(ctx, cfg: ScreenToolConfig):
     from ...agents.watcher import RULES, ScreenToolAgent
 
     spec, llm, tts = ctx["controlled"].spec, ctx[cfg.llm], ctx[cfg.tts] if cfg.tts else None
+    rules = RULES if cfg.rules is None else cfg.rules
+    if rules.startswith("@"):
+        from pathlib import Path
+        rules = Path(rules[1:]).read_text().strip()
 
     def make(ep):
         seed = ep.seed if ep is not None else 0
@@ -244,7 +248,7 @@ def screen_tool(ctx, cfg: ScreenToolConfig):
         return ScreenToolAgent(spec, llm, cfg.llm_ms, cfg.look_ms, cfg.max_rounds, tts=voice, voice=cfg.voice, language=cfg.language,
                                keep_results=cfg.keep_results, max_frames=cfg.max_frames, quiet=not cfg.narrate, early=cfg.early,
                                endpoint_ms=tuple(cfg.endpoint_ms) if cfg.endpoint_ms else None, hold_unfinished=cfg.hold_unfinished,
-                               asr_like=cfg.asr_like, seed=seed, rules=RULES if cfg.rules is None else cfg.rules,
+                               asr_like=cfg.asr_like, seed=seed, rules=rules,
                                memory_ms=cfg.memory_ms, step_ms=cfg.step_ms, memory_frames=cfg.memory_frames,
                                wait_for_ask=cfg.wait_for_ask)
     return Factory(make, audio_out=tts is not None)
