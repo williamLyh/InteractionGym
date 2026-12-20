@@ -260,7 +260,7 @@ def episode(
         roles=roles(env),
         controlled=agent_role,
         duration_ms=env.t,
-        end_reason="max_duration" if env.truncated else "wall_cap" if getattr(env, "wall_capped", False) else "idle",
+        end_reason="max_duration" if env.truncated else "wall_cap" if getattr(env, "cut_short", False) else "idle",
     )
     user = _user(env)
     if user is not None:

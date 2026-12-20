@@ -55,6 +55,10 @@ def settings(a) -> list[str]:
     s.update({"controlled.video": "user.screen" if a.fps else None, "controlled.fps": a.fps,
               "controlled.obs": ["user.speech", "tool.result"] if a.fps else ["user.speech", "user.screen", "tool.result"]})
     s.update({"env.max_ms": a.max_s * 1000, "env.max_wall_s": a.max_wall_s, "driver.retries": a.retries})
+    import signal
+
+    from interaction_gym.core import wrap_up_on
+    wrap_up_on(signal.SIGUSR1)  # (sbatch --signal=B:USR1@600, forwarded: the calls end and are saved before the limit)
     # the assistant
     s.update({"agent_llm.native": a.native or a.vlm_responses, "agent_llm.responses": a.vlm_responses,
               "agent_llm.effort": a.vlm_effort if a.vlm_responses else None, "agent_llm.cache": a.vlm_responses,

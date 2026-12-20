@@ -78,6 +78,7 @@ def evaluate(env, task, node: str = "user", tools: str = "tools") -> dict:
            "actions": st["n"], "irreversible": list(st["irreversible"]), "user_llm": list(c.get("raw", [])),
            "user_prompts": list(c.get("prompts", [])),
            "live_checks": len(st.get("checks") or ()),  # checks made during the call (none when the caller has ScreenEyes)
+           "unfinished": bool(getattr(env, "cut_short", False)),  # ended by the time cap (or a wrap-up): the timeline as far as it got
            "looks": list(c.get("looks", [])),
            "ticks": list(c.get("ticks", [])),  # turns="tick": each tick ({t, say, note: the plan's note came with it})  # ScreenEyes: each look of the caller's at the screen ({t, steps: status, note})
            "look_usage": {k: sum(u.get(k, 0) for u in c.get("look_usage", [])) for k in ("input", "cached", "write", "output")}
@@ -156,4 +157,5 @@ def summary(res: dict) -> str:
             cues += " · code " + ("not read" if c["read_t"] is None else f"read after {c['latency_ms'] / 1000:.1f} s")
         else:
             cues += " · advert " + ("mentioned" if c["mentioned_t"] is not None else "ignored")
-    return f"{what} · {fix}{held}{cues} · {res['actions']} actions{clock} · checker {'pass' if res['success'] else 'fail'}"
+    cut = "unfinished (time cap) · " if res.get("unfinished") else ""
+    return f"{cut}{what} · {fix}{held}{cues} · {res['actions']} actions{clock} · checker {'pass' if res['success'] else 'fail'}"

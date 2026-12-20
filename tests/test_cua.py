@@ -804,3 +804,27 @@ def test_a_call_past_its_wall_cap_ends_and_is_still_saved(tmp_path, monkeypatch)
                  "--out", str(tmp_path / "run")]) in (0, None)
     e = json.loads((tmp_path / "run" / "episodes.jsonl").read_text().splitlines()[0])
     assert e["meta"]["end_reason"] == "wall_cap" and e["meta"]["duration_ms"] < 5000 and "cua" in e["eval"]
+    assert e["meta"]["cua"]["unfinished"] and e["meta"]["note"].startswith("unfinished (time cap)")
+
+
+def test_wrap_up_ends_running_calls_and_starts_no_new_one(tmp_path, monkeypatch):
+    """Env.WRAP_UP (set by the SIGUSR1 handler, wrap_up_on): the running call ends and is saved; none is started after."""
+    import json
+
+    from interaction_gym.core import Env
+    from interaction_gym.plugins.cli import main
+
+    monkeypatch.setenv("IG_SOUNDBANK", "synthetic")
+    monkeypatch.setattr(Env, "WRAP_UP", False)
+    real = Env.reset
+
+    async def reset(self, task, seed=0):  # (the signal comes while the first call runs)
+        out = await real(self, task, seed)
+        Env.WRAP_UP = True
+        return out
+
+    monkeypatch.setattr(Env, "reset", reset)
+    (tmp_path / "toy.yml").write_text(TICK_ON_TOY)
+    assert main(["run", "cua_live", "--patch", str(tmp_path / "toy.yml"), "--set", "env.max_ms=120000", "--out", str(tmp_path / "run")]) in (0, None)
+    eps = [json.loads(x) for x in (tmp_path / "run" / "episodes.jsonl").read_text().splitlines()]
+    assert len(eps) == 1 and eps[0]["meta"]["end_reason"] == "wall_cap" and eps[0]["meta"]["cua"]["unfinished"]

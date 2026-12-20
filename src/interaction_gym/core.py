@@ -553,7 +553,7 @@ class Env:
         self.log_patterns = log
         self.max_ms = max_ms
         self.end_idle_ms = end_idle_ms
-        self.max_wall_s, self.wall0 = max_wall_s, None
+        self.max_wall_s, self.wall0, self.cut_short = max_wall_s, None, False
         self.peek = peek
         self.sim: Sim | None = None
         self.seed: int | None = None
@@ -633,10 +633,14 @@ class Env:
         """The episode hit ``max_ms`` (anything still playing was cut there)."""
         return self.max_ms is not None and self.sim.t >= self.max_ms
 
+    # set (e.g. by a signal handler: ``wrap_up_on``) to end every running episode now, scored and saved as it stands
+    WRAP_UP = False
+
     @property
     def wall_capped(self) -> bool:
-        """The episode has taken ``max_wall_s`` of real time (counted from its reset)."""
-        return self.max_wall_s is not None and self.wall0 is not None and time.monotonic() - self.wall0 >= self.max_wall_s
+        """The episode has taken ``max_wall_s`` of real time (counted from its reset), or the process is told to wrap
+        up (``Env.WRAP_UP``: e.g. the job's time limit is near)."""
+        return Env.WRAP_UP or (self.max_wall_s is not None and self.wall0 is not None and time.monotonic() - self.wall0 >= self.max_wall_s)
 
     @property
     def done(self) -> bool:
@@ -644,7 +648,10 @@ class Env:
         has been said, and ``end_idle_ms`` passed without new activity; or a participant hung up (its state's
         ``hung_up``: the time, e.g. ``cua.CUACaller``). Nobody else is cut off; only ``max_ms`` truncates."""
         sim = self.sim
-        return (self.truncated or self.wall_capped or (sim.idle() and sim.t - sim.busy_until >= self.end_idle_ms)
+        if self.wall_capped and not self.truncated:
+            self.cut_short = True  # (ended by the time cap: kept for the record, whenever it is read)
+            return True
+        return (self.truncated or (sim.idle() and sim.t - sim.busy_until >= self.end_idle_ms)
                 or any(isinstance(s, dict) and s.get("hung_up") is not None for s in sim.states.values()))
 
     def initial_session(self, task: Task) -> Session:
@@ -691,7 +698,7 @@ class Env:
         self.room = scene(cfg, sseed, self.agent.sr)
 
     async def reset(self, task: Task, seed: int = 0) -> list[Frame]:
-        self.seed, self.wall0 = seed, time.monotonic()
+        self.seed, self.wall0, self.cut_short = seed, time.monotonic(), False
         self._episode_background(task, seed)
         self._episode_room(task, seed)
         self.sim = Sim(self.nodes, task, seed, self.log_patterns)
@@ -732,3 +739,15 @@ class VecEnv:
 
     async def step(self, actions: list[list[Frame]]) -> list[tuple[list[Frame], float, bool]]:
         return await asyncio.gather(*(e.step(a) for e, a in zip(self.envs, actions)))
+
+
+def wrap_up_on(*signals) -> None:
+    """On any of ``signals`` (e.g. SIGUSR1, which Slurm sends ahead of a job's time limit with ``--signal``), every
+    running episode ends at its next step and is scored and saved as it stands (``end_reason: "wall_cap"``)."""
+    import signal as _signal
+
+    def handler(signum, frame):
+        Env.WRAP_UP = True
+        print(f"(signal {signum}: wrapping up the running episodes)", flush=True)
+    for s in signals:
+        _signal.signal(s, handler)

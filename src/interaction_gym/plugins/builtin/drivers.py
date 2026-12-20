@@ -159,6 +159,10 @@ class EvalDriver:
                     e = eid(task, seed, arm)
                     if e in done[arm]:
                         continue
+                    from ...core import Env
+                    if Env.WRAP_UP:  # (told to wrap up: no new episode is started)
+                        log(f"  not started (wrapping up): {e}", flush=True)
+                        return
                     ep = EpisodeContext(task, seed, arm or None, cache, e)
                     if cfg.group_by:
                         ep.meta["group"] = str(_lookup(task.scenario, cfg.group_by))
