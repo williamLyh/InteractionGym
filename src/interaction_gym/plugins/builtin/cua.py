@@ -228,6 +228,8 @@ class ScreenToolConfig:
     step_ms: int = 5000
     memory_frames: int | None = None  # at most this many pictures in memory (older ones go a step at a time): the model's context
     wait_for_ask: bool = False  # no glances before the caller's first words: it starts on the request, not on the screen
+    tick_ms: int | None = None  # woken at this fixed rate (simulated ms) with the readout and picture, instead of waiting itself
+    tick_tool: str = "wait"  # the look the harness calls for a tick (called with ms: 0); not offered to the agent
 
 
 @plugin("agent", "screen_tool", requires=("controlled",), config=ScreenToolConfig, refs=("llm", "tts"))
@@ -250,7 +252,7 @@ def screen_tool(ctx, cfg: ScreenToolConfig):
                                endpoint_ms=tuple(cfg.endpoint_ms) if cfg.endpoint_ms else None, hold_unfinished=cfg.hold_unfinished,
                                asr_like=cfg.asr_like, seed=seed, rules=rules,
                                memory_ms=cfg.memory_ms, step_ms=cfg.step_ms, memory_frames=cfg.memory_frames,
-                               wait_for_ask=cfg.wait_for_ask)
+                               wait_for_ask=cfg.wait_for_ask, tick_ms=cfg.tick_ms, tick_tool=cfg.tick_tool)
     return Factory(make, audio_out=tts is not None)
 
 
