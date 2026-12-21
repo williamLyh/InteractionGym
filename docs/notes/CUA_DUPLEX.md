@@ -303,6 +303,28 @@ first 0.2-0.5 s, onto the left hand as a ball comes to it) and `move_hand` on a 
 switches its catch skill off). At 200-300 ms it fails as the rule policy does; at its real speed (0.7-1.2 s a look)
 it never gets the first exchange done.
 
+**How long may a time chunk be? (IG data mode, job 9739830, 8 min, 0.13 GPU-h; runs in `runs/juggle_q4_chunk/`.)**
+At the start of each chunk the world is paused and the model reasons as long as it needs; its calls take effect at
+once (`llm_ms=0`); then the world runs one chunk (`tick_ms` = the chunk). Three balls, tripod, skills; the rule policy
+in the same chunks (every call due made at once), 8 seeds, next to Qwen4 (thinking, `skills_tick.txt`), 4 seeds (100 ms:
+8, with job 9738077's identical cell):
+
+| chunk | rule policy | Qwen4 | Qwen4 catches |
+|---|---|---|---|
+| 50 ms | 8/8 | 1/4 | 16, 3, 3, 2 |
+| 100 ms | 8/8 | 3/8 | 19, 17, 17, 3, 3, 2, 1, 1 |
+| 200 ms | 8/8 | 1/4 | 16, 8, 3, 1 |
+| 300 ms | 8/8 | 0/4 | 4, 3, 1, 0 |
+| 350 ms | 8/8 | - | - |
+| 400 ms | 6/8 | 0/4 | 5, 1, 1, 0 |
+| 450 ms | 0/8 | - | - |
+| 500 ms | 0/8 | - | - |
+
+So the task can be done in chunks of up to ~0.35 s (a ball's time in a hand); Qwen4 does it at 50-200 ms in 1 of 4
+(3 of 8 at 100 ms), never at 300-400 ms where the rule policy still does. Its runs end on its own decisions: the third
+ball fed while a ball is coming to the left hand (onto a full cup), or a hand not re-armed after its catch (at 300 ms
+one look later is already too late).
+
 Not yet: the caller saying "now!" at the release (a sound cue), and a moving thrower.
 
 ## Gotchas
