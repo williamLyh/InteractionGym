@@ -273,6 +273,10 @@ class OSWorld(CUAEnv):
 
     # ---- tasks
 
+    @property
+    def dump_paused(self) -> bool:
+        return bool(self.qemu)  # (QEMU's screendump; the docker / VMware providers' screenshots need the guest running)
+
     def task_ids(self):
         d = json.loads((self.dir / "evaluation_examples" / self.test_file).read_text())
         return [f"{dom}/{i}" for dom, ids in d.items() for i in ids]

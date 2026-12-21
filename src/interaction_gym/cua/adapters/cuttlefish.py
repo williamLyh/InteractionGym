@@ -336,6 +336,7 @@ class Phone:
 @register
 class Cuttlefish(CUAEnv):
     name, device, chainable = "cuttlefish", "phone", True
+    dump_paused = True  # (QEMU's screendump)
 
     def __init__(self, cf_dir: str = "/projects/u6aef/yinhongliu.u6aef/cua/cuttlefish", work: str = "/tmp/cf_phone",
                  cpus: int = 4, memory_mb: int = 4096, coords: str = "norm1000", apptainer: str = "apptainer", tasks: dict | None = None):

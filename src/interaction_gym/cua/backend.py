@@ -190,10 +190,13 @@ class CUABackend(ToolBackend):
         since = t - st.get("checked_t", -10**9)
         if self.live_check and ((st.get("unchecked") and (self.check_ms is None or since >= self.check_ms)) or (self.recheck_ms and since >= self.recheck_ms)):
             await h.run(self._check_now, st)
+        early = lock and getattr(h.env, "dump_paused", False)
+        if early:  # (the picture taken and carried back while the machine is held: 2026-12-21, a phone whose screen was
+            await h.run(h.hold)  # sent back while it ran gained ~0.2 s on the simulated time at every refresh)
         png = await h.run(h.env.snapshot, h.h)
         if png is not None:  # (the text, and what the agent's actions refer to, stay the last action's)
             st["obs"] = Obs(st["obs"].text, png, st["obs"].ended, st["obs"].error, st["obs"].ms)
-        if lock:
+        if lock and not early:
             await h.run(h.hold)
 
     def next_event(self, st: dict) -> int | None:
