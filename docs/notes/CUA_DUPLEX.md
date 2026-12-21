@@ -356,6 +356,11 @@ balls failed from 80 ms and three from 60 ms.) So without skills three balls can
 (vs ~0.35 s with them): a ball's ~0.3 s in a hand is catch, carry, settle and toss, and between looks only what was
 set beforehand happens. Two balls, planned ahead, up to 0.3 s.
 
+A toss is refused away from the hand's throw point (`THROW_TOL` 2.5 cm): from the catch point the stroke threw the ball
+~1.5 m sideways, out of every cup's reach. Qwen4's first B run (job 9772455, cancelled after 9 min, 0.15 GPU-h) tossed
+from where the hands start in nearly every episode and lost the first ball, and read `at` as a delay; the prompts now
+say both. Its python arithmetic was right (the landing formula in code, each look).
+
 Not yet: the caller saying "now!" at the release (a sound cue), and a moving thrower.
 
 ## A real-time game: `atari` (2026-12-21)

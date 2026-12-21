@@ -143,6 +143,7 @@ def other(hand: str) -> str:
     return "left" if hand == "right" else "right"
 
 
+THROW_TOL = 0.025  # m: a toss is made from within this of the hand's throw point
 FED_TOSS = 0.02  # s: with timed commands, the left hand's toss after the feeder's drop (the policy's)
 CARRY_AFTER = 0.06  # s: a planned carry starts this long after the ball is due in the cup (the policy's, when timed)
 
@@ -617,13 +618,18 @@ class _World(_Machine):
     # ---- physics
 
     def toss(self, hand) -> str:
-        """The throw motion, refused only for what the arm itself knows (already throwing, still moving): with no ball
-        settled in the cup it throws all the same, and the ball goes wherever the physics takes it."""
+        """The throw motion, refused only for what the arm itself knows (already throwing, still moving, not at its
+        throw point — the stroke is made for that place: from the catch point it threw the ball ~1.5 m sideways, out of
+        every cup's reach): with no ball settled in the cup it throws all the same, and the ball goes wherever the
+        physics takes it."""
         a = self.arms[hand]
         if a.busy():
             return f"the {hand} hand is already tossing"
         if float(self.np.linalg.norm(a.sv)) > 0.25:
             return f"the {hand} cup is still moving"
+        at = self.body.throw[hand]
+        if float(self.np.linalg.norm(a.cup() - self.np.array(at))) > THROW_TOL:
+            return f"the {hand} cup is not at its throw point ({at[0]:.2f}, {at[1]:.2f}, {at[2]:.3f}): move it there first"
         held = [c for c, s in self.state.items() if s["at"] == hand]  # (the books: which ball leaves, if any)
         rng = random.Random(f"juggle:{self.name}:{self.tosses}")
         self.tosses += 1

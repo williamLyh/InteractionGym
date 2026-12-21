@@ -75,6 +75,7 @@ def test_a_toss_flies_off_the_cup_at_the_planned_velocity_into_the_other_cup(env
     h.pause()
     h._put("blue", np.array([2.0, 2.0, 0.05]))  # (the left cup empty)
     h.state["blue"] = {"at": "floor", "from": None}
+    assert "not at its throw point" in h.toss("right")  # (from the catch point it would be a wild throw)
     h.move("right", env.body.throw["right"])
     h.step_to(0.5)
     assert h.toss("right") == "" and h.toss("right") == "the right hand is already tossing"
