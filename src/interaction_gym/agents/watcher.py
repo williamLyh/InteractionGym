@@ -154,8 +154,8 @@ class ScreenWatchAgent:
 GLANCE = ("(Your screen has changed and you did not do it: the image above is what it shows now. If you need to act or "
           "say something now, do; otherwise reply with exactly " + SILENT + ".)")
 NOW = "(The image above is your screen now.)"
-TICK = ("(A regular look: the text above is the readout now, the image your screen now. If something needs doing now, do "
-        "it; otherwise reply with exactly " + SILENT + ".)")
+TICK = ("(A regular look, every {s:g} s: the text above is the readout now, the image your screen now. If something needs "
+        "doing now, do it; otherwise reply with exactly " + SILENT + ".)")
 EARLY = ("(The caller is still speaking. So far you have heard: \"{heard}\". Do not wait for the end of the request: as "
          "soon as you can tell a useful first step — the app, settings page or menu it will need, a search to start — "
          "start moving, with tools only and saying nothing; you will hear the rest. Nothing that cannot be undone "
@@ -476,13 +476,13 @@ class ScreenToolAgent:
                 msgs[k] = {**msgs[k], "content": "(an earlier page; dropped: see the newest result)"}
         if not frames:
             if kind == "tick" and msgs and msgs[-1]["role"] == "user" and isinstance(msgs[-1]["content"], str):
-                msgs[-1] = {"role": "user", "content": msgs[-1]["content"] + "\n\n" + TICK}
+                msgs[-1] = {"role": "user", "content": msgs[-1]["content"] + "\n\n" + TICK.format(s=self.tick_ms / 1000)}
             return msgs
         if len(frames) > 1:
             parts = [p for ft, fr in frames for p in ({"type": "text", "text": f"[screen at {ft / 1000:.1f} s]"}, _image(fr.png))]
             note = STREAM + (" " + GLANCE_STREAM if kind == "glance" else "")
         else:
-            parts, note = [_image(frames[0][1].png)], GLANCE if kind == "glance" else TICK if kind == "tick" else NOW
+            parts, note = [_image(frames[0][1].png)], GLANCE if kind == "glance" else TICK.format(s=self.tick_ms / 1000) if kind == "tick" else NOW
         if msgs and msgs[-1]["role"] == "user" and isinstance(msgs[-1]["content"], str):  # the user's words, with the pictures
             msgs[-1] = {"role": "user", "content": parts + [{"type": "text", "text": msgs[-1]["content"] + "\n\n" + note}]}
         else:
