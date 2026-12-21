@@ -150,6 +150,7 @@ TICK_ASK = ("It is now {now:.1f} s into the call. {state}\n\nYou have asked for:
             '{{"steps": [{{"n": 1, "status": "done" | "wrong" | "not_yet", "note": "what you see, a few words"}}, ...], '
             '"say": "your words, or [silent]"}}')
 SILENT = "[silent]"
+UNSEEN_WORD_MS = 8000  # a goodbye on a request the screen cannot show needs the assistant's word this recently
 
 
 class ScreenEyes:
@@ -466,6 +467,14 @@ class CUACaller(oa.AppUser):
             state = "Nobody is talking right now."
         if c.get("working"):
             state += " The assistant is still at work on the screen."
+        first = min((x for x in st["mine"].values() if x.kind is None and words(x)), key=lambda x: x.t0, default=None)
+        if first is not None and first.end <= t:  # (a time they asked for runs from their request, not from the call's start:
+            # Tyrian r14, 2026-12-21, "that's 45 seconds, bye" 45 s into the call, 39 s after the request)
+            state += f" You finished your first request {(t - first.end) / 1000:.0f} s ago."
+        last_mine = max((x for x in st["mine"].values() if x.kind is None and words(x) and x.end <= t), key=lambda x: x.end, default=None)
+        if last_mine is not None and last_mine is not first:  # (how long since its own last line: a caller told to speak
+            # seldom can keep to it; Tyrian 2026-12-22, the caller's pace set by its prompt alone)
+            state += f" Your last line ended {(t - last_mine.end) / 1000:.0f} s ago."
         held = self._not_finished(st, t)
         if held:
             state += " You are not finished with this call yet: do not say goodbye."
@@ -506,6 +515,10 @@ class CUACaller(oa.AppUser):
         text = _spoken(say, keep_pauses=True)
         if STOP in say:
             pending = any(r["status"] != "done" for s, r in zip(c["steps"], c["view"]["steps"]) if s["asked"])
+            # what the screen cannot show (CUAEnv.unseen) is the assistant's word: no goodbye without having heard
+            # from it in the last few seconds (Tyrian r15, 2026-12-21: "that's 45 seconds, bye" 39 s in, unasked)
+            heard_late = [x for x in st["agent"].values() if x.kind is None and words(x) and t - UNSEEN_WORD_MS <= x.t0 <= t]
+            pending = pending or (any(s.get("unseen") for s in c["steps"] if s["asked"]) and not heard_late)
             if held or c.get("working") or pending:  # (a goodbye with the plan not played out, the agent still at work,
                 # or what it asked for not done as it sees it: not said)
                 c["ticks"][-1]["held_bye"] = True

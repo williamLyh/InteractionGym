@@ -232,6 +232,7 @@ class ScreenToolConfig:
     tick_ms: int | None = None  # woken at this fixed rate (simulated ms) with the readout and picture, instead of waiting itself
     tick_tool: str = "wait"  # the look the harness calls for a tick (called with ms: 0); not offered to the agent
     tick_wakes: list = field(default_factory=list)  # tools whose results wake it at once (e.g. [python])
+    act_while_listening: bool = False  # its work rounds go on while the caller talks (a game: a player keeps the stick)
 
 
 @plugin("agent", "screen_tool", requires=("controlled",), config=ScreenToolConfig, refs=("llm", "tts"))
@@ -255,7 +256,7 @@ def screen_tool(ctx, cfg: ScreenToolConfig):
                                asr_like=cfg.asr_like, seed=seed, rules=rules,
                                memory_ms=cfg.memory_ms, step_ms=cfg.step_ms, memory_frames=cfg.memory_frames,
                                wait_for_ask=cfg.wait_for_ask, tick_ms=cfg.tick_ms, tick_tool=cfg.tick_tool,
-                               tick_wakes=tuple(cfg.tick_wakes))
+                               tick_wakes=tuple(cfg.tick_wakes), act_while_listening=cfg.act_while_listening)
     return Factory(make, audio_out=tts is not None)
 
 

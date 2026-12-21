@@ -115,12 +115,19 @@ class CUAEnv:
     instructions_text: str = ""  # the action space explained to the agent (``CUABackend.instructions``)
     coords: str = "pixels"  # the actions' coordinates: "pixels" of the screen, or "norm1000" (0-1000 of its width / height)
     dump_paused: bool = False  # ``snapshot`` works on a paused machine (QEMU's screendump): a lockstep refresh pauses first
+    caller_style: str = ""  # how a caller watching this screen behaves, added to the caller's instructions (a game's
+    # caller cheers the player on and shouts tips); "": the quiet caller of every other task
 
     def task_ids(self) -> list[str]:
         raise NotImplementedError
 
     def load(self, task_id: str, seed: int = 0) -> TaskSpec:
         raise NotImplementedError
+
+    def unseen(self, spec: TaskSpec) -> bool:
+        """Whether a caller cannot see on the screen that this task is done (a game's "stay alive 45 s": no clock on
+        it): the caller then takes the assistant's word and says goodbye only after hearing from it."""
+        return False
 
     def open(self, specs: list[TaskSpec], seed: int = 0) -> Any:
         raise NotImplementedError

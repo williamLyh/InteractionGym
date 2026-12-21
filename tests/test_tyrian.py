@@ -79,3 +79,34 @@ def test_a_call_in_lockstep(tmp_path):
     ep = json.loads((tmp_path / "episodes.jsonl").read_text().splitlines()[0])
     assert ep["eval"]["reward"]["total"] == 1.0
     assert ep["meta"]["cua"]["clock"]["max_ahead_ms"] < 50  # the game never ran past the simulated time
+
+
+def test_survive_is_met_once_flown_whatever_comes_after(env):
+    spec = env.load("tyrian_survive")
+    h = env.open([spec])
+    h.took_over, h.t = 1.0, 50.0
+    assert met(h, spec)
+    h.failed_at = 48.0  # hit after 47 s flown: still met
+    assert met(h, spec)
+    h.failed_at = 30.0  # below half before 45 s flown
+    assert not met(h, spec)
+    env.close(h)
+
+
+def test_after_game_over_the_last_picture_stays_and_it_reads_ended(env):
+    spec = env.load("tyrian_score")
+    h = env.open([spec])
+    h.pause()
+    h.step_to(1.0)
+    png = h.png()
+    h.st = {**h.st, "ended": 2}  # (as the process says when shot down, and then exits)
+    h.frame += 1
+    assert env.observe(h).ended and h.png() == png
+    env.close(h)
+
+
+def test_survive_is_unseen_on_the_screen_so_the_caller_waits_for_word(env):
+    from interaction_gym.cua.spoken import make_task
+
+    assert make_task(env, "tyrian_survive").scenario["steps"][0]["unseen"] is True
+    assert "unseen" not in make_task(env, "tyrian_score").scenario["steps"][0]

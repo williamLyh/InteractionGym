@@ -3,10 +3,12 @@ CUA environment.
 
 The game runs as a subprocess, patched to be driven one frame at a time over pipes (``patches/opentyrian-stepio``:
 ``STEP <frames> <keys> <screen>`` in, a JSON line of state and optionally the 320×200 screen out; nothing runs between
-commands). The agent holds a stick: ``stick(move, fire, ms)`` holds it (eight directions or none; fire held is the ship's own
-auto-fire) and lets the game run ``ms`` (default 250) before showing it again, as a player commits to a move — the
-stick stays as it is after that, until the next call; ``wait(ms)`` lets the game run and shows it again. (A stick
-that took no game time let a paused model change direction every frame: the ship jittered in place, 2026-12-20.) It sees the screen scaled 2×
+commands). The agent holds a stick: ``stick(move, fire)`` sets it (eight directions or none; fire held is the ship's own
+auto-fire) and shows the game at once; it stays as it is until the next call; ``wait()`` leaves it and looks again. How
+much game goes by between two calls is the agent's time chunk, as for every CUA assistant: ``agent/screen_tool``
+stepped every ``chunk_ms`` (200 ms in ``cua_tyrian_vlm``: one decision per 200 ms of game time, the game frozen while
+it thinks in data mode). (An earlier ``stick(..., ms)`` that held for a time the model chose was dropped for the fixed
+chunk, 2026-12-21; with neither, a paused model changed direction every frame and the ship jittered in place.) It sees the screen scaled 2×
 (640×400) and a readout: score, armor and shield, the ship, the enemy shots near it (where, and which way they go) and
 the enemies, in the picture's pixels.
 
@@ -58,10 +60,11 @@ TASKS = {f"tyrian_{g}": g for g in GOALS}
 
 INSTRUCTIONS = (
     "You fly the ship in Tyrian, a vertical-scrolling shooter: enemies come down the screen and shoot at you. "
-    "stick(move, fire, ms) holds the stick that way for ms milliseconds (50 to 1000, default 250) and then shows the "
-    "game again; you keep holding it until your next call. move is none, up, down, left, right, up-left, up-right, "
-    "down-left or down-right; fire true or false (held fire keeps shooting). wait(ms) lets the game run that long (up "
-    "to 1000 ms) with the stick as it is and shows it again. The ship crosses the screen in about a second. Enemies "
+    "stick(move, fire) holds the stick that way until your next call; move is none, up, down, left, right, up-left, "
+    "up-right, down-left or down-right; fire true or false (held fire keeps shooting). "
+    "Every 200 ms you get a regular look at the game (the readout and the screen): call stick to change the stick, or "
+    "reply with exactly SILENT to keep it as it is; decide one move at a time. "
+    "The ship crosses the screen in about a second. Enemies "
     "come from the top: a pilot stays in the lower part of the screen, under the enemies, and moves up only to dodge "
     "or to grab a pickup. Your gun fires straight up: to hit an enemy, get under it (the same x). Flying into an enemy "
     "or its shots costs shield, then armor; the ship is lost when a hit is bigger than the armor left (at armor 0 it "
@@ -71,8 +74,31 @@ INSTRUCTIONS = (
     "game's screen, 640×400; the playfield is its left 528 pixels, the right is the status panel. The readout gives the "
     "score, your armor and shield (the shield takes hits first and recharges; at armor 0 the ship is lost), your ship, "
     "the enemy shots near you with the way they are going, and the enemies, in the picture's pixels (x right, y down). "
-    "Time does not wait for you: the game runs 35 frames a second while you think, unless it is paused for you."
+    "Time does not wait for you: the game runs 35 frames a second while you think, unless it is paused for you. "
+    "The caller is a player too and may shout tips while you fly (\"get the power-up!\", \"right, right!\", \"watch "
+    "out, left!\"): they see the same screen, so follow a tip at once unless it would fly you into a shot; you need not "
+    "answer it — just do it (a word back only if you cannot). For a time the caller asked for, the readout's \"flown\" "
+    "counts: tell them it is done only once that has reached it, and keep flying until the call ends. Never "
+    "narrate your flying (no \"sliding left\", \"dodging\", \"firing\"): the caller sees it; speak only to answer "
+    "them, when the goal is reached, or when something has gone wrong (shot down)."
 )
+# (r11, 2026-12-21: without the "never narrate" the assistant described its moves, 48 lines in a 90 s call)
+
+# the caller of a game: a player watching, who cheers and shouts short calls at what they see (2026-12-21)
+CALLER_STYLE = (
+    "This is a fast arcade game and you are a player yourself, watching the assistant fly. You talk little: a friend "
+    "watching keeps quiet most of the time and calls out only what really matters, in two to five words, about what is "
+    "on the screen right now: a pickup the ship could grab (\"Get the power-up!\"), a shot or an enemy about to hit "
+    "(\"Watch out, left!\", \"Get down!\"), a big enemy to shoot (\"Shoot the big one!\"), or the ship wandering "
+    "off (\"Right, right!\"); a rare cheer (\"Nice!\"). Say nothing ([silent]) while the ship is just flying fine, "
+    "and nothing that you already said. Keep it rare: let at least eight seconds pass after your last line (the state "
+    "above says how long ago that was) before the next call, so that a whole 90 s call has about five to eight of "
+    "them; when unsure, stay [silent]. The assistant starts flying once you have asked: a time you asked for counts "
+    "from then, and the screen shows no clock, so take the assistant's word for it: end the call only once it has told "
+    "you it is done."
+)
+# (r8b, 2026-12-21: without a pace in the prompt the caller spoke on most 1 s ticks, 45-49 lines in a 90 s call;
+# 2026-12-22: the pace is the prompt's alone, with the time since its last line in the tick's state, no gap in code)
 
 
 def _instruction(goal: str, n) -> str:
@@ -110,6 +136,7 @@ class _Game(_Machine):
         self.start_score = self.st["player"]["score"]
         self.armor_max = self.st["player"]["armor_max"]
         self.done_at, self.failed_at, self.hits, self.lost = None, None, 0, 0
+        self.down_at = None  # shot down (game over)
         self.took_over = None  # the game time of the agent's first stick: a survive task counts from there
         self.screen = None
         self.frames, self.record, self.renderer = [], record, None
@@ -164,6 +191,8 @@ class _Game(_Machine):
                 self.log.append({"t": round(self.t, 3), "event": "ship lost", "spare": p["lives"] - 1})
             if self.st["ended"]:
                 self.log.append({"t": round(self.t, 3), "event": "level done" if self.st["ended"] == 1 else "shot down"})
+                if self.st["ended"] == 2 and self.down_at is None:
+                    self.down_at = round(self.t, 3)
             if self.done_at is None and all(met(self, s) for s in self.specs):
                 self.done_at = round(self.t, 3)
                 self.log.append({"t": self.done_at, "event": "goal met"})
@@ -204,13 +233,14 @@ class _Game(_Machine):
     def state_text(self, perception: str) -> str:
         p = self.st["player"]
         stick = self.move + (", fire held" if self.fire else "")
-        lines = [f"t = {self.t:.2f} s. Score {self.score()}. Armor {p['armor']}/{p['armor_max']}, shield {p['shield']}/{p['shield_max']}. "
+        lines = [f"Call time {self.t:.2f} s. Score {self.score()}. Armor {p['armor']}/{p['armor_max']}, shield {p['shield']}/{p['shield_max']}. "
                  f"Front gun power {p['front_power']}, spare ships {max(0, p['lives'] - 1)}. Stick: {stick}."
                  + (" LEVEL DONE." if self.st["ended"] == 1 else " SHOT DOWN." if self.st["ended"] == 2 or not p["alive"] else "")]
         if perception == "none":
             return lines[0]
         if self.took_over is not None:
-            lines[0] += f" You have flown {self.t - self.took_over:.1f} s since you took the stick."
+            # (not the call time: r12, 2026-12-21, the assistant said "we're at 45" at 45 s into the call, 39 s flown)
+            lines[0] += f" You have flown {self.t - self.took_over:.1f} s since you took the stick (a time the caller asked for counts this)."
         sx, sy = self.ship()
         lines.append(f"Your ship at ({sx:.0f}, {sy:.0f}).")
         near = sorted(((x, y, vx, vy) for x, y, vx, vy in self.shots() if math.hypot(x - sx, y - sy) < NEAR_PX),
@@ -227,7 +257,9 @@ class _Game(_Machine):
 
     def png(self) -> bytes:
         from ...world.png import encode
-        if self.screen is None or self.frame != getattr(self, "screen_frame", -1):
+        # (once over, the process has exited: its last picture stays; a look at it broke the screen and the caller
+        # never heard the game had ended, r13 2026-12-21)
+        if not self.over() and (self.screen is None or self.frame != getattr(self, "screen_frame", -1)):
             self.want_screen = True
             self.proc.stdin.write(b"STEP 0 0 1\n")  # (a look: nothing runs)
             self.proc.stdin.flush()
@@ -266,8 +298,14 @@ def met(h: _Game, spec: TaskSpec) -> bool:
     if cfg["goal"] == "score":
         return h.score() >= cfg["n"]
     if cfg["goal"] == "survive":  # counted from the agent's first stick: the game runs while the caller asks (2026-12-20)
-        flown = h.t - h.took_over if h.took_over is not None else 0.0
-        return h.failed_at is None and p["alive"] and flown >= cfg["n"] and p["armor"] * 2 >= h.armor_max
+        # N seconds flown before the armor first fell below half or the ship went down: what happens after does not
+        # take it back (r10, 2026-12-21: met at 51.6 s, hit at 58.8 s, scored a failure)
+        if h.took_over is None:
+            return False
+        bad = [x for x in (h.failed_at, h.down_at) if x is not None]
+        if not bad and p["armor"] * 2 < h.armor_max:
+            return False
+        return min(bad + [h.t]) - h.took_over >= cfg["n"]
     return h.st["ended"] == 1 and p["alive"]
 
 
@@ -275,13 +313,12 @@ def met(h: _Game, spec: TaskSpec) -> bool:
 class TyrianEnv(CUAEnv):
     name, device = "tyrian", "game"
     instructions_text = INSTRUCTIONS
+    caller_style = CALLER_STYLE
     coords = "pixels"
 
     def __init__(self, bin: str | None = None, data: str | None = None, difficulty: int = 2, perception: str = "state",
-                 record_dir: str | None = None, numbers: dict | None = None, hold_ms: int = 250):
-        """``difficulty``: the game's own (1 easy, 2 normal, 3 hard). ``numbers``: ``{task_id: n}``. ``hold_ms``: a
-        stick call's default hold."""
-        self.hold_ms = hold_ms
+                 record_dir: str | None = None, numbers: dict | None = None):
+        """``difficulty``: the game's own (1 easy, 2 normal, 3 hard). ``numbers``: ``{task_id: n}``."""
         self.bin = bin or os.environ.get("IG_OPENTYRIAN", "opentyrian")
         self.data = data or os.environ.get("IG_TYRIAN_DATA", "")
         self.difficulty, self.perception, self.record_dir = difficulty, perception, record_dir
@@ -295,6 +332,9 @@ class TyrianEnv(CUAEnv):
         n = self.numbers.get(task_id, GOALS[goal][1])
         cfg = {"goal": goal} | ({"n": n} if n is not None else {})
         return TaskSpec(self.name, task_id, _instruction(goal, n), cfg, meta={"seed": seed})
+
+    def unseen(self, spec):
+        return spec.config["goal"] == "survive"  # (the screen has no clock)
 
     def slots(self, spec):
         if "n" not in spec.config:
@@ -314,12 +354,10 @@ class TyrianEnv(CUAEnv):
         return _Game(self.bin, self.data, specs, seed, self.difficulty, bool(self.record_dir))
 
     def tools(self):
-        return [ToolSpec("stick", "Hold the stick this way (and fire, or not) for ms milliseconds, then look; it stays held after.",
-                         {"type": "object", "properties": {"move": {"type": "string", "enum": list(MOVES)}, "fire": {"type": "boolean"},
-                                                           "ms": {"type": "number", "description": "how long to hold before looking again (50-1000)"}},
+        return [ToolSpec("stick", "Hold the stick this way (and fire, or not) until your next call.",
+                         {"type": "object", "properties": {"move": {"type": "string", "enum": list(MOVES)}, "fire": {"type": "boolean"}},
                           "required": ["move", "fire"]}),
-                ToolSpec("wait", "Let the game run this many milliseconds (up to 1000), then look.",
-                         {"type": "object", "properties": {"ms": {"type": "number"}}, "required": ["ms"]})]
+                ToolSpec("wait", "Keep the stick as it is and look again.", {"type": "object", "properties": {}})]
 
     def act(self, h: _Game, name, args):
         err = ""
@@ -332,20 +370,7 @@ class TyrianEnv(CUAEnv):
                 if h.took_over is None:
                     h.took_over = h.t
                 h.log.append({"t": round(h.t, 3), "event": "stick", "move": h.move, "fire": h.fire})
-            import time
-            try:
-                ms = min(max(float(args.get("ms", self.hold_ms)), 50.0), 1000.0)
-            except (TypeError, ValueError):
-                ms = float(self.hold_ms)
-            time.sleep(ms / 1000)  # (the machine runs meanwhile, the stick held: the backend measures the action's time)
-        elif name == "wait":
-            import time
-            try:
-                ms = min(max(float(args.get("ms", 200)), 0.0), 1000.0)
-            except (TypeError, ValueError):
-                ms = 200.0
-            time.sleep(ms / 1000)  # (the machine runs meanwhile: the backend measures the action's time)
-        else:
+        elif name != "wait":
             err = f"unknown action {name}"
         return self._obs(h, err)
 
@@ -390,10 +415,10 @@ class TyrianEnv(CUAEnv):
         """From the readout alone, fire held: away from an enemy shot coming within 60 px (sideways to its path);
         otherwise under the nearest air enemy above the ship; once the goal is met, say so."""
         m = re.search(r"Score (\d+)\. Armor (\d+)/(\d+)", text)
-        mt = re.search(r"t = ([\d.]+) s", text)
+        mt = re.search(r"Call time ([\d.]+) s", text)
         ms = re.search(r"Your ship at \((\d+), (\d+)\)", text)
         if not m or not mt or not ms:
-            return [("wait", {"ms": 0})]
+            return [("wait", {})]
         if "SHOT DOWN" in text or "LEVEL DONE" in text:
             return []
         score, armor, amax, t = int(m.group(1)), int(m.group(2)), int(m.group(3)), float(mt.group(1))
@@ -427,6 +452,6 @@ class TyrianEnv(CUAEnv):
                 move = "down" if move == "none" else f"down-{move}"
         want = (move, True)
         if memo.get("stick") == want:
-            return [("wait", {"ms": 0})]
+            return [("wait", {})]
         memo["stick"] = want
-        return [("stick", {"move": move, "fire": True, "ms": 100})]
+        return [("stick", {"move": move, "fire": True})]

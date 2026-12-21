@@ -235,11 +235,17 @@ class ToolWorld(Node):
         from .video import VideoFrame
 
         out = []
+        ended = state.setdefault("shown_ended", {})
         for svc in services if self.screen else ():
             png = self.backends[svc].render(state["services"][svc])
-            if png is not None and png != state["shown"].get(svc):
+            view = self.backends[svc].view(state["services"][svc])
+            # also when the task has just ended on a picture that stays (a game over): the viewer must hear of it
+            # (Tyrian r14, 2026-12-21: the frozen game-over screen was never sent again, and the caller never hung up)
+            now_ended = bool(view.get("ended")) if isinstance(view, dict) else False
+            if png is not None and (png != state["shown"].get(svc) or now_ended != ended.get(svc, False)):
                 state["shown"][svc], state["active"] = png, max(state.get("active", 0), t)
-                out.append(Frame(self.screen, t, VideoFrame(png, svc, note, self.backends[svc].view(state["services"][svc]))))
+                ended[svc] = now_ended
+                out.append(Frame(self.screen, t, VideoFrame(png, svc, note, view)))
         return out
 
     async def step(self, state, t, inbox):

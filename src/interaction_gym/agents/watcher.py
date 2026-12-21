@@ -232,10 +232,14 @@ class ScreenToolAgent:
                  max_frames: int = 6, quiet: bool = False, early: bool = False, early_words: int = 3, early_ms: int = 400,
                  endpoint_ms: tuple | None = None, asr_like: bool = False, seed: int = 0, hold_unfinished: bool = False,
                  rules: str = RULES, memory_ms: int | None = None, step_ms: int = 5000, memory_frames: int | None = None,
-                 wait_for_ask: bool = False, tick_ms: int | None = None, tick_tool: str = "wait", tick_wakes: tuple = ()):
+                 wait_for_ask: bool = False, tick_ms: int | None = None, tick_tool: str = "wait", tick_wakes: tuple = (),
+                 act_while_listening: bool = False):
         self.rules = rules
         self.tick_ms, self.tick_tool, self.next_tick, self.ticking = tick_ms, tick_tool, 0, None
         self.tick_wakes = tuple(tick_wakes)
+        # a game: its work rounds go on while the caller talks (a player does not let go of the stick to listen); what
+        # the caller says still comes in once they finish, as a reply round (2026-12-21: Tyrian, a caller shouting tips)
+        self.act_while_listening = act_while_listening
         self.wait_for_ask, self.asked = wait_for_ask, False  # (no glances before the caller's first words)
         self.memory_ms, self.step_ms, self.memory_frames = memory_ms, step_ms, memory_frames
         self.pictures = Pictures(llm)
@@ -318,7 +322,7 @@ class ScreenToolAgent:
                 results = results if results in ("tick", "wake") else "wake" if wakes else True
         if self.early and self.heard and not self.pending and t >= self.ready_t:
             return out + await self._early(t, results)
-        if self.pending or self.heard or t < self.ready_t:  # finish the tool round and the last round, and let the user finish talking, first
+        if self.pending or (self.heard and not self.act_while_listening) or t < self.ready_t:  # finish the tool round and the last round, and let the user finish talking, first
             return out
         if self.tick_ms and self.asked and not self.inbox:
             if results == "tick":
@@ -364,13 +368,15 @@ class ScreenToolAgent:
             self.trace.append({"t": t, "kind": kind, "frame_t": self.frame_t, "frames": shown, "said": None, "calls": [], "ms": took,
                                **({"usage": r["usage"]} if r.get("usage") else {})})
             return out
-        if ticked:
+        if ticked or self.tick_ms:  # (woken at a fixed rate, it keeps to SILENT for a reply too: a tip it just follows)
             text = re.sub(rf"\b{SILENT}\b", "", text, flags=re.I).strip()
         if kind == "glance":
             text = re.sub(rf"\b{SILENT}\b", "", text, flags=re.I).strip()
             self.msgs.append({"role": "user", "content": "(Your screen changed: the caller did something on the page.)"})
         if self.quiet and r["tool_calls"]:  # working: only what is meant for the caller is said (the rest stays in its history)
             text = quiet(text)
+        if self.heard:  # (act_while_listening: a round while the caller talks acts but does not talk over them)
+            text = ""
         audio = await self.tts.synth(text, self.voice, None, language=self.language) if text and self.tts is not None else None
         took = round((time.monotonic() - t0) * 1000)
         self.trace.append({"t": t, "kind": kind, "frame_t": self.frame_t, "frames": shown, "said": text or None, "calls": [c["name"] for c in r["tool_calls"]],

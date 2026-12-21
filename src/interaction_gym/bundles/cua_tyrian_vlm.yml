@@ -1,8 +1,10 @@
-# cua_tyrian_vlm: cua_tyrian with models in both roles. The assistant: a vision LLM as the agent (agent/screen_tool):
-# each round it gets the screen's newest picture and the readout (the tool results), and calls stick / wait; defaults
-# for Qwen4-35B-A3B on a local vLLM with thinking on (sampling is the server's). The caller: the same model, thinking
-# off, writing the caller's words (it asks, answers, says when it is done; the machine's checker tells it what the
-# screen shows, eyes: check). IG's two modes:
+# cua_tyrian_vlm: cua_tyrian with models in both roles. The assistant: a vision LLM as the agent (agent/screen_tool),
+# woken at a fixed rate, every 200 ms of game time (screen_tool tick_ms): each tick it gets the readout and the newest
+# picture and calls stick or replies SILENT (the stick stays), so it decides once per 200 ms; defaults for
+# Qwen4-35B-A3B on a local vLLM with thinking on (sampling is the server's). The caller: the same model, thinking off,
+# a player watching (TyrianEnv.caller_style): once a second it looks at the screen (turns: tick, eyes: screen) and
+# decides whether to shout a tip ("Get the power-up!", "Right, right!"), answer, or end the call; the assistant is
+# told to follow the tips. IG's two modes:
 #
 #   ig run cua_tyrian_vlm --out runs/tyrian_q4_data                              # data: the game stops while it thinks
 #   ig run cua_tyrian_vlm --set agent.llm_ms='"measured"' --out runs/tyrian_q4_eval  # eval: a round takes what it took
@@ -17,21 +19,28 @@
       config: {model: "${IG_VLM_MODEL:-Qwen4-35B-A3B}", base_url: "${IG_VLM_URL:-http://127.0.0.1:8000/v1}", native: true,
                max_calls: 6000, timeout: 600, defaults: {max_tokens: 8000}}
 
+    - id: look_llm  # the caller's ticks: it looks at the screen once a second and decides whether to speak (thinking off)
+      plugin: backend/tool_chat
+      config: {model: "${IG_LLM_MODEL:-Qwen4-35B-A3B}", base_url: "${IG_LLM_URL:-http://127.0.0.1:8000/v1}", native: true,
+               max_calls: 6000, timeout: 600, defaults: {temperature: 0.7, max_tokens: 800, chat_template_kwargs: {enable_thinking: false}}}
+
 - id: user_llm
   plugin: backend/chat
   config: {model: "${IG_LLM_MODEL:-Qwen4-35B-A3B}", base_url: "${IG_LLM_URL:-http://127.0.0.1:8000/v1}",
            defaults: {temperature: 0.7, max_tokens: 800, chat_template_kwargs: {enable_thinking: false}}}
 
 - id: user
-  config: {llm: user_llm, eyes: check, end_on_ended_ms: 1500, timing: {respond_after_ms: 600, nudge_after_ms: 20000}}
+  config: {llm: user_llm, see: true, eyes: screen, turns: tick, tick_ms: 1000, look_llm: look_llm, look_memory_ms: 6000,
+           look_step_ms: 3000, end_on_ended_ms: 1500, bye_ms: 1500, timing: {respond_after_ms: 600, nudge_after_ms: 20000}}
 
 - id: agent
   plugin: agent/screen_tool
   config: {llm: agent_llm, tts: null, llm_ms: 0, look_ms: 200, max_rounds: 100000, max_frames: 1, keep_results: 2,
-           wait_for_ask: true}
+           wait_for_ask: true, tick_ms: 200, tick_tool: wait,  # (woken every 200 ms: the readout and picture, then stick or SILENT)
+           act_while_listening: true}  # (it keeps flying while the caller shouts)
 
 - id: machine
-  config: {env: tyrian, clock: lockstep, copies: 4, live_check: true}  # (as many calls at once as driver.concurrency allows)
+  config: {env: tyrian, clock: lockstep, copies: 4, live_check: true, recheck_ms: 1000}  # (recheck: the game ends with nobody acting)  # (as many calls at once as driver.concurrency allows)
 
 - id: env
   config: {max_ms: 90000, end_idle_ms: 3000, max_wall_s: 3600}

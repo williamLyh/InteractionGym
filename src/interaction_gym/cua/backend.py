@@ -200,6 +200,9 @@ class CUABackend(ToolBackend):
                 c["shown"] = t if await h.run(h.env.notify, h.h, c["sender"], c.get("number", ""), c["text"]) else None
         since = t - st.get("checked_t", -10**9)
         if self.live_check and ((st.get("unchecked") and (self.check_ms is None or since >= self.check_ms)) or (self.recheck_ms and since >= self.recheck_ms)):
+            if not st.get("unchecked"):  # (a recheck with nobody acting: a game can end on its own, so its ended flag is read again)
+                o = await h.run(h.env.observe, h.h)
+                st["obs"] = Obs(st["obs"].text, st["obs"].png, o.ended, st["obs"].error, st["obs"].ms)
             await h.run(self._check_now, st)
         early = lock and getattr(h.env, "dump_paused", False)
         if early:  # (the picture taken and carried back while the machine is held: 2026-12-21, a phone whose screen was

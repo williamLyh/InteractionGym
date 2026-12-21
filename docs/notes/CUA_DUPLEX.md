@@ -65,7 +65,7 @@ work dir), then `--url` with all of them. The models' and TTS's waits overlap; t
 | `juggle` | in-process, MuJoCo (pausable: exact) | 3 | none | tests (`tests/test_juggle.py`, 4) incl. a call; see below (demo 2) |
 | `atari` | in-process, ALE (pausable: exact, 60 frames/s) | 9 (3 games × score / hits / survive) | none; misspoke: all (the number) | tests (`tests/test_atari.py`, 7) incl. a call; see below |
 | `overcooked` | in-process, overcooked_ai (pausable: exact, 7.5 steps/s) | 6 (3 layouts × the agent serves / cooks) | none; misspoke: all (the number of soups) | tests (`tests/test_overcooked.py`, 8) incl. a call; see below |
-| `tyrian` | subprocess, patched OpenTyrian over pipes (pausable: exact, 34.8 frames/s) | 3 (score / survive / clear) | none; misspoke: score, survive | tests (`tests/test_tyrian.py`, 5) incl. a call; Qwen4 runs on Isambard, see below |
+| `tyrian` | subprocess, patched OpenTyrian over pipes (pausable: exact, 34.8 frames/s) | 3 (score / survive / clear) | none; misspoke: score, survive | tests (`tests/test_tyrian.py`, 8) incl. a call; Qwen4 runs on Isambard, see below |
 
 ## Clocks: the live machine vs. the simulated call
 
@@ -420,10 +420,18 @@ task where the caller is *in* the world with the agent, not only watching it.
 Tyrian (1995, vertical-scrolling, pixel art) through OpenTyrian, patched to be stepped one frame at a time over pipes
 (`patches/opentyrian-stepio`, GPL, outside the package; build steps in its README; freeware Tyrian 2.1 data fetched by
 OpenTyrian's `get_data.sh`). Arcade mode straight in (no title, no shop), seeded, exact pause; state JSON (ship,
-enemies, enemy shots, boss bars) and the 320×200 screen. Adapter `cua/adapters/tyrian.py`: `stick(move, fire, ms)`,
-`wait(ms)`, picture 2× (640×400), readout of score / armor / shield / spare ships, the ship, the enemy shots within
+enemies, enemy shots, boss bars) and the 320×200 screen. Adapter `cua/adapters/tyrian.py`: `stick(move, fire)`
+(held until the next call), `wait()`, picture 2× (640×400), readout of score / armor / shield / spare ships, the ship, the enemy shots within
 160 px (direction, speed) and the nearest enemies. Bundles `cua_tyrian` (reactive baseline), `cua_tyrian_vlm`
-(Qwen4-35B-A3B as agent with thinking, and as the caller with thinking off, eyes: check).
+(Qwen4-35B-A3B as agent with thinking, and as the caller with thinking off). Since r8 the agent decides once per
+200 ms of game time (`llm_ms: 0`: the game frozen while it thinks); since r17 (on main) by screen_tool's fixed rate,
+`tick_ms: 200` (`tick_tool: wait`: the harness looks, the agent sticks or replies SILENT, which also keeps it quiet
+after a tip), r8–r16 by `controlled.chunk_ms: 200`. It keeps flying while the caller talks (`act_while_listening`).
+The caller is a player watching (`TyrianEnv.caller_style`, `turns: tick`, `eyes: screen`): once a second it looks and
+may shout a short call ("Get the power-up!", "Right, right!"); the agent is told to follow such tips without answering
+them. How often the caller talks is its prompt's alone since r17 (at least 8 s after its last line, about five to
+eight calls in 90 s; the tick's state says how long ago its last line ended); r9–r16 had a 2.5 s gap in code
+(`tick_gap_ms`, removed).
 
 Isambard (u6aef): SDL2 2.32.10 built headless (dummy video/audio only) in a CPU job; code `~/cua/ig_tyrian`, game
 `~/cua/tyrian/opentyrian`, job `~/cua/tyrian/tyrian_q4.sbatch` (TAG, RUN_ARGS) with a logging proxy in front of vLLM
@@ -438,11 +446,22 @@ Isambard (u6aef): SDL2 2.32.10 built headless (dummy video/audio only) in a CPU 
 | r4 | "750" gone; the model called a run over at armor 0 (in Tyrian the ship still flies at 0; arcade lives are the front gun's power) | readout: spare ships; instructions: gun fires up, armor 0 still flies, lives |
 | r5–r6 | score 2/3 and 2/3; the model narrates spare ships correctly; survive timing off: the game runs while the caller asks (~6 s) | survive counted from the agent's first stick; readout "flown X s" |
 | r7 | survive 2/3 (the model's "45 s done" now agrees with the checker), score 0/3 (shot down twice; one claimed 1665 when the readout never passed 1395 — the caller caught it from the checker) | — |
+| r8 | (with the 200 ms chunk and the tick caller) every caller tick but the first few was a 400: its look memory held more pictures than vLLM's `--limit-mm-per-prompt` 4 | limit 12 in the job |
+| r8b | decisions every 200 ms (median); but the caller spoke on most ticks (45–49 lines in 90 s) and the agent started no round while it talked (gaps up to 13 s) | `act_while_listening` (rounds go on, nothing said over the caller); caller style: at most a call every 3–4 s |
+| r9 | p90 gap 200 ms; tips followed (≈ 26/33 within 0.6 s); one caller still shouted every second (62 lines) | `tick_gap_ms` 2500 in code (removed in r17: the pace is the prompt's) |
+| r10 | callers 6–29 lines; 21/23 direction tips followed; survive met at 51.6 s then scored a failure (hit at 58.8 s); a goodbye never hung up (no `bye_ms`); the machine's `ended` never reached the caller with nobody acting | survive met = N s flown before the first failure; `recheck_ms` 1000 also re-reads `ended`; `bye_ms` 1500 |
+| r11 | survive 2/3 ending right; one agent narrated every move (48 lines) | "never narrate your flying" |
+| r12 | agent 0–4 lines a call; "we're at 45" said 45 s into the call (39 s flown): the readout's `t =` read as the task's time | readout "Call time"; "flown … (a time the caller asked for counts this)" |
+| r13–r14 | after a game over the call ran on to 90 s: the process had exited, a look at it broke the screen, and a frozen picture was never sent again with `ended` | `png()` keeps the last picture once over; `ToolWorld` sends a frame when `ended` flips on an unchanged picture |
+| r15 | game over → hung up ≈ 2 s later; score met → caller ends; still a caller "that's 45 seconds, bye" 39 s after asking | tick state "you finished your first request N s ago"; `CUAEnv.unseen` (survive: no clock on screen): no goodbye without the assistant's word in the last 8 s |
+| r16 | 0/6, all real failures (armor below half ≈ 30 s ×3, shot down ×2, 1084 points at 90 s); every call ended ≈ 2 s after; 16/18 tips followed | — |
+| r17 | on main: `tick_ms: 200` (ticks exactly 200 ms apart, median and p90), the caller's pace by prompt alone: 2–6 calls after the request (was 5–20), gaps mostly ≥ 9 s (two at ≈ 2 s); calls are now mostly "Watch out!" / "Shoot the big one!", few directions; agent 1 line a call; survive 2/3, score 0/3 (shot down at 1080–1385 ×3); one caller shouted "Armor's low!" at full armor (the agent corrected it) | — |
 
 Agent rounds: median 0.7–0.9 s, ~130–170 output tokens (thinking is short on these turns); the clock never ran
-ahead (max 1 ms). Open: after game over the caller keeps talking until `max_ms` (end_on_ended does not hang up while
-both are talking); the caller nudges "you there?" because the agent works silently for 20 s (its RULES); `clear`
-(~270 s of game) not yet run with a model; eval mode (measured thinking time) not yet run.
+ahead (max 1 ms). r8–r16 ≈ 1.5 GPU-h (ten jobs of 4–11 min), r17 0.17 GPU-h (10 min). Success over r11–r16 is the model's flying (survive
+≈ 1/3, score ≈ 1/3), not the plumbing. Open: the agent's words are still sometimes cut by its next round or by a tip
+(several "Th…", "Mov…" fragments); `clear` (~270 s of game) not yet run with a model; eval mode (measured thinking
+time) not yet run.
 
 ## Gotchas
 

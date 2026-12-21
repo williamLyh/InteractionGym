@@ -141,7 +141,7 @@ def step_of(env: CUAEnv, spec: TaskSpec, stage: int) -> dict:
             if len(variants) < MAX_DECOYS:
                 variants[f"decoy:{i}:{j}"] = {"path": list(s.path), "value": alt, "slot": i}
     return {"stage": stage, "spec": spec.as_dict(), "slots": [s.as_dict() for s in slots], "variants": variants,
-            "said": spoken(spec.instruction), "want": spoken(spec.instruction)}
+            "said": spoken(spec.instruction), "want": spoken(spec.instruction), **({"unseen": True} if env.unseen(spec) else {})}
 
 
 def screen_cues(rng: random.Random) -> list[dict]:
@@ -251,7 +251,8 @@ def make_task(env: CUAEnv, ids: str | list[str], cue: str = "none", seed: int = 
         scenario={**persona, "cua": {"env": env.name, "ids": ids, "seed": seed}, "first_turn": first, "first_turn_meant": meant if slip else first, "mode": "drive", "cue": cue,
                   "screen_cues": cues, "steps": steps, "slip": slip, "withheld": held, "change": change,
                   "persona": f"Someone who asked an assistant to use their {env.device} for them, watching on a shared screen.",
-                  "instructions": USER.format(device=env.device, what=what, how=HOW["staged" if cue in ("staged", "session") else "all"]),
+                  "instructions": USER.format(device=env.device, what=what, how=HOW["staged" if cue in ("staged", "session") else "all"])
+                  + (" " + env.caller_style if getattr(env, "caller_style", "") else ""),
                   "categories": ["screen_share", "co_browse", "cua", env.name]},
         initial_state={"seed": seed}, criteria={"reward": env.name, "slip": slip, "withheld": held, "change": change})
 
