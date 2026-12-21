@@ -1,0 +1,386 @@
+diff --git a/src/keyboard.c b/src/keyboard.c
+index 75cae38..f5b503e 100644
+--- a/src/keyboard.c
++++ b/src/keyboard.c
+@@ -17,6 +17,7 @@
+  * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
+  */
+ #include "keyboard.h"
++#include "stepio.h"
+ 
+ #include "joystick.h"
+ #include "mouse.h"
+@@ -381,6 +382,8 @@ bool getInput(void)
+ 
+ void waitUntilHasInput(InputFlags flags)
+ {
++	if (stepMode)
++		return;
+ 	while (true)
+ 	{
+ 		NETWORK_KEEP_ALIVE();
+@@ -397,6 +400,8 @@ void waitUntilHasInput(InputFlags flags)
+ 
+ void waitUntilGetInput(void)
+ {
++	if (stepMode)
++		return;
+ 	while (true)
+ 	{
+ 		NETWORK_KEEP_ALIVE();
+@@ -413,6 +418,8 @@ void waitUntilGetInput(void)
+ 
+ void waitUntilElapsed(void)
+ {
++	if (stepMode)
++		return;
+ 	while (true)
+ 	{
+ 		NETWORK_KEEP_ALIVE();
+@@ -430,6 +437,8 @@ void waitUntilElapsed(void)
+ 
+ bool waitUntilHasInputOrElapsed(void)
+ {
++	if (stepMode)
++		return false;
+ 	while (true)
+ 	{
+ 		NETWORK_KEEP_ALIVE();
+@@ -450,6 +459,8 @@ bool waitUntilHasInputOrElapsed(void)
+ 
+ bool waitUntilGetInputOrElapsed(void)
+ {
++	if (stepMode)
++		return false;
+ 	while (true)
+ 	{
+ 		NETWORK_KEEP_ALIVE();
+diff --git a/src/nortsong.c b/src/nortsong.c
+index 2ec1f37..205f64a 100644
+--- a/src/nortsong.c
++++ b/src/nortsong.c
+@@ -17,6 +17,7 @@
+  * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
+  */
+ #include "nortsong.h"
++#include "stepio.h"
+ 
+ #include "file.h"
+ #include "logging.h"
+@@ -105,6 +106,8 @@ Uint32 getFrameCount2Ticks(void)
+ 
+ void delayUntilElapsed(void)
+ {
++	if (stepMode)
++		return;
+ 	const Uint32 half = 1 << 9;
+ 	Uint32 now = SDL_GetTicks() << 10;
+ 	Sint32 diff = frameCountEnd - now;
+diff --git a/src/opentyr.c b/src/opentyr.c
+index 226f703..78780fb 100644
+--- a/src/opentyr.c
++++ b/src/opentyr.c
+@@ -17,6 +17,7 @@
+  * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
+  */
+ #include "opentyr.h"
++#include "stepio.h"
+ 
+ #include "config.h"
+ #include "demo.h"
+@@ -755,6 +756,7 @@ int main(int argc, char *argv[])
+ #endif
+ 
+ 	mt_srand(time(NULL));
++	stepio_init();
+ 
+ 	logInfo("%s", "");
+ 	logInfo("Welcome to... >> %s %s <<", opentyrian_str, opentyrian_version);
+@@ -869,7 +871,7 @@ int main(int argc, char *argv[])
+ 	{
+ 		doLogos |= playDemo && !stoppedDemo;
+ 
+-		if (!isNetworkGame && doLogos)
++		if (!isNetworkGame && doLogos && !stepMode)
+ 		{
+ #ifdef NDEBUG
+ 			intro_logos();
+@@ -895,7 +897,7 @@ int main(int argc, char *argv[])
+ 		else
+ #endif
+ 		{
+-			if (!titleScreen())
++			if (stepMode ? !stepio_new_game() : !titleScreen())
+ 			{
+ 				// Player quit from title screen.
+ 				break;
+diff --git a/src/palette.c b/src/palette.c
+index cf397e6..cc448d7 100644
+--- a/src/palette.c
++++ b/src/palette.c
+@@ -38,6 +38,11 @@ Uint32 rgb_palette[256], yuv_palette[256];
+ 
+ Palette colors;
+ 
++const SDL_Color *palette_current(void)  // (stepio: the screen as RGB)
++{
++	return palette;
++}
++
+ void loadPals(void)
+ {
+ 	const char *filename = "palette.dat";
+diff --git a/src/stepio.c b/src/stepio.c
+new file mode 100644
+index 0000000..61fc51e
+--- /dev/null
++++ b/src/stepio.c
+@@ -0,0 +1,177 @@
++/*
++ * stepio: drive OpenTyrian one frame at a time over pipes (InteractionGym's CUA adapter).
++ * This file is part of an InteractionGym patch to OpenTyrian; GPL-2.0-or-later like OpenTyrian.
++ *
++ * Protocol (one line each way):
++ *   -> "STEP <frames> <keys> <screen>"   keys: bit 0 up, 1 down, 2 left, 3 right, 4 fire, 5 change rear mode,
++ *                                         6 left sidekick, 7 right sidekick; held for all <frames>; screen 1: send it
++ *   <- one JSON line of state after the frames ran; then, if asked, "SCREEN <n>\n" and n bytes of RGB (320x200x3)
++ *   -> "QUIT"
++ * The game does not run between commands: it is paused exactly.
++ */
++#include "stepio.h"
++
++#include "config.h"
++#include "episodes.h"
++#include "keyboard.h"
++#include "mtrand.h"
++#include "palette.h"
++#include "player.h"
++#include "tyrian2.h"
++#include "varz.h"
++#include "video.h"
++
++#include "SDL.h"
++
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++
++bool stepMode = false;
++
++static FILE *out;
++static int framesLeft = 0;
++static unsigned keys = 0;
++static bool wantScreen = false;
++static unsigned long frameNo = 0;
++static int levelEnded = 0;  /* 1 done, 2 died */
++
++extern const SDL_Color *palette_current(void);
++
++void stepio_init(void)
++{
++	const char *fd = getenv("OPENTYRIAN_STEP");
++	if (fd == NULL)
++		return;
++	stepMode = true;
++	out = fdopen(atoi(fd), "w");
++	if (out == NULL)
++		exit(3);
++	const char *seed = getenv("OPENTYRIAN_SEED");
++	mt_srand(seed ? strtoul(seed, NULL, 10) : 0);
++}
++
++bool stepio_new_game(void)
++{
++	const char *ep = getenv("OPENTYRIAN_EPISODE"), *diff = getenv("OPENTYRIAN_DIFFICULTY");
++	twoPlayerMode = false;
++	onePlayerAction = true;
++	JE_initEpisode(ep ? atoi(ep) : 1);
++	initial_episode_num = episodeNum;
++	difficultyLevel = diff ? atoi(diff) : DIFFICULTY_NORMAL;
++	initialDifficulty = difficultyLevel;
++	player[0].cash = 0;
++	player[0].items.ship = 8;  /* Stalker, as the menu gives arcade mode */
++	gameLoaded = true;
++	return true;
++}
++
++static void reply(void)
++{
++	const Player *p = &player[0];
++	fprintf(out, "{\"frame\":%lu,\"level\":%u,\"level_name\":\"%s\",\"episode\":%u,\"ended\":%d,"
++	        "\"player\":{\"x\":%d,\"y\":%d,\"armor\":%u,\"armor_max\":%u,\"shield\":%u,\"shield_max\":%u,\"lives\":%u,"
++	        "\"alive\":%d,\"invulnerable\":%u,\"score\":%lu,\"front_power\":%u,\"rear_power\":%u,\"superbombs\":%u},",
++	        frameNo, mainLevel, levelName, episodeNum, levelEnded,
++	        p->x, p->y, p->armor, p->initial_armor, p->shield, p->shield_max, p->lives ? *p->lives : 0,
++	        p->is_alive, p->invulnerable_ticks, p->cash, p->items.weapon[0].power, p->items.weapon[1].power, p->superbombs);
++	fprintf(out, "\"boss\":[");
++	bool first = true;
++	for (int i = 0; i < 2; ++i)
++		if (boss_bar[i].link_num != 0)
++		{
++			fprintf(out, "%s{\"armor\":%u}", first ? "" : ",", boss_bar[i].armor);
++			first = false;
++		}
++	fprintf(out, "],\"enemies\":[");
++	first = true;
++	for (int i = 0; i < 100; ++i)
++		if (enemyAvail[i] != 1)
++		{
++			const struct JE_SingleEnemyType *e = &enemy[i];
++			fprintf(out, "%s[%d,%d,%u,%d,%d,%d,%u,%d]", first ? "" : ",", e->ex, e->ey, e->armorleft,
++			        e->enemyground, e->scoreitem, e->evalue, e->linknum, e->mapoffset);
++			first = false;
++		}
++	fprintf(out, "],\"shots\":[");
++	first = true;
++	for (int i = 0; i < ENEMY_SHOT_MAX; ++i)
++		if (!enemyShotAvail[i])
++		{
++			fprintf(out, "%s[%d,%d,%d,%d]", first ? "" : ",", enemyShot[i].sx, enemyShot[i].sy, enemyShot[i].sxm, enemyShot[i].sym);
++			first = false;
++		}
++	fprintf(out, "]}\n");
++	if (wantScreen)
++	{
++		static Uint8 rgb[320 * 200 * 3];
++		const SDL_Color *pal = palette_current();
++		const SDL_Surface *s = VGAScreenSeg;
++		for (int y = 0; y < 200; ++y)
++			for (int x = 0; x < 320; ++x)
++			{
++				const SDL_Color c = pal[((Uint8 *)s->pixels)[y * s->pitch + x]];
++				Uint8 *d = &rgb[(y * 320 + x) * 3];
++				d[0] = c.r; d[1] = c.g; d[2] = c.b;
++			}
++		fprintf(out, "SCREEN %d\n", (int)sizeof rgb);
++		fwrite(rgb, 1, sizeof rgb, out);
++	}
++	fflush(out);
++}
++
++static void command(void)
++{
++	char line[128];
++	for (;;)
++	{
++		if (fgets(line, sizeof line, stdin) == NULL || strncmp(line, "QUIT", 4) == 0)
++			exit(0);
++		int n, k, sc;
++		if (sscanf(line, "STEP %d %d %d", &n, &k, &sc) == 3 && n >= 0)
++		{
++			wantScreen = sc != 0;
++			if (n == 0)  /* a look without running: the held keys stay */
++			{
++				reply();
++				continue;
++			}
++			keys = (unsigned)k;
++			framesLeft = n;
++			return;
++		}
++	}
++}
++
++static void hold_keys(void)
++{
++	const int setting[8] = { KEY_SETTING_UP, KEY_SETTING_DOWN, KEY_SETTING_LEFT, KEY_SETTING_RIGHT, KEY_SETTING_FIRE,
++	                         KEY_SETTING_CHANGE_FIRE, KEY_SETTING_LEFT_SIDEKICK, KEY_SETTING_RIGHT_SIDEKICK };
++	for (int i = 0; i < 8; ++i)
++		keysactive[keySettings[setting[i]]] = (keys >> i) & 1;
++}
++
++void stepio_frame(void)
++{
++	if (!stepMode)
++		return;
++	windowHasFocus = true;  /* (a dummy video driver has no focus: the game would pause) */
++	if (framesLeft == 0)
++	{
++		reply();
++		command();
++	}
++	--framesLeft;
++	++frameNo;
++	hold_keys();
++}
++
++void stepio_level_end(bool died)
++{
++	if (!stepMode)
++		return;
++	levelEnded = died ? 2 : 1;
++	reply();
++	command();
++	exit(0);  /* (one level per process) */
++}
+diff --git a/src/stepio.h b/src/stepio.h
+new file mode 100644
+index 0000000..50ad13a
+--- /dev/null
++++ b/src/stepio.h
+@@ -0,0 +1,18 @@
++/*
++ * stepio: drive OpenTyrian one frame at a time over pipes (InteractionGym's CUA adapter).
++ * Enabled by OPENTYRIAN_STEP=<fd>: commands are read from stdin, replies written to <fd>.
++ * This file is part of an InteractionGym patch to OpenTyrian; GPL-2.0-or-later like OpenTyrian.
++ */
++#ifndef STEPIO_H
++#define STEPIO_H
++
++#include <stdbool.h>
++
++extern bool stepMode;
++
++void stepio_init(void);
++bool stepio_new_game(void);   /* instead of the title screen: one-player arcade, episode / difficulty from the environment */
++void stepio_frame(void);      /* once per frame of the level loop: replies, reads the next command when the last ran out */
++void stepio_level_end(bool died);
++
++#endif
+diff --git a/src/tyrian2.c b/src/tyrian2.c
+index d45a662..ef81cfc 100644
+--- a/src/tyrian2.c
++++ b/src/tyrian2.c
+@@ -17,6 +17,7 @@
+  * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
+  */
+ #include "tyrian2.h"
++#include "stepio.h"
+ 
+ #include "animlib.h"
+ #include "backgrnd.h"
+@@ -937,6 +938,7 @@ start_level_first:
+ 	BKwrap3 = BKwrap3to = &megaData3.mainmap[1][0];
+ 
+ level_loop:
++	stepio_frame();
+ 
+ 	//tempScreenSeg = game_screen; /* side-effect of game_screen */
+ 
+@@ -2025,7 +2027,7 @@ draw_player_shot_loop_end:
+ 				{
+ 					push_joysticks_as_keyboard();
+ 
+-					if (hasInput(INPUT_NO_MOTION))
++					if (stepMode || hasInput(INPUT_NO_MOTION))
+ 						reallyEndLevel = true;
+ 				}
+ 
+@@ -2265,6 +2267,7 @@ draw_player_shot_loop_end:
+ 
+ 	if (reallyEndLevel)
+ 	{
++		stepio_level_end(allPlayersGone);
+ 		goto start_level;
+ 	}
+ 	goto level_loop;
+@@ -2512,7 +2515,8 @@ new_game:
+ 							itemAvailMax[i] = j;
+ 						}
+ 
+-						JE_itemScreen();
++						if (!stepMode)  // (stepio: no shop between levels, straight on)
++							JE_itemScreen();
+ 						break;
+ 
+ 					case 'L':  // Play level.

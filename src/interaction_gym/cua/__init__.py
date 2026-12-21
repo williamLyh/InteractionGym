@@ -12,7 +12,7 @@ builds the call:
   cutting in if need be;
 - ``cua.score.evaluate``: the checker on the end state against what the caller meant, and how the call went.
 
-Adapters: ``cua.adapters.toy`` (a pure-Python phone, for tests and as the template), ``androidworld``, ``osworld``,
+Adapters: ``cua.adapters.toy`` (a pure-Python phone, for tests and as the template), ``androidworld``, ``osworld``, ``atari``, ``overcooked``, ``tyrian``,
 ``workarena``; others register with ``cua.register`` or the entry point group ``interaction_gym.cua``.
 Notes: docs/notes/CUA_DUPLEX.md.
 """

@@ -1,0 +1,48 @@
+# cua_atari: an Atari shooter (Space Invaders, Demon Attack, Galaxian on the Arcade Learning Environment,
+# cua/adapters/atari.py) through the CUA plumbing. The caller asks for points, hits, or seconds without losing a ship;
+# the agent holds a joystick. The emulator runs in lockstep with the simulated time, 60 frames a second, so how long
+# the assistant takes to decide is how many frames go by with the stick as it left it. The caller hangs up 1.5 s after
+# the machine says the task has ended (goal met, a ship lost in a survive task, or game over):
+#
+#   ig run cua_atari --out runs/atari_pause                              # think_ms 0: the game stops while it thinks
+#   ig run cua_atari --set agent.think_ms=1000 --out runs/atari_live      # 1 s a decision, the game running meanwhile
+#
+# Needs ale-py (GPL-2.0, ships the ROMs; not installed with this package); machine.env_kw.record_dir writes an mp4 per call.
+- extends: core
+
+- insert:
+    - id: tasks
+      plugin: task/cua
+      config: {env: atari, ids: [space_invaders_score, demon_attack_hits, galaxian_survive], cues: [none], seeds: [0]}
+
+    - id: user_llm
+      plugin: backend/cua_rule_caller
+
+    - id: user
+      plugin: role/cua_caller
+      config: {llm: user_llm, end_on_ended_ms: 1500}
+
+    - id: machine
+      plugin: tool/cua
+      config: {env: atari, clock: lockstep}
+
+    - id: tools
+      plugin: node/tool_world
+      config: {backends: [machine], latency_ms: measured, callers: [agent], screen: user.screen, serial: [agent],
+               refresh_ms: 200, quiet_ms: null}
+
+    - id: agent
+      plugin: agent/cua_reactive
+      config: {env: atari, think_ms: 0, start: request}
+
+    - id: cua
+      plugin: scorer/cua
+
+- id: controlled
+  config: {name: agent, chunk_ms: 40, obs: [user.speech, user.screen, tool.result], out: policy.speech}
+
+- id: env
+  config: {max_ms: 75000, end_idle_ms: 3000}
+
+- id: driver
+  config: {concurrency: 1, media: false, run_id: cua-atari}
