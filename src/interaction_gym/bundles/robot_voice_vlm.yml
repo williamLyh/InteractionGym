@@ -1,0 +1,24 @@
+# robot_voice_vlm: a vision LLM plays the robot — it sees the head camera (the newest frame with every call), hears the
+# user's transcript, calls the skills as tools and speaks (text timed at 2.8 words/s, or a TTS). The session names the
+# objects by id, category and colour only (objects: ids): which one is "on the left" it has to see.
+#
+#   ig run robot_voice_vlm --out runs/robot_vlm --seeds 0
+#
+# Services: IG_VLM_URL / IG_VLM_MODEL (an OpenAI-compatible endpoint with image input and tool calling).
+- extends: robot_voice
+
+- insert:
+    - id: vlm
+      plugin: backend/tool_chat
+      config:
+        base_url: "${IG_VLM_URL:-http://localhost:8000/v1}"
+        model: "${IG_VLM_MODEL:-Qwen3-VL-8B-Instruct}"
+        native: true
+        defaults: {max_tokens: 300, temperature: 0}
+
+- id: agent
+  plugin: agent/robot_vlm
+  config: {llm: vlm, llm_ms: 800, look_ms: 2000, max_rounds: 12}
+
+- id: world
+  config: {render: render, render_latency: render_latency, objects: ids, camera: {width: 256, height: 192}}

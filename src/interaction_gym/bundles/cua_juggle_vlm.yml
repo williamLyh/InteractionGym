@@ -1,0 +1,28 @@
+# cua_juggle_vlm: cua_juggle with a vision LLM as the agent (agent/screen_tool): each round it gets the front camera's
+# newest picture and the tracker's readout (the tool results), and calls toss / move_hand / feed / wait. Defaults for
+# Qwen4-35B-A3B on a local vLLM with thinking on (its recommended sampling is the server's: temperature 1.0, top_p 0.95,
+# top_k 20). IG's two modes:
+#
+#   ig run cua_juggle_vlm --out runs/juggle_q4_data                              # data: the world stops while it thinks
+#   ig run cua_juggle_vlm --set agent.llm_ms='"measured"' --out runs/juggle_q4_eval  # eval: a round takes what it took
+#
+# Services: IG_VLM_URL / IG_VLM_MODEL (OpenAI-compatible, images and tool calls). Costs are capped by
+# agent_llm.max_calls (per run) and env.max_wall_s (per call).
+- extends: cua_juggle
+
+- insert:
+    - id: agent_llm
+      plugin: backend/tool_chat
+      config: {model: "${IG_VLM_MODEL:-Qwen4-35B-A3B}", base_url: "${IG_VLM_URL:-http://127.0.0.1:8000/v1}", native: true,
+               max_calls: 3000, timeout: 600, defaults: {max_tokens: 8000}}
+
+- id: agent
+  plugin: agent/screen_tool
+  config: {llm: agent_llm, tts: null, llm_ms: 0, look_ms: 200, max_rounds: 100000, max_frames: 1, keep_results: 2,
+           wait_for_ask: true}
+
+- id: machine
+  config: {env: juggle, clock: lockstep, copies: 4}  # (as many calls at once as driver.concurrency allows)
+
+- id: env
+  config: {max_ms: 20000, end_idle_ms: 3000, max_wall_s: 1800}

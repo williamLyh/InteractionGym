@@ -1,0 +1,20 @@
+# robot_voice_mujoco: robot_voice_cosmos with a body for the scene (node/robot_world geometry: mujoco) — a Franka Panda
+# arm across the table posed by IK on the kinematic state, lathed objects, a sunk sink — so the depth / segmentation
+# controls Cosmos3-Nano-Sim-Transfer conditions on carry real shapes, and a caption in the style of its examples
+# (the arm, each object by its look, a kitchen around the table). Tasks keep each category to its natural colours.
+#
+#   IG_FRANKA_DIR=.../mujoco_menagerie/franka_emika_panda MUJOCO_GL=egl ig run robot_voice_mujoco --out runs/robot_mj --driver.concurrency 1
+- extends: robot_voice_cosmos
+
+- id: tasks
+  config: {n: 16, languages: [zh, en], natural: true}
+
+- id: world
+  config:
+    render: render
+    render_latency: render_latency
+    objects: ids
+    geometry: mujoco
+    home: [0.0, 0.42, 0.40]
+    camera: {width: 736, height: 544, pos: [0.0, -0.52, 0.62], look: [0.0, 0.36, 0.12], fov: 60.0}
+    skills: [pick, place, put, put_back, point, home, stop, pause, resume]

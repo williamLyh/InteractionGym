@@ -1,0 +1,24 @@
+# robot_voice_cosmos: the cascaded robot (robot_voice_cascaded) in two arms from the same (task, seed) start — the native
+# raster and Cosmos3-Nano-Sim-Transfer rendering the same scene live (tools/cosmos_render_server.py at IG_RENDER_URL),
+# at the model's 4:3 canvas (736 x 544). The scene, the user and the agent are identical; only the agent's frames differ.
+# The server cannot rewind its causal cache, so a chunk that fails the colour check is flagged, not re-sampled.
+#
+#   ig run robot_voice_cosmos --out runs/robot_cosmos --seeds 0 --driver.concurrency 1
+- extends: robot_voice_cascaded
+
+- id: world
+  config:
+    render: render
+    render_latency: render_latency
+    objects: ids
+    camera: {width: 736, height: 544}
+    skills: [pick, place, put, put_back, point, home, stop, pause, resume]
+
+- id: driver
+  config:
+    concurrency: 1   # one rollout per render server
+    arms:
+      native: []
+      cosmos:
+        - {id: render, plugin: backend/cosmos_transfer, config: {url: "${IG_RENDER_URL:-http://localhost:8020}", retries: 0, timeout: 900}}
+        - {id: render_latency, plugin: latency/lognormal, config: {median_ms: 240, sigma: 0.2, lo: 150, hi: 600}}

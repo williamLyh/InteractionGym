@@ -22,8 +22,8 @@ from .backend import CUABackend, backend_state, tool_world
 from .caller import CheckEyes, CUACaller, CUASource, RuleCaller, ScreenEyes
 from .score import VERIFIER, evaluate, summary
 from .remote import RemoteEnv
-from .script import ScriptedAgent
+from .script import ReactiveAgent, ScriptedAgent
 from .spoken import CUES, make_task
 
 __all__ = ["CUAEnv", "Obs", "Slot", "TaskSpec", "auto_slots", "get", "names", "register", "CUABackend", "backend_state", "tool_world",
-           "CheckEyes", "ScreenEyes", "CUACaller", "CUASource", "RuleCaller", "ScriptedAgent", "RemoteEnv", "VERIFIER", "evaluate", "summary", "CUES", "make_task"]
+           "CheckEyes", "ScreenEyes", "CUACaller", "CUASource", "RuleCaller", "ScriptedAgent", "ReactiveAgent", "RemoteEnv", "VERIFIER", "evaluate", "summary", "CUES", "make_task"]

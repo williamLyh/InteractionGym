@@ -76,6 +76,10 @@ async def _run_episode(run: Run, ep: EpisodeContext, media=None) -> tuple[dict, 
                 r = close()
                 if inspect.isawaitable(r):
                     await r
+            states = getattr(env.sim, "states", {}) if getattr(env, "sim", None) is not None else {}
+            for name, node in env.nodes.items():  # nodes release what they hold outside the process
+                if name in states and hasattr(node, "close"):
+                    await node.close(states[name])
     meta = {**run.meta(), "task_id": ep.task.id, "wall_s": round(time.monotonic() - wall, 2), **ep.meta}
     if ep.arm is not None:
         meta["condition"] = ep.arm

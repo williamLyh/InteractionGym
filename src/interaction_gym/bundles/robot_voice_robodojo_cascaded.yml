@@ -1,0 +1,64 @@
+# robot_voice_robodojo_cascaded: robot_voice_robodojo with voices on both sides — the user speaks (Qwen3-TTS) and the
+# robot is the cascaded voice agent of robot_voice_cascaded: VAD + ASR + a vision LLM that sees Isaac's head camera and
+# calls the skills + TTS. A barge-in pauses the arm as it cuts the robot's speech (hold_on_speech); the LLM resumes,
+# changes or stops it once it has the words.
+#
+#   IG_VLM_URL=... IG_ASR_URL=... IG_TTS_URL=... ig run robot_voice_robodojo_cascaded --out runs/rd_cascaded
+- extends: robot_voice_robodojo
+
+- insert:
+    - id: tts
+      plugin: backend/tts
+      config: {base_url: "${IG_TTS_URL:-http://127.0.0.1:8001/v1}", model: "${IG_TTS_MODEL:-Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice}", sr: 16000}
+
+    - id: asr
+      plugin: backend/asr
+      config: {base_url: "${IG_ASR_URL:-http://127.0.0.1:8006/v1}", model: "${IG_ASR_MODEL:-Qwen3-ASR-1.7B}"}
+
+    - id: vlm
+      plugin: backend/tool_chat
+      config:
+        base_url: "${IG_VLM_URL:-http://127.0.0.1:8000/v1}"
+        model: "${IG_VLM_MODEL:-Qwen3.8-27B}"
+        native: false
+        defaults: {max_tokens: 300}
+
+- id: user
+  config:
+    source: lines
+    perceives: [world.event, user.view]
+    behaviours: [shout_stop, correct_target, change_mind, report_check, confirm_done]
+    voice: {tts: tts, voices: qwen3, clone: false}
+    soundscape: {background: false}
+    timing: {nudge_after_ms: 12000}
+
+- id: agent
+  plugin: agent/robot_cascaded
+  config:
+    name: cascaded-vlm
+    asr: asr
+    llm: vlm
+    tts: tts
+    endpointing: {silence_ms: 700}
+    latency: {}
+    style: terse
+    hold_on_speech: true
+    silent_retries: 1
+    quiet_steps: true
+    min_cps: 3.0
+    max_auto: 12
+
+- id: world  # (a patch replaces the whole config)
+  config:
+    render: render
+    render_latency: render_latency
+    geometry: robodojo
+    arms: 2
+    tick_ms: 40
+    render_every: 2
+    objects: ids
+    camera: {width: 320, height: 240}
+    skills: [pick, place, put, put_back, point, home, stop, pause, resume]
+
+- id: controlled
+  config: {name: agent, chunk_ms: 100, obs: [user.speech, robot.camera, tool.result], audio: user.audio, sr: 16000}

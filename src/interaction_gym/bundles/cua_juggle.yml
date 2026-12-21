@@ -1,0 +1,49 @@
+# cua_juggle: two robot arms juggling a two- or three-ball cascade (MuJoCo, cua/adapters/juggle.py), through the CUA
+# plumbing. A sustained real-time task: a throw is due every ~0.3 s, each timed to the ball coming down. The machine
+# runs in lockstep with the simulated time; the agent's rounds are 10 ms chunks (at 40 ms a round, even a paused
+# world is too coarse for the throws' timing); an action takes the simulated time the adapter says it took (a command
+# none, wait(ms) its ms; rendering the camera's picture is the simulator's time, not the world's). The caller hangs up
+# 1.5 s after the run has ended (every catch made, or a drop):
+#
+#   ig run cua_juggle --out runs/juggle_pause                             # think_ms 0: the world stops while it thinks
+#   ig run cua_juggle --set agent.think_ms=100 --out runs/juggle_live      # 0.1 s a decision, the balls flying meanwhile
+#
+# Needs mujoco and IG_PANDA_DIR; machine.env_kw.record_dir writes an mp4 per call.
+- extends: core
+
+- insert:
+    - id: tasks
+      plugin: task/cua
+      config: {env: juggle, ids: [juggle_two, juggle_three, juggle_three_fast], cues: [none], seeds: [0]}
+
+    - id: user_llm
+      plugin: backend/cua_rule_caller
+
+    - id: user
+      plugin: role/cua_caller
+      config: {llm: user_llm, end_on_ended_ms: 1500}
+
+    - id: machine
+      plugin: tool/cua
+      config: {env: juggle, clock: lockstep}
+
+    - id: tools
+      plugin: node/tool_world
+      config: {backends: [machine], latency_ms: measured, callers: [agent], screen: user.screen, serial: [agent],
+               refresh_ms: 200, quiet_ms: null}
+
+    - id: agent
+      plugin: agent/cua_reactive
+      config: {env: juggle, think_ms: 0, start: request}
+
+    - id: cua
+      plugin: scorer/cua
+
+- id: controlled
+  config: {name: agent, chunk_ms: 10, obs: [user.speech, user.screen, tool.result], out: policy.speech}
+
+- id: env
+  config: {max_ms: 25000, end_idle_ms: 3000}
+
+- id: driver
+  config: {concurrency: 1, media: false, run_id: cua-juggle}

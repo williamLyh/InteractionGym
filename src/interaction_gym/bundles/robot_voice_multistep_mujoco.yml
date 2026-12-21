@@ -1,0 +1,27 @@
+# robot_voice_multistep_mujoco: robot_voice_bimanual_mujoco with multi-step requests (see robot_voice_multistep): two
+# Franka arms, Cosmos-Transfer frames, the cascaded vision-LLM robot. A request takes several skills per object and
+# several objects, so the robot's own reports may start more rounds per user turn (max_auto).
+#
+#   IG_FRANKA_DIR=.../mujoco_menagerie/franka_emika_panda MUJOCO_GL=egl ig run robot_voice_multistep_mujoco --out runs/robot_ms_mj --driver.concurrency 1
+- extends: robot_voice_bimanual_mujoco
+
+- id: tasks
+  config: {n: 8, languages: [zh, en], natural: true, bimanual: true, multistep: true}
+
+- id: agent  # (robot_voice_cascaded's, with more report rounds: a patch replaces the whole config)
+  config:
+    name: cascaded-vlm
+    asr: asr
+    llm: vlm
+    tts: tts
+    endpointing: {silence_ms: 700}
+    latency: {}
+    style: terse
+    hold_on_speech: true
+    silent_retries: 2
+    quiet_steps: true
+    min_cps: 3.0
+    max_auto: 24   # each object's put (and a pick / handover before it) reports back: four objects, a dozen rounds
+
+- id: env
+  config: {max_ms: 180000, end_idle_ms: 4000}

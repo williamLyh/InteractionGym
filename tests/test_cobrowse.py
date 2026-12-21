@@ -491,3 +491,42 @@ def test_screen_tool_agent_memory_keeps_at_most_memory_frames_pictures():
     for k in range(40):  # a new frame every 200 ms
         asyncio.run(agent.act(k * 200, [Frame(SCREEN, k * 200, VideoFrame(f"s{k}".encode(), note="on its own"))]))
     assert max(llm.calls) <= 6 and llm.calls[-1] >= 1
+
+
+def test_screen_tool_agent_at_a_fixed_rate():
+    """``tick_ms``: after the request the agent is woken every tick with the readout (the harness's look), is not
+    offered the look itself, and its own results do not wake it."""
+    import asyncio
+    from interaction_gym.agents.watcher import ScreenToolAgent
+    from interaction_gym.core import AgentSpec, Chunk, Frame
+    from interaction_gym.tools import CALL, ToolResult, ToolSpec
+
+    class LLM:
+        def __init__(self):
+            self.calls = []
+
+        async def complete(self, msgs, tools, **kw):
+            self.calls.append((msgs, [t["function"]["name"] for t in tools]))
+            last = msgs[-1]["content"]
+            if isinstance(last, str) and "regular look" not in last:  # (the request)
+                return {"content": "", "tool_calls": [{"name": "toss", "arguments": {}}]}
+            return {"content": "SILENT", "tool_calls": []}
+
+    llm = LLM()
+    agent = ScreenToolAgent(AgentSpec(), llm, llm_ms=0, tick_ms=100)
+    tools = [ToolSpec("toss", "throw", {"type": "object", "properties": {}}), ToolSpec("wait", "wait", {"type": "object", "properties": {}})]
+
+    class Session:
+        instructions = "juggle"
+    Session.tools = tools
+    asyncio.run(agent.act(0, [Frame("session", 0, Session())]))
+    out = asyncio.run(agent.act(0, [Frame("user.speech", 0, Chunk("u0", 0, 200, None, text="go", first=True, last=True))]))
+    (call,) = [f.data for f in out if f.stream == CALL["agent"]]
+    assert call.name == "toss" and llm.calls[0][1] == ["toss"]  # (no wait on offer)
+    out = asyncio.run(agent.act(10, [Frame("tool", 10, ToolResult(call.id, "toss", "thrown"))]))
+    (look,) = [f.data for f in out if f.stream == CALL["agent"]]
+    assert look.name == "wait" and look.arguments == {"ms": 0} and len(llm.calls) == 1  # (its result did not wake it)
+    asyncio.run(agent.act(20, [Frame("tool", 20, ToolResult(look.id, "wait", "t = 0.02 s. ball up"))]))
+    assert len(llm.calls) == 2 and "ball up" in str(llm.calls[1][0][-1]["content"])
+    assert not [f for f in asyncio.run(agent.act(50, [])) if f.stream == CALL["agent"]]  # (the next look at 100 ms)
+    assert [f.data.name for f in asyncio.run(agent.act(110, [])) if f.stream == CALL["agent"]] == ["wait"]

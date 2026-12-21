@@ -1,0 +1,20 @@
+# robot_voice_bimanual: robot_voice with a two-armed robot (node/robot_world arms: 2). Each hand reaches its own side
+# of the table and the middle: taking something across means pick, handover, place; the user may say which hand, or
+# change their mind about it ("wait, use your right hand"), and corrects the robot when it uses the other one. The
+# head camera looks out from between the arms, so the left hand is on the left of the picture.
+#
+#   ig run robot_voice_bimanual --out runs/robot_bi --seeds 0           # the rule-based baseline: no services
+#   ig run robot_voice_bimanual_mujoco ...                              # two Franka arms, rendered (see that bundle)
+- extends: robot_voice
+
+- id: tasks
+  config: {n: 8, languages: [zh, en], bimanual: true}
+
+- id: world
+  config:
+    render: render
+    render_latency: render_latency
+    objects: full
+    arms: 2
+    camera: {pos: [0.0, -0.22, 1.0], look: [0.0, 0.30, 0.0], fov: 65.0}
+    skills: [pick, place, put, put_back, handover, point, home, stop]

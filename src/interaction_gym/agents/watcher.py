@@ -154,6 +154,8 @@ class ScreenWatchAgent:
 GLANCE = ("(Your screen has changed and you did not do it: the image above is what it shows now. If you need to act or "
           "say something now, do; otherwise reply with exactly " + SILENT + ".)")
 NOW = "(The image above is your screen now.)"
+TICK = ("(A regular look, every {s:g} s: the text above is the readout now, the image your screen now. If something needs "
+        "doing now, do it; otherwise reply with exactly " + SILENT + ".)")
 EARLY = ("(The caller is still speaking. So far you have heard: \"{heard}\". Do not wait for the end of the request: as "
          "soon as you can tell a useful first step — the app, settings page or menu it will need, a search to start — "
          "start moving, with tools only and saying nothing; you will hear the rest. Nothing that cannot be undone "
@@ -217,14 +219,22 @@ class ScreenToolAgent:
     between two steps the prompt only grows at its end and each call reads all of the last one from the cache; at a
     step it is written once more from the first dropped picture on. ``max_frames`` and ``keep_results`` then do not
     apply. With an LLM that uploads pictures (``ToolChat(upload=True)``) they are sent by file id, and deleted once
-    out of the memory."""
+    out of the memory.
+
+    ``tick_ms`` (a fixed rate): once the caller has asked, the agent is woken every ``tick_ms`` of simulated time (or
+    when its last round ends, if that is later) with the current readout and picture — the harness calls ``tick_tool``
+    (an action that only looks, e.g. ``wait`` with ``ms: 0``) for it — and acts or replies ``SILENT``. It is not offered
+    ``tick_tool`` itself, and the results of its own calls do not wake it: they are in its history at the next tick."""
 
     def __init__(self, spec: AgentSpec, llm, llm_ms: int | str = 800, look_ms: int = 1000, max_rounds: int = 12, tts=None,
                  voice: str = "aiden", language: str = "English", screen: str = SCREEN, wps: float = 2.8, keep_results: int | None = None,
                  max_frames: int = 6, quiet: bool = False, early: bool = False, early_words: int = 3, early_ms: int = 400,
                  endpoint_ms: tuple | None = None, asr_like: bool = False, seed: int = 0, hold_unfinished: bool = False,
-                 rules: str = RULES, memory_ms: int | None = None, step_ms: int = 5000, memory_frames: int | None = None):
+                 rules: str = RULES, memory_ms: int | None = None, step_ms: int = 5000, memory_frames: int | None = None,
+                 wait_for_ask: bool = False, tick_ms: int | None = None, tick_tool: str = "wait"):
         self.rules = rules
+        self.tick_ms, self.tick_tool, self.next_tick, self.ticking = tick_ms, tick_tool, 0, None
+        self.wait_for_ask, self.asked = wait_for_ask, False  # (no glances before the caller's first words)
         self.memory_ms, self.step_ms, self.memory_frames = memory_ms, step_ms, memory_frames
         self.pictures = Pictures(llm)
         self.shown_t = -1  # the newest picture in the history
@@ -266,7 +276,8 @@ class ScreenToolAgent:
         out, results = [], False
         for f in obs:
             if f.stream == "session":
-                self.tools = [s.openai() for s in f.data.tools]
+                self.tools = [s.openai() for s in f.data.tools
+                              if not (self.tick_ms and s.name == self.tick_tool)]  # (woken at a fixed rate: no waiting of its own)
                 self.msgs = [{"role": "system", "content": "\n\n".join(x for x in (self.rules, f.data.instructions) if x)}]
             elif f.stream in (self.screen, self.spec.video) and isinstance(f.data, VideoFrame):
                 if self.frame is not None and f.data.png == self.frame.png:  # sampled at its rate: the same picture again
@@ -294,24 +305,42 @@ class ScreenToolAgent:
                         if self.endpoint_ms:  # the agent may speak only an endpointing gap after the user stops
                             mu, sd, lo = (tuple(self.endpoint_ms) + (150,))[:3]
                             self.speak_after = max(self.speak_after, end + max(lo, round(self.rng.gauss(mu, sd))))
+            elif isinstance(f.data, ToolResult) and f.data.id == self.ticking:  # (the harness's look, for a tick)
+                self.ticking = None
+                self.msgs.append({"role": "user", "content": f"(t = {t / 1000:.2f} s) {f.data.content}", "_t": t, "_tick": True})
+                results = "tick"
             elif isinstance(f.data, ToolResult) and f.data.id in self.pending:
                 self.msgs.append({"role": "tool", "tool_call_id": f.data.id, "content": f.data.content, "_t": t})
                 self.pending.discard(f.data.id)
-                results = True
+                results = results or True
         if self.early and self.heard and not self.pending and t >= self.ready_t:
             return out + await self._early(t, results)
         if self.pending or self.heard or t < self.ready_t:  # finish the tool round and the last round, and let the user finish talking, first
             return out
-        kind = None
+        if self.tick_ms and self.asked and not self.inbox:
+            if results == "tick":
+                kind = "tick"
+            else:
+                if self.ticking is None and t >= self.next_tick:  # (time to look: the harness asks for the readout)
+                    self.n += 1
+                    self.ticking = f"c{self.n}"
+                    self.next_tick = t + self.tick_ms
+                    out.append(Frame(CALL["agent"], t, ToolCall(self.ticking, self.tick_tool, {"ms": 0})))
+                return out
+        else:
+            kind = None
         if self.inbox:
+            self.asked = True
             self.msgs += [{"role": "user", "content": u} for u in self.inbox]
             if self.hold_unfinished:
                 self.msgs[-1] = {"role": "user", "content": self.msgs[-1]["content"] + "\n\n" + HOLD}
             self.inbox, self.rounds, kind = [], 0, "reply"
+        elif kind == "tick":
+            pass
         elif results and self.rounds < self.max_rounds:
             kind = "results"
         elif (self.frame is not None and self.frame_t > self.seen_t and self.frame_t > self.own_t and t - self.glanced >= self.look_ms
-              and not (self.speaking is not None and t < self.speaking.end)):
+              and not (self.speaking is not None and t < self.speaking.end) and (self.asked or not self.wait_for_ask)):
             kind = "glance"
             self.glanced = t
         if kind is None:
@@ -323,17 +352,19 @@ class ScreenToolAgent:
         self.seen_t = self.frame_t
         shown = [ft for ft, _ in frames]
         text = speakable(r["content"] or "")
-        if kind == "glance" and (re.search(rf"\b{SILENT}\b", text, re.I) or not text) and not r["tool_calls"]:
+        if kind in ("glance", "tick") and (re.search(rf"\b{SILENT}\b", text, re.I) or not text) and not r["tool_calls"]:
             took = round((time.monotonic() - t0) * 1000)
             self.ready_t = t + (took if self.llm_ms == "measured" else self.llm_ms)
             self.trace.append({"t": t, "kind": kind, "frame_t": self.frame_t, "frames": shown, "said": None, "calls": [], "ms": took,
                                **({"usage": r["usage"]} if r.get("usage") else {})})
             return out
+        if kind == "tick":
+            text = re.sub(rf"\b{SILENT}\b", "", text, flags=re.I).strip()
         if kind == "glance":
             text = re.sub(rf"\b{SILENT}\b", "", text, flags=re.I).strip()
+            self.msgs.append({"role": "user", "content": "(Your screen changed: the caller did something on the page.)"})
         if self.quiet and r["tool_calls"]:  # working: only what is meant for the caller is said (the rest stays in its history)
             text = quiet(text)
-            self.msgs.append({"role": "user", "content": "(Your screen changed: the caller did something on the page.)"})
         audio = await self.tts.synth(text, self.voice, None, language=self.language) if text and self.tts is not None else None
         took = round((time.monotonic() - t0) * 1000)
         self.trace.append({"t": t, "kind": kind, "frame_t": self.frame_t, "frames": shown, "said": text or None, "calls": [c["name"] for c in r["tool_calls"]],
@@ -436,18 +467,22 @@ class ScreenToolAgent:
 
     def _with_screen(self, kind: str, frames: list[tuple[int, VideoFrame]]) -> list[dict]:
         """The history for this call, with the frames since the last call (and, for a glance, its question) last."""
-        msgs = [{k: v for k, v in m.items() if not k.startswith("_")} for m in self.msgs]
+        ticks = [k for k, m in enumerate(self.msgs) if m.get("_tick")]
+        old = set(ticks[: -(self.keep_results or 2)])  # (a fixed rate: only the newest readouts are kept)
+        msgs = [{k: v for k, v in m.items() if not k.startswith("_")} for i, m in enumerate(self.msgs) if i not in old]
         if self.keep_results is not None:
             old = [k for k, m in enumerate(msgs) if m["role"] == "tool"][: -self.keep_results or None]
             for k in old:
                 msgs[k] = {**msgs[k], "content": "(an earlier page; dropped: see the newest result)"}
         if not frames:
+            if kind == "tick" and msgs and msgs[-1]["role"] == "user" and isinstance(msgs[-1]["content"], str):
+                msgs[-1] = {"role": "user", "content": msgs[-1]["content"] + "\n\n" + TICK.format(s=self.tick_ms / 1000)}
             return msgs
         if len(frames) > 1:
             parts = [p for ft, fr in frames for p in ({"type": "text", "text": f"[screen at {ft / 1000:.1f} s]"}, _image(fr.png))]
             note = STREAM + (" " + GLANCE_STREAM if kind == "glance" else "")
         else:
-            parts, note = [_image(frames[0][1].png)], GLANCE if kind == "glance" else NOW
+            parts, note = [_image(frames[0][1].png)], GLANCE if kind == "glance" else TICK.format(s=self.tick_ms / 1000) if kind == "tick" else NOW
         if msgs and msgs[-1]["role"] == "user" and isinstance(msgs[-1]["content"], str):  # the user's words, with the pictures
             msgs[-1] = {"role": "user", "content": parts + [{"type": "text", "text": msgs[-1]["content"] + "\n\n" + note}]}
         else:

@@ -1,0 +1,16 @@
+# robot_voice_ab: the same (task, seed) starts with two renderers — the native raster and Cosmos-Transfer conditioned on
+# its depth + segmentation (docs/WORLDSIM.md §3: native for training, Cosmos for held-out evaluation). The scene, the
+# user and the agent are identical in both arms; only the agent's frames differ, so the gap between the arms is the
+# effect of photorealistic rendering. Needs a render server (tools/cosmos_render_server.py) at IG_RENDER_URL.
+#
+#   ig run robot_voice_ab --out runs/robot_ab --seeds 0,1,2
+- extends: robot_voice
+
+- id: driver
+  config:
+    concurrency: 4
+    arms:
+      native: []
+      cosmos:
+        - {id: render, plugin: backend/cosmos_transfer, config: {url: "${IG_RENDER_URL:-http://localhost:8020}"}}
+        - {id: render_latency, plugin: latency/lognormal, config: {median_ms: 240, sigma: 0.2, lo: 150, hi: 600}}

@@ -1,0 +1,68 @@
+# robot_voice_cascaded: the robot as a cascaded voice agent — VAD + ASR + a vision LLM with the skills as tools + TTS
+# (agent/robot_cascaded) — and a user who speaks (Qwen3-TTS) instead of typing. The vision LLM sees the head camera
+# (the newest frame with each call); the session names objects by id, category and colour only (objects: ids). It
+# speaks in fixed few-word phrases (style: terse); a barge-in pauses the arm as it cuts the speech (hold_on_speech),
+# then the VLM resumes, changes or stops it once it has heard the words.
+#
+#   ig run robot_voice_cascaded --out runs/robot_cascaded --seeds 0
+#   ig run robot_voice_cascaded --set render.url=... (see robot_voice_ab for the Cosmos-Transfer renderer)
+#
+# Services: IG_ASR_URL, IG_VLM_URL / IG_VLM_MODEL (image input; Qwen3.8-27B served without --language-model-only),
+# IG_TTS_URL.
+- extends: robot_voice
+
+- insert:
+    - id: tts
+      plugin: backend/tts
+      config: {base_url: "${IG_TTS_URL:-http://127.0.0.1:8001/v1}", model: "${IG_TTS_MODEL:-Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice}", sr: 16000}
+
+    - id: asr
+      plugin: backend/asr
+      config: {base_url: "${IG_ASR_URL:-http://127.0.0.1:8006/v1}", model: "${IG_ASR_MODEL:-Qwen3-ASR-1.7B}"}
+
+    - id: vlm
+      plugin: backend/tool_chat
+      config:
+        base_url: "${IG_VLM_URL:-http://127.0.0.1:8000/v1}"
+        model: "${IG_VLM_MODEL:-Qwen3.8-27B}"
+        native: false
+        defaults: {max_tokens: 300}
+
+- id: user
+  config:
+    source: lines
+    perceives: [world.event, user.view]
+    behaviours: [shout_stop, correct_target, change_mind, report_check, confirm_done]
+    voice: {tts: tts, voices: qwen3, clone: false}
+    soundscape: {background: false}
+    timing: {nudge_after_ms: 8000}
+
+- id: agent
+  plugin: agent/robot_cascaded
+  config:
+    name: cascaded-vlm
+    asr: asr
+    llm: vlm
+    tts: tts
+    endpointing: {silence_ms: 700}
+    latency: {}
+    style: terse
+    hold_on_speech: true
+    silent_retries: 2   # a failed skill is retried twice without a word
+    quiet_steps: true   # a request done in several skills: announced once, reported once (no word on each step)
+    min_cps: 3.0        # a Chinese take slower than 3 characters/s (the TTS sometimes drawls) is synthesized again
+    max_auto: 3   # rounds the robot's reports may start per user turn (a put_back, then the put)
+
+- id: world
+  config:
+    render: render
+    render_latency: render_latency
+    objects: ids
+    camera: {width: 256, height: 192}
+    skills: [pick, place, put, put_back, point, home, stop, pause, resume]
+
+- id: controlled
+  config: {name: agent, chunk_ms: 100, obs: [user.speech, robot.camera, tool.result], audio: user.audio, sr: 16000}
+
+- id: env
+  config: {max_ms: 90000, end_idle_ms: 3000}

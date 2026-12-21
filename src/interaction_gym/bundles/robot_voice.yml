@@ -1,0 +1,60 @@
+# robot_voice: an off-camera user voice-commands a robot arm at a table (docs/WORLDSIM.md, setting A). The agent sees
+# the robot's head camera, hears the user and acts through skill calls; the user watches the robot and reacts — corrects
+# a wrong target, shouts stop, changes their mind, asks when something falls — always naming objects it can see.
+#
+#   ig run robot_voice --out runs/robot_voice --seeds 0,1        # the rule-based baseline: text timeline, no services
+#   ig run robot_voice --set agent.wrong_first=true              # it picks the wrong look-alike first: the user corrects it
+#   ig run robot_voice_vlm --out runs/robot_vlm                  # a vision LLM with the skills as tools (IG_VLM_URL)
+#   ig run robot_voice_ab --out runs/robot_ab                    # A/B: native frames vs Cosmos-Transfer (IG_RENDER_URL)
+#
+# Row order matters: the kernel deals each node its rng in row order (the world last).
+- extends: core
+
+- insert:
+    - id: tasks
+      plugin: task/robot_voice
+      config: {n: 16, languages: [zh, en]}
+
+    - id: render
+      plugin: backend/native_render
+
+    - id: render_latency
+      plugin: latency/constant
+      config: {ms: 0}
+
+    - id: lines
+      plugin: source/robot_lines
+
+    - {id: correct_target, plugin: behaviour/correct_target}
+    - {id: shout_stop, plugin: behaviour/shout_stop}
+    - {id: change_mind, plugin: behaviour/change_mind}
+    - {id: report_check, plugin: behaviour/report_check}
+    - {id: confirm_done, plugin: behaviour/confirm_done}
+
+    - id: user
+      plugin: role/user
+      config:
+        source: lines
+        perceives: [world.event, user.view]
+        behaviours: [shout_stop, correct_target, change_mind, report_check, confirm_done]
+        soundscape: {background: false}
+        timing: {nudge_after_ms: 6000}
+
+    - id: agent
+      plugin: agent/robot_rules
+
+    - id: world
+      plugin: node/robot_world
+      config: {render: render, render_latency: render_latency, objects: full}
+
+    - id: outcome
+      plugin: scorer/robot_outcome
+
+- id: controlled
+  config: {name: agent, chunk_ms: 200, obs: [user.speech, robot.camera, tool.result], out: policy.speech}
+
+- id: env
+  config: {max_ms: 60000, end_idle_ms: 3000}
+
+- id: driver
+  config: {concurrency: 4}

@@ -3,6 +3,38 @@
 ## [Unreleased]
 
 ### Added
+- **A real-time embodied task through the CUA plumbing** (`cua/adapters/catch.py`, bundle `cua_catch`,
+  `examples/catch_demo.py`, extra `world`): a MuJoCo Panda with a basket catches balls a person throws at it (lob,
+  fast, the named colour of two, both of two). The machine's clock is exact under `pause` / `resume`, so lockstep runs
+  the world only as long as the simulated time: in data mode the world is frozen while the assistant thinks, in eval
+  mode the ball flies meanwhile. `agent/cua_reactive` (`cua.ReactiveAgent`) plays an adapter's own `policy` with a
+  fixed `think_ms` per decision: the model-free baseline. Details and results: `docs/notes/CUA_DUPLEX.md`.
+  Demo 2, `cua/adapters/juggle.py` (bundle `cua_juggle`, `examples/juggle_demo.py`): two arms side by side juggle a
+  two- or three-ball cascade (`toss(hand)`, `move_hand(hand, ...)`, `feed()`); the throws are physical (the cup's
+  stroke throws the ball, nothing sets its velocity). The oracle keeps three balls going with the world paused and
+  drops them at 50 ms per decision.
+  On a Unitree G1 (default) the robot knows the balls only through its head RealSense D435i as mounted
+  (`perception="camera"`, `cua/adapters/juggle_eyes.py`: colour + aligned depth rendered at 60 fps with the D400's
+  depth noise and 50 ms latency, colour blobs, a ballistic fit seeded by the hand's own throw); `perception="truth"` is
+  the privileged upper bound. `skills=True` adds `catch(hand)` / `toss(hand, when="top")` as skills on that tracker
+  (not SDK primitives: the G1's SDK has none that catch).
+- **Robot world, setting A of [docs/WORLDSIM.md](docs/WORLDSIM.md)** (`interaction_gym.world`, bundles `robot_voice`,
+  `robot_voice_vlm`, `robot_voice_ab`): an off-camera user voice-commands a robot arm at a table. `node/robot_world`
+  runs a kinematic tabletop scene (pure Python, forkable), offers the skills as tools (`pick`, `place`, `put`,
+  `put_back`, `point`, `home`, `stop`), plays each skill as a cuttable motion `Segment`, and publishes the head
+  camera (`robot.camera`, pixels only), `world.event` and `user.view` (what the picture shows, as data: never the
+  agent's). The camera is ray-cast to RGB + depth + segmentation; `backend/native_render` sends the RGB,
+  `backend/cosmos_transfer` sends depth + segmentation + a per-episode prompt to a Cosmos-Transfer render server and
+  re-samples chunks whose objects change colour; `latency/constant` / `lognormal` place a chunk in simulated time.
+  The user (`role/user` `perceives: [world.event, user.view]`) names objects only through the view (`world.refer`:
+  category, then colour, then left / right), reacts after a visual delay (`behaviour/correct_target`, `shout_stop`,
+  `change_mind`, `report_check`, `confirm_done`), and speaks its lines from `source/robot_lines`. `task/robot_voice`
+  generates eight kinds of task (unique, colour, spatial, ambiguous, missed grasp, slip, fragile, change of mind) in
+  zh and en; `scorer/robot_outcome` scores the final state, wrong starts, stop latency after a correction,
+  clarification, failure reports and false "done" claims. Agents: `agent/robot_vlm` (the screen tool agent on the
+  camera) and `agent/robot_rules` (no model; the baseline the tests run). Kernel-side changes: `UserSim(perceives=)`
+  and `Behaviour.perceive`; a source taking `perceived` gets what the user watches; the trajectory records
+  `world.{motion, events, views}` and leaves motions out of `turns`.
 - **Real user audio in a simulated episode** (`interaction_gym.realuser`, extra `realuser` = numpy): a recorded first
   turn (`task.scenario["first_turn"] = {"audio", "text"}`, as fdb3 / audiomc arm B already do) now also sets the
   *channel* of the later, cloned turns. `Voice(match_real=True)` (default; `voice.match_real` in the role config)

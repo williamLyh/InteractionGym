@@ -1,0 +1,16 @@
+# robot_voice_chunk: robot_voice with the action stream at the step's granularity (node/robot_world actions: chunk). The
+# agent streams robot.action (the gripper's velocity, open / close) every step and feels the arm on robot.state; the
+# world reads intent off the motion for the user (docs/WORLDSIM.md). The baseline, agent/robot_servo, is the rule agent
+# servoing its own skills — the expansion the world does in robot_voice, moved into the agent.
+#
+#   ig run robot_voice_chunk --out runs/robot_chunk --seeds 0
+- extends: robot_voice
+
+- id: agent
+  plugin: agent/robot_servo
+
+- id: world
+  config: {render: render, render_latency: render_latency, objects: full, actions: chunk}
+
+- id: controlled
+  config: {obs: [user.speech, robot.camera, robot.state, tool.result]}

@@ -5,7 +5,8 @@ machine on the shared screen, the caller who watches it and the scoring — the 
 - ``tool/cua``: the adapter's machine (``cua.CUABackend``) — put it in ``node/tool_world`` with ``screen: user.screen``;
 - ``role/cua_caller``: the caller (``cua.CUACaller``) on an LLM row, with a voice;
 - ``agent/cua_script``: replays the adapter's own solution of each task when it is asked (adapters that have one: the
-  plumbing check, no model); ``agent/screen_tool``: a vision LLM with the machine's tools (``agents.watcher``);
+  plumbing check, no model); ``agent/cua_reactive``: plays the adapter's own policy on its screens, a fixed time per
+  decision (real-time tasks: ``catch``, ``juggle``); ``agent/screen_tool``: a vision LLM with the machine's tools (``agents.watcher``);
 - ``scorer/cua``: the checker on the end state against what the caller meant (``cua.evaluate``) → ``eval.reward``.
 
 Bundle ``cua`` wires them on the toy phone; ``--set`` the adapter (``env``) and the model rows to run a real one.
@@ -68,6 +69,7 @@ class CuaToolConfig:
     env: str = "toy"
     env_kw: dict = field(default_factory=dict)
     urls: list | None = None  # env remote: several machines (cua.remote servers); as many calls run at once (driver.concurrency)
+    copies: int = 1  # an in-process adapter (catch, juggle): this many machines, as many calls at once
     text: bool = True  # pass the screen's text in tool results (else only the picture)
     check_every: int = 1
     clock: str = "free"  # "lockstep": the machine runs only as long as the simulated time (paused otherwise; cua.backend)
@@ -81,7 +83,10 @@ def cua_tool(ctx, cfg: CuaToolConfig):
     """The adapter's machine(s): its actions as tools, its picture on the shared screen, the checker's verdicts as the view."""
     from ... import cua
 
-    machines = [_adapter(cfg.env, {**cfg.env_kw, "url": u}) for u in cfg.urls] if cfg.urls else _adapter(cfg.env, cfg.env_kw)
+    if cfg.urls:
+        machines = [_adapter(cfg.env, {**cfg.env_kw, "url": u}) for u in cfg.urls]
+    else:
+        machines = [_adapter(cfg.env, cfg.env_kw) for _ in range(cfg.copies)] if cfg.copies > 1 else _adapter(cfg.env, cfg.env_kw)
     return cua.CUABackend(machines, text=cfg.text, check_every=cfg.check_every, clock=cfg.clock, check_ms=cfg.check_ms,
                           recheck_ms=cfg.recheck_ms, live_check=cfg.live_check)
 
@@ -105,6 +110,7 @@ class CuaCallerConfig:
     lag_ms: int = 10_000  # a step not shown done may be the check lagging this long after the agent spoke
     bye_ms: int | None = None  # hangs up this long after the last words once they have said goodbye (None: never)
     quiet_ms: int | None = None  # hangs up after this long with nobody speaking or acting, every request asked
+    end_on_ended_ms: int | None = None  # hangs up this long after the machine says the task has ended (needs tool/cua live_check)
     eyes: str = "screen"  # "screen": judges from the screen's picture and what it heard, as a person would (cua.ScreenEyes);
     # "check": the checker's verdicts (needs tool/cua live_check)
     look_ms: int = 3000  # eyes: screen — looks at most this often, when the screen changed or someone spoke
@@ -144,7 +150,7 @@ def cua_caller(ctx, cfg: CuaCallerConfig):
                              notice_ms=cfg.notice_ms, think_ms=cfg.think_ms, idle_ms=cfg.idle_ms, lag_ms=cfg.lag_ms, plan=plan,
                              bye_ms=cfg.bye_ms, quiet_ms=cfg.quiet_ms, eyes=cfg.eyes, look_ms=cfg.look_ms,
                              look_llm=ctx[cfg.look_llm] if cfg.look_llm else None, look_memory_ms=cfg.look_memory_ms, look_step_ms=cfg.look_step_ms,
-                             turns=cfg.turns, tick_ms=cfg.tick_ms,
+                             turns=cfg.turns, tick_ms=cfg.tick_ms, end_on_ended_ms=cfg.end_on_ended_ms,
                              **({"soundscape": scape} if scape else {}), **kw)
     return make
 
@@ -179,6 +185,28 @@ def cua_script(ctx, cfg: CuaScriptConfig):
 
 
 @dataclass
+class CuaReactiveConfig:
+    env: str = "catch"
+    env_kw: dict = field(default_factory=dict)
+    think_ms: int = 0  # simulated time per decision (0: thinking stops the world — data mode)
+    start_ms: int = 300  # after it starts
+    start: str = "words"  # "words": from the caller's first words (watching); "request": once the request is over
+
+
+@plugin("agent", "cua_reactive", requires=("controlled",), config=CuaReactiveConfig)
+def cua_reactive(ctx, cfg: CuaReactiveConfig):
+    """Plays the adapter's ``policy(spec, text, memo)`` on the machine's screens, ``think_ms`` per decision (adapters
+    that have one: ``catch``) — the model-free baseline of a real-time task (``cua.ReactiveAgent``)."""
+    from ... import cua
+
+    env = _adapter(cfg.env, cfg.env_kw)
+    if not hasattr(env, "policy"):
+        raise PluginError(f"agent/cua_reactive: adapter {cfg.env!r} has no policy(spec, text, memo)")
+    spec = ctx["controlled"].spec
+    return Factory(lambda ep: cua.ReactiveAgent(spec, env, ep.task, cfg.think_ms, cfg.start_ms, cfg.start))
+
+
+@dataclass
 class ScreenToolConfig:
     llm: str = "agent_llm"  # row id of a backend/tool_chat that takes images
     tts: str | None = None
@@ -195,10 +223,13 @@ class ScreenToolConfig:
     endpoint_ms: list | None = None  # speak this long after the caller stops: [mean, sd, min] ms
     hold_unfinished: bool = False  # say nothing when the caller paused mid-sentence
     asr_like: bool = False  # hear the words as a streaming ASR gives them
-    rules: str | None = None  # its manners (None: agents.watcher.RULES)
+    rules: str | None = None  # its manners (None: agents.watcher.RULES); "@<path>": read from that file
     memory_ms: int | None = None  # a short-term memory: every picture kept this long, dropped step_ms at a time (prompt caching)
     step_ms: int = 5000
     memory_frames: int | None = None  # at most this many pictures in memory (older ones go a step at a time): the model's context
+    wait_for_ask: bool = False  # no glances before the caller's first words: it starts on the request, not on the screen
+    tick_ms: int | None = None  # woken at this fixed rate (simulated ms) with the readout and picture, instead of waiting itself
+    tick_tool: str = "wait"  # the look the harness calls for a tick (called with ms: 0); not offered to the agent
 
 
 @plugin("agent", "screen_tool", requires=("controlled",), config=ScreenToolConfig, refs=("llm", "tts"))
@@ -208,6 +239,10 @@ def screen_tool(ctx, cfg: ScreenToolConfig):
     from ...agents.watcher import RULES, ScreenToolAgent
 
     spec, llm, tts = ctx["controlled"].spec, ctx[cfg.llm], ctx[cfg.tts] if cfg.tts else None
+    rules = RULES if cfg.rules is None else cfg.rules
+    if rules.startswith("@"):
+        from pathlib import Path
+        rules = Path(rules[1:]).read_text().strip()
 
     def make(ep):
         seed = ep.seed if ep is not None else 0
@@ -215,8 +250,9 @@ def screen_tool(ctx, cfg: ScreenToolConfig):
         return ScreenToolAgent(spec, llm, cfg.llm_ms, cfg.look_ms, cfg.max_rounds, tts=voice, voice=cfg.voice, language=cfg.language,
                                keep_results=cfg.keep_results, max_frames=cfg.max_frames, quiet=not cfg.narrate, early=cfg.early,
                                endpoint_ms=tuple(cfg.endpoint_ms) if cfg.endpoint_ms else None, hold_unfinished=cfg.hold_unfinished,
-                               asr_like=cfg.asr_like, seed=seed, rules=RULES if cfg.rules is None else cfg.rules,
-                               memory_ms=cfg.memory_ms, step_ms=cfg.step_ms, memory_frames=cfg.memory_frames)
+                               asr_like=cfg.asr_like, seed=seed, rules=rules,
+                               memory_ms=cfg.memory_ms, step_ms=cfg.step_ms, memory_frames=cfg.memory_frames,
+                               wait_for_ask=cfg.wait_for_ask, tick_ms=cfg.tick_ms, tick_tool=cfg.tick_tool)
     return Factory(make, audio_out=tts is not None)
 
 

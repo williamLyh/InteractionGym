@@ -1393,6 +1393,8 @@ class UserSim(Node):
         soundscape=None,
         aside_writer="auto",
         behaviours=None,  # the role's behaviours besides its turns (behaviours.Behaviour), in order; None: the default library
+        perceives: tuple[str, ...] = (),  # other streams it watches (e.g. a world's events and the picture's view, docs/WORLDSIM.md)
+
         real_bed: bool = False,  # a recorded first turn's own noise floor continued under the episode (realuser.continue_bed)
     ):
         from .behaviours import Listening, default_behaviours
@@ -1418,7 +1420,9 @@ class UserSim(Node):
         llm = getattr(source, "llm", None)
         self.aside_writer = (AsideWriter(llm) if llm is not None else None) if aside_writer == "auto" else aside_writer
         self.stream = stream
-        self.reads = (agent_stream,)
+        self.agent_stream = agent_stream
+        self.perceives = tuple(perceives)
+        self.reads = (agent_stream,) + self.perceives
 
     # ------------------------------------------------------------ configuration
 
@@ -1436,7 +1440,7 @@ class UserSim(Node):
               "log": {"points": 0, "boundary": 0, "fallback": 0, "too_few_words": 0, "capped": 0, "llm_calls": 0,
                       LISTEN: 0, BACKCHANNEL: 0, INTERRUPT: 0, "rule_interrupts": 0,
                       "forced_interrupts": 0, "forced_turn_interrupts": 0, "hold_takeovers": 0, "question_takeovers": 0},
-              "events": {}}
+              "events": {}, "perceived": {"latest": {}, "notes": {}}}
         for beh in self.behaviours:  # each behaviour's own state (its event process, first due time, counters)
             beh.init(self, st)
         pack = task.scenario.get("voice_pack")
@@ -1679,7 +1683,7 @@ class UserSim(Node):
         if turn is None:
             convo = conversation(list(st["mine"].values()), list(st["agent"].values()), t)
             kw = {"barge_in": True} if barge_in and _takes(self.source.next, "barge_in") else {}
-            turn = await self.source.next(st["n"], st["task"], convo, **kw)
+            turn = await self._next(st, convo, **kw)
         if turn is not None and turn.then:  # a turn given in pieces (a recording with its real pauses): the rest after its gaps
             st["pending"] = list(turn.then) + st["pending"]
             turn = replace(turn, then=())
@@ -1731,6 +1735,12 @@ class UserSim(Node):
             st["done"] = True
             return [frame], None
         return [frame], (seg.t0 if t0 > t else seg.end)
+
+    async def _next(self, st, convo, **kw) -> UserTurn | None:
+        """The source's next turn; a source that takes ``perceived`` also gets what the user watches (``perceives``)."""
+        if self.perceives and _takes(self.source.next, "perceived"):
+            kw["perceived"] = st["perceived"]
+        return await self.source.next(st["n"], st["task"], convo, **kw)
 
     @staticmethod
     def _chose_quiet(st, t: int) -> None:
@@ -1792,8 +1802,14 @@ class UserSim(Node):
     # ------------------------------------------------------------ the step
 
     async def step(self, st, t, inbox):
+        st["perceived"]["t"] = t  # now, for a source that reasons about what it perceived and when
         for f in inbox:
-            st["agent"][f.data.id] = f.data
+            if f.stream == self.agent_stream:
+                st["agent"][f.data.id] = f.data
+            else:  # something it watches: the latest of each stream, and each behaviour may react to it
+                st["perceived"]["latest"][f.stream] = f.data
+                for beh in self.behaviours:
+                    beh.perceive(self, st, t, f)
         mine = self._mine(st)
         if st["done"] and not st["pending"] and (mine is None or mine.end <= t):  # said everything: never starts a new
             return [], None  # turn, but still yields if talked over during its last one (below)
@@ -1807,6 +1823,9 @@ class UserSim(Node):
                     break
         frames, wake = out if out is not None else await self._react(st, t)
         nxt = None if st["done"] else min((d for d in (beh.due(st, t) for beh in self.behaviours) if d is not None), default=None)
+        if nxt is not None and nxt <= t and self._busy(st, t):  # due but the user is busy: retry when its own turn ends
+            last = self._last_end(st)  # (pending / planned turns wake it by themselves); never a wake at t, which spins
+            nxt = last.end if last is not None and last.end > t else None
         if nxt is not None:
             wake = nxt if wake is None else min(wake, nxt)
         return sounds + frames, wake
@@ -1894,7 +1913,7 @@ class UserSim(Node):
                 return [], t + 1
             if tt.response_delay is not None:  # decide what to say now, then take a content-aware moment to say it
                 convo = conversation(list(st["mine"].values()), list(st["agent"].values()), t)
-                turn = await self.source.next(st["n"], st["task"], convo)
+                turn = await self._next(st, convo)
                 if turn is None:
                     st["done"] = True
                     return [], None

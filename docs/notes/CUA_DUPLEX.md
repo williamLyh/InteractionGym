@@ -61,6 +61,8 @@ work dir), then `--url` with all of them. The models' and TTS's waits overlap; t
 | `androidworld` | Mac, AVD Pixel 6 API 33 arm64, `remote` :8030 | 116 | none: 116; misspoke: 14; withheld: 16; staged: any pair of different apps | live: slip variant judged by AndroidWorld's own `is_successful` on the emulator (saving the misspoken contact → slip 1, true 0; fixing → true 1); ~0.9 s per check |
 | `osworld` | Isambard, ARM image under qemu+KVM (pausable: QMP), `remote` :8031 | 368 | none: 368; misspoke: 6; withheld: 6 (most checks compare to a gold *file*: no slot) | VM boot ~25 s on a GH200 node; live: writing the misspoken `editor.wordWrapColumn` 60 in the guest → slip 1, true 0; 50 → true 1; final check (with postconfig) 1 |
 | `workarena` | — | — | — | not started: needs a ServiceNow developer instance (the user registers it) |
+| `catch` | in-process, MuJoCo (pausable: exact) | 4 | none; misspoke: `catch_color` | tests (`tests/test_catch.py`, 7) incl. calls in both clock modes; see below |
+| `juggle` | in-process, MuJoCo (pausable: exact) | 3 | none | tests (`tests/test_juggle.py`, 4) incl. a call; see below (demo 2) |
 
 ## Clocks: the live machine vs. the simulated call
 
@@ -91,6 +93,239 @@ could not be held back (checks need the machine running; a machine without `paus
   lockstep only waits for it to catch up; `ahead_ms` shows the rest.
 - OSWorld: QMP `stop` / `cont` on the qemu VM (`-qmp unix:<work>/qmp.sock`), 2 ms for both. A true freeze: guest
   uptime +0.01 s over a 5.01 s pause (KVM on GH200; QEMU's `kvm-adjvtime` holds the virtual counter while stopped).
+
+## A real-time embodied task: `catch` (2026-12-20)
+
+The CUA plumbing with a physical world: a Franka Panda on a pedestal holds a basket; a person 3 m in front throws
+tennis balls (`cua/adapters/catch.py`, bundle `cua_catch`, demo `examples/catch_demo.py`). Balls fly, bounce and roll in
+MuJoCo; the arm follows the basket's set point with a Panda's speed and acceleration (DLS inverse kinematics, joint
+speed limits); a ball is caught when it rests in the basket. Actions: `move_basket(x, y, z)` (returns at once),
+`wait(ms)`, `hold()`; the screen is the robot's head camera plus, by default, a tracker's readout of the balls as text
+(`perception="state"`, the counterpart of an accessibility tree; `"none"`: pixels only).
+
+**The machine's clock is exact.** Physics is stepped lazily to the machine's running time, and whatever the adapter
+does itself (stepping, rendering) is `held_ms`, so `pause` / `resume` freeze it completely and lockstep keeps the ball
+on the simulated time to a few ms (`max_ahead_ms` ≤ 5 in every call). So the two IG modes become two tasks:
+
+- `data` (the assistant may stop simulated time; `agent.llm_ms: 0` / `agent/cua_reactive think_ms: 0`): the world is
+  frozen while it thinks — catching is a reasoning problem about a paused world;
+- `eval` (`llm_ms: "measured"`, or a fixed `think_ms`): the ball flies while it thinks.
+
+Tasks: `catch_lob` (~0.9 s flight), `catch_fast` (~0.6 s), `catch_color` (red and blue, catch the one named: a colour
+slot, so `misspoke` works and the checker judges the variant), `catch_two` (two balls 1.6 s apart, both). Throws are
+seeded (`throws()`), aimed 15–35 cm sideways from the rest point, released at `throw_at_ms` (default 8000, after the
+caller's request) after a visible 0.6 s wind-up.
+
+The model-free baseline `agent/cua_reactive` plays the adapter's `policy` (ballistic intercept from the readout), each
+decision landing `think_ms` after the observation it read. Stepped by hand (10 seeds per task):
+
+| think | lob | fast | colour | two |
+|---|---|---|---|---|
+| 0 | 10/10 | 9/10 | 10/10 | 9/10 |
+| 0.5 s | 9/10 | 1/10 | 10/10 | 3/10 |
+| 1.0 s | 0/10 | 0/10 | 0/10 | 0/10 |
+
+The oracle's misses at 0 are physical (a fast throw beyond the arm's reach in time; the second ball knocking the first
+out), left in rather than tuned away. Gotchas: a MuJoCo `Renderer` must be closed on the thread that made it (the
+machine's): collected on another thread, CGL's `make_current` hangs the process; conda's ffmpeg has no libx264
+(`_encoder` picks VideoToolbox / OpenH264); a lob over ~1.1 s peaks near 3 m, out of the head camera's view.
+
+### Demo 2: two arms juggling (`juggle`, 2026-12-20, redone 12-21)
+
+Two Pandas side by side, as a juggler's right and left hands, juggle a cascade (`cua/adapters/juggle.py`, bundle
+`cua_juggle`, `examples/juggle_demo.py`); no person in the scene. Each hand holds a 45° funnel cup (9 cm mouth): it
+catches on the outside, carries the ball in, throws it across from the inside; the balls cross in the middle.
+Actions: `toss(hand)` (the throw), `move_hand(hand, x, y, z)`, `feed()` (the third ball from a feeder above the left
+hand), `wait(ms)`; the screen is the front view plus the tracker's readout. A drop ends the run. Tasks:
+`juggle_two` (2 balls, 12 catches), `juggle_three` (3, 15 catches counted once all three are up), `juggle_three_fast`
+(3, flight 0.56 s instead of 0.6).
+
+The first version (12-20: two arms 2 m apart passing balls, a person watching, the ball's velocity set by the toss)
+was not juggling and its throw did not look like one. Now the throw is physical: the cup accelerates up along the
+throw's direction (10 cm stroke, ~0.07 s) and, at the release, brakes upward at 4 g; the ball flies out of the cup
+on contact dynamics alone (measured launch = planned within 1 %), give or take the stroke's own error (speed ±5 %,
+direction ±3°). What that took, each a physical fact:
+
+- **A Panda cannot throw a juggling ball.** Its joint speed limits (2.2-2.6 rad/s) give an upright cup ~1.3-1.7 m/s
+  (an LP over joint velocities at random postures); a 0.6 s flight needs ~2.9 m/s. The arms are Pandas in shape with
+  3.5× the joint speed limits (7.6 / 9.1 rad/s), like a fast small industrial arm (ABB IRB 1100: 4.9-13.1 rad/s).
+- **The arm must not be damped inside a step.** The arm is set kinematically, but MuJoCo steps its joints with their
+  damping (30): the cup met the ball slower than commanded and the ball lagged out of it. Joint damping 0, armature
+  20 (a ball does not push the arm).
+- **A funnel, not a bowl.** In a flat-bottomed cup the ball has 1.6 cm of play and slides off the stroke; a 45° cone
+  holds it centred with none. Its cup must not spin about its axis (yaw is held), or it rolls the ball out.
+- **A cup holding a ball is carried gently**: ≤ 0.9 g down (or the ball floats), ≤ 0.85 g sideways (a 45° wall holds
+  1 g), from the moment a ball is inside it, not only once it has settled.
+- **Two planes, 8 cm apart in depth.** Mirror arcs in one plane meet where they cross near the catching hand; the
+  right hand's throws fly at x = 0.46, the left's at 0.54 (a ball plus a cup's mouth: 7.9 cm).
+- **The timing is a juggler's**: throw when the ball coming to this hand is near the top of its arc (`back_s` =
+  0.25 s before it lands: the hand's time to brake and get back), else when ready; with nothing in the air, take
+  turns. A fixed beat clock drifted until a hand held a ball when the next arrived. The feeder's ball (0.35 s fall)
+  goes in when the left hand is ready to throw and nothing else is coming to it.
+- **IG's rounds are 10 ms and a command takes no simulated time** (`chunk_ms: 10`, `latency_ms: 0`): at 40 ms a round,
+  or with the 15-30 ms of rendering counted as the machine's latency, the paused agent was already too slow; idle is
+  `wait(0)` (a sleep would run the world ahead of the simulated time).
+
+Oracle, stepped by hand, seeds 0-7 per task (done = every catch, no drop):
+
+| think | juggle_two | juggle_three | juggle_three_fast |
+|---|---|---|---|
+| 0 | 8/8 | 8/8 | 7/8 |
+| 0.02 s | 6/8 | 5/8 | 3/8 |
+| 0.05 s | 0/8 | 0/8 | 0/8 |
+| 0.1 s | 0/8 | 0/8 | 0/8 |
+| 0.3 s | 8/8 | 0/8 | 0/8 |
+
+Seeds 8-15 with the world paused: 8/8, 7/8, 7/8. Through IG (lockstep, seed 0, paused): all three done. A cascade
+is unforgiving: 50 ms a decision already breaks it. Two balls at 0.3 s are an artefact worth knowing: so late, the
+policy falls into a slow exchange (throw, throw, both caught, pause) that does not need timing, and 12 catches come
+anyway; three balls cannot be slowed down that way.
+
+#### On a Unitree G1, seeing only through its head camera (2026-12-21)
+
+**Body** (`robot="g1"`, now the default; `IG_G1_DIR` = MuJoCo Menagerie's `unitree_g1`, BSD-3): base, legs and waist
+fixed, arms kinematic within the G1's own joint speeds (14.3 / 15.3 rad/s; the Pandas needed 3.5x theirs), a funnel
+cup on a 3.5 cm stem on each hand (lower, balls landed on the wrist links). The throw planes sit close to the body
+(x 0.23 / 0.31: an upright cup reaches ~3.5 m/s there, 2.5 at 0.35), each arm's rest posture the fastest-throwing of
+200 IK solutions at its throw point (a linear program over joint speeds). IK lessons: the damped null-space pull
+leaked ~1 cm into the cup's place far from rest (now the exact null space), and holding a fixed cup heading fought far
+reaches (now: resist turning from the last step's heading).
+
+**What the robot knows of the balls (`perception`).** A first version read the simulator: the readout gave every
+ball's exact position and velocity, who threw it and whether it had settled, and "primitives" `catch(hand)` /
+`toss(hand, when="top")` planned from the same state. Neither is a G1's: the Unitree SDK gives its arms joint commands
+(`rt/arm_sdk`) and preset motions (`G1ArmActionClient`), nothing that catches, and a robot knows a ball only from its
+sensors. Results from that version (oracle tables with "primitives", every Qwen4 run below) are privileged, not a
+robot's. Now:
+
+- `perception="camera"` (default): `cua/adapters/juggle_eyes.py` renders the head RealSense D435i as mounted (47.6°
+  down) — colour 424x240 at 60 fps over its 69°x42°, depth aligned to it with the D400 RMS error (z²·0.08/(f·50 mm)),
+  each frame reaching the robot 50 ms late (≥ 1 frame from the camera; ~100 ms measured end to end for aligned
+  1280x720) — finds each ball by colour, its centre from the blob and its depth (blobs partly hidden by a rim or a hand
+  say which cup, not where), and fits a ballistic path to the hand's own throw (its cup's velocity at the release,
+  from its joints) and what it sees. The camera sees a ball only for ~0.04 s after a throw and ~0.05 s before the
+  catch (the arcs go above the head), so a flight is mostly predicted: 2-4 cm off at the catch. The catch count in the
+  readout is the robot's own (one behind at the end: latency). A test checks the tracker and the skills never read the
+  simulator's balls. Not modelled: rolling-shutter skew and motion blur.
+- `perception="truth"`: the simulator's state, kept as an upper bound.
+- `skills=True`: `catch(hand)` and `toss(hand, when="top")` as skills of our own on that tracker (documented as such,
+  not as SDK primitives). The cup carries gently (≤ 0.9 g down) while the robot believes it holds a ball and from the
+  predicted arrival for 0.15 s (it cannot feel the ball land); the throw's brake ends when the cup stops (no longer when
+  the simulator says the ball cleared the rim); a toss is refused only for what the arm knows (moving, throwing).
+- The agent's picture is the D435i's colour image (640x360); the wide 112° "ego" camera is gone (not stock hardware).
+
+Oracle on the G1, seeds 0-7, the world paused (no delay per decision):
+
+| perception | how | two | three | three fast |
+|---|---|---|---|---|
+| truth | moves | 8/8 | 6/8 | 6/8 |
+| truth | skills | 8/8 | 8/8 | 8/8 |
+| camera, 17 ms | moves | 8/8 | 6/8 | 7/8 |
+| camera, 50 ms | moves | 8/8 | 7/8 | 5/8 |
+| camera, 100 ms | moves | 8/8 | 1/8 | 1/8 |
+| camera, 17 ms | skills | 8/8 | 8/8 | 8/8 |
+| camera, 50 ms | skills | 8/8 | 7/8 | 5/8 |
+| camera, 100 ms | skills | 8/8 | 5/8 | 1/8 |
+
+**A wider view (`view="tripod"`).** The head camera cannot be widened honestly: to see the hands (~50° below
+the camera) and the tops of the arcs (~50° above, they rise past the head) it would need ~100° of vertical field, and
+the G1 has no neck to aim it. So the robot can instead see through a RealSense D455 on a tripod (1.7 m high, 1.4 m in
+front, off to the right; global-shutter colour 640x360 at 90 fps, 90°x59.7°, baseline 95 mm): every arc, both hands
+and the feeder ≥ 11° inside its frame, 1.2-1.6 m away; the tracker sees whole flights (< 2 cm off). Same G1 arms (the
+Pandas would need 3.5x their joint speed). Oracle, seeds 0-7:
+
+| tripod, latency | how | two | three | three fast |
+|---|---|---|---|---|
+| 17 ms | moves | 7/8 | 8/8 | 6/8 |
+| 50 ms | moves | 8/8 | 8/8 | 6/8 |
+| 100 ms | moves | 8/8 | 3/8 | 1/8 |
+| 17 ms | skills | 8/8 | 8/8 | 8/8 |
+| 50 ms | skills | 8/8 | 7/8 | 6/8 |
+| 100 ms | skills | 8/8 | 7/8 | 1/8 |
+
+Videos (seed 1, three balls; 17 / 50 / 100 ms stacked): `runs/juggle_g1_latency/{head,tripod}_{skills,moves}_*.mp4`
+(the head files without the prefix).
+
+Camera (50 ms) with skills, simulated time per decision: 0.05 s 8/8, 7/8, 5/8; 0.1 s 8/8, 7/8, 2/8; 0.2 s 8/8, 3/8, 0/8;
+0.3 s 8/8, 0/8, 0/8. Two balls with skills need no timing from the agent: a blind script that only re-arms both hands
+on a timer does 8/8 (three balls: 4/8 with the feed at 1.5 s, 0/8 at 1.0 s) — so two balls with skills test
+nothing; three balls do (the feed's moment, both hands busy).
+
+Older oracle runs (truth readout, before the brake and carry changes), per decision: moves 0.02 s 8/8, 2/8, 1/8;
+0.05 s 0 everywhere.
+
+**Qwen4-35B-A3B** (thinking, `cua_juggle_vlm`, prompts in `examples/prompts/juggle/`, `agent.rules="@file"`) — all on
+the privileged readout and, on the G1, the wide camera; to be redone on `perception="camera"`. Moving the cups itself,
+it never completed a run (Panda: best prompt 0-9 catches; G1, any charged time per round 0-3). With the privileged
+primitives, juggle_two completed 7/10 at 0-300 ms per round and 0/2 at its real round time; juggle_three 0/2. What it
+output: `catch` for both hands, then `toss(right, top)`, `toss(left, top)`, `wait(500)` over and over — no coordinates,
+the same thing the blind timer does.
+
+**Qwen4 on the tripod camera, three balls (job 9736653, 18 min, 0.3 GPU-h; 4 seeds per cell;
+`skills_strategy.txt`; runs in `runs/juggle_q4_tripod/`).** Next to the rule policy on the same camera and skills
+(8 seeds), simulated time per decision:
+
+| per decision | rule policy | Qwen4 (thinking) | Qwen4 catches |
+|---|---|---|---|
+| 0 (world waits) | 7/8 | 0/4 | 4, 1, 1, 0 |
+| 50 ms | 8/8 | 0/4 | 3, 2, 0, 2 |
+| 100 ms | 8/8 | 0/4 | 1, 3, 2, 1 |
+| 200 ms | 2/8 | 0/4 | 3, 0, 0, 0 |
+| 300 ms | 0/8 | 0/4 | 1, 0, 0, 1 |
+| real (thinking, ~2-5 s a round) | 0/8 at 1 s and 3 s | 0/4 | 0 |
+| real, no thinking (~1 s a round) | - | 0/4 | 0 |
+| moving the hands itself, world waits | - | 0/4 | 0 |
+
+Up to 100 ms the rule policy juggles and Qwen4 does not: its own decisions break the pattern. It calls `wait(300-600)`
+between arming the two hands, so a ball lands on a cup still holding one; and it feeds the third ball right at the
+start, before two are going. Its best run got all three balls up (4 catches) and then stopped re-arming. From 200-300 ms
+on, even the rule policy fails: there the limit is the time per decision. At its real speed both fail before the
+first exchange.
+
+**At a fixed rate, no `wait` (job 9738077, 17 min, 0.28 GPU-h; `agent.tick_ms=100`, `skills_tick.txt`; runs in
+`runs/juggle_q4_tick/`).** The agent is no longer offered `wait`: every 100 ms of simulated time the harness looks
+(`wait(0)`) and wakes it with the readout and picture; it acts or replies `SILENT` (``ScreenToolAgent(tick_ms=...)``).
+Each decision still costs `llm_ms` (so a tick comes every max(100 ms, `llm_ms`)). Three balls, 4 seeds:
+
+| per decision | completed | catches | real ms per tick (median) |
+|---|---|---|---|
+| 0 (world waits) | 1/4 | 17, 3, 2, 1 | 2641 |
+| 50 ms | 1/4 | 1, 1, 3, 16 | 2101 |
+| 100 ms | 1/4 | 19, 4, 1, 3 | 2249 |
+| 200 ms | 0/4 | 8, 4, 2, 3 | 3395 |
+| 300 ms | 0/4 | 4, 0, 3, 0 | 3324 |
+| real, thinking | 0/4 | 0, 0, 0, 0 | 1241 |
+| real, no thinking | 0/4 | 0, 0, 1, 0 | 721 |
+
+Qwen4's first three-ball cascades (15+ catches, seed 0 at 0 and 100 ms; 16 at 50 ms just short of done). Woken at a
+fixed rate it re-arms each hand in time; what still breaks the other runs is the feed (often the third ball in the
+first 0.2-0.5 s, onto the left hand as a ball comes to it) and `move_hand` on a hand that catches on its own (which
+switches its catch skill off). At 200-300 ms it fails as the rule policy does; at its real speed (0.7-1.2 s a look)
+it never gets the first exchange done.
+
+**How long may a time chunk be? (IG data mode, job 9739830, 8 min, 0.13 GPU-h; runs in `runs/juggle_q4_chunk/`.)**
+At the start of each chunk the world is paused and the model reasons as long as it needs; its calls take effect at
+once (`llm_ms=0`); then the world runs one chunk (`tick_ms` = the chunk). Three balls, tripod, skills; the rule policy
+in the same chunks (every call due made at once), 8 seeds, next to Qwen4 (thinking, `skills_tick.txt`), 4 seeds (100 ms:
+8, with job 9738077's identical cell):
+
+| chunk | rule policy | Qwen4 | Qwen4 catches |
+|---|---|---|---|
+| 50 ms | 8/8 | 1/4 | 16, 3, 3, 2 |
+| 100 ms | 8/8 | 3/8 | 19, 17, 17, 3, 3, 2, 1, 1 |
+| 200 ms | 8/8 | 1/4 | 16, 8, 3, 1 |
+| 300 ms | 8/8 | 0/4 | 4, 3, 1, 0 |
+| 350 ms | 8/8 | - | - |
+| 400 ms | 6/8 | 0/4 | 5, 1, 1, 0 |
+| 450 ms | 0/8 | - | - |
+| 500 ms | 0/8 | - | - |
+
+So the task can be done in chunks of up to ~0.35 s (a ball's time in a hand); Qwen4 does it at 50-200 ms in 1 of 4
+(3 of 8 at 100 ms), never at 300-400 ms where the rule policy still does. Its runs end on its own decisions: the third
+ball fed while a ball is coming to the left hand (onto a full cup), or a hand not re-armed after its catch (at 300 ms
+one look later is already too late).
+
+Not yet: the caller saying "now!" at the release (a sound cue), and a moving thrower.
 
 ## Gotchas
 

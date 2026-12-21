@@ -1,0 +1,15 @@
+# robot_voice_multistep: several objects in one request (task/robot_voice multistep) — sort them by colour or
+# category into two places, clear the table into one, do two steps in the order asked, or take one more on the way
+# ("wait, that one too") — for a two-armed robot: objects on both sides, so some are handed over. The robot works
+# through them one skill at a time and speaks at the start and at the end, not after each object.
+#
+#   ig run robot_voice_multistep --out runs/robot_ms --seeds 0             # the rule-based baseline: no services
+#   ig run robot_voice_multistep --set tasks.bimanual=false --set world.arms=1 --set world.camera={}  # one arm
+#   ig run robot_voice_multistep_mujoco ...                                 # two Franka arms, Cosmos, a vision LLM
+- extends: robot_voice_bimanual
+
+- id: tasks
+  config: {n: 8, languages: [zh, en], bimanual: true, multistep: true}
+
+- id: env
+  config: {max_ms: 150000, end_idle_ms: 3000}
