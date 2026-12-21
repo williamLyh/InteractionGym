@@ -19,6 +19,10 @@ SPEC = ToolSpec(
      "required": ["code"]})
 
 
+ONE_THREAD = {k: "1" for k in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS")}  # (OpenBLAS sizes its buffers
+# by the cores: on a 288-core GH200 node numpy cannot even start under the memory limit)
+
+
 def _limits(mem_mb: int, cpu_s: int):
     def apply():
         try:
@@ -36,7 +40,7 @@ def run(code: str, timeout_s: float = 5.0, max_out: int = 4000, mem_mb: int = 20
     with tempfile.TemporaryDirectory(prefix="ig-python-") as d:
         try:
             p = subprocess.run([sys.executable, "-I", "-c", code], cwd=d, capture_output=True, text=True, timeout=timeout_s,
-                               stdin=subprocess.DEVNULL, env={"PATH": os.environ.get("PATH", ""), "HOME": d},
+                               stdin=subprocess.DEVNULL, env={"PATH": os.environ.get("PATH", ""), "HOME": d, **ONE_THREAD},
                                preexec_fn=_limits(mem_mb, int(timeout_s) + 1) if os.name == "posix" else None)
             out, failed = (p.stdout + p.stderr).strip(), p.returncode != 0
         except subprocess.TimeoutExpired:
