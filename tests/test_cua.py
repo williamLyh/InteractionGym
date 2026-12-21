@@ -976,3 +976,20 @@ def test_cuttlefish_actions_and_checkers_on_a_fake_phone():
     assert cf._check_event(ev.get, cfg) == 1.0
     assert cf._check_event(ev.get, dict(cfg, time="14:00")) == 0.0
     assert cf._check_timeout({"settings get system screen_off_timeout": "300000\n"}.get, {"minutes": 5}) == 1.0
+
+
+def test_cuttlefish_holds_the_phone_after_an_action_in_lockstep(monkeypatch):
+    from interaction_gym.cua.adapters import cuttlefish as cf
+    env = cf.Cuttlefish(work="/tmp/cf_test")
+    env.size, sent = (720, 1348), []
+    monkeypatch.setattr(env.phone, "qmp", lambda c, **a: sent.append(c) or {"return": {}})
+    monkeypatch.setattr(env.phone, "shell", lambda cmd, timeout=60: "")
+    monkeypatch.setattr(env.phone, "screendump", lambda: b"png")
+    h = {}
+    env.act(h, "click", {"x": 1, "y": 1})  # free clock: nobody pauses, the phone runs on (held only for the dump)
+    assert sent == ["stop", "cont"] and env.self_held is None and not env.paused
+    env.pause(h); env.resume(h); sent.clear()  # lockstep: the backend pauses and resumes
+    env.act(h, "click", {"x": 1, "y": 1})
+    assert sent == ["stop"] and env.paused and env.self_held is not None and env.held_ms(h) >= 0
+    held = env.held_ms(h)
+    assert env.pause(h) and env.self_held is None and env.held >= held

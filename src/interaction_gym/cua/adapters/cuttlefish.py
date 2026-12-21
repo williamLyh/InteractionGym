@@ -355,6 +355,7 @@ class Cuttlefish(CUAEnv):
         self.phone = Phone(cf_dir, str(Path(work) / str(os.getpid())), int(cpus), int(memory_mb), apptainer)
         self.size: tuple[int, int] | None = None
         self.paused, self.held = False, 0.0
+        self.lockstep, self.self_held = False, None  # (lockstep: the backend pauses the phone; self_held: since when we did)
 
     def task_ids(self):
         return list(self.tasks)
@@ -379,6 +380,7 @@ class Cuttlefish(CUAEnv):
         """A fresh phone (``--resume=false``: the images as built), then each task's setup on it."""
         self.phone.start()
         self.paused, self.held = False, 0.0
+        self.lockstep, self.self_held = False, None
         self.size = self._wm_size()
         for spec in specs:
             setup = self.tasks[spec.id].get("setup")
@@ -442,6 +444,7 @@ class Cuttlefish(CUAEnv):
                 return Obs("", self.snapshot(h), False, f"unknown action or argument: {name} {args}")
             out = self.phone.shell(cmd)
             err = out.strip() if name != "open_app" and out.strip() and "Error" in out else ""
+            self._hold_now()
             return Obs("done", self.snapshot(h), False, err)
         except Exception as e:  # noqa: BLE001
             return Obs("", h.get("png"), False, f"{type(e).__name__}: {e}")
@@ -497,18 +500,32 @@ class Cuttlefish(CUAEnv):
         out = self.phone.shell(f"cmd notification post -S bigtext -t {shlex.quote(sender)} cue {shlex.quote(text)} 2>&1")
         return "error" not in out.lower()
 
+    def _hold_now(self):
+        """In lockstep, the phone is held as soon as an action is done: its picture, the reply and the backend's own
+        pause go over HTTP after it (2026-12-21: ~0.3 s of the phone running per action, uncharged)."""
+        if self.lockstep and not self.paused and self.self_held is None and "return" in self.phone.qmp("stop"):
+            self.paused, self.self_held = True, time.monotonic()
+
     def pause(self, h):
         """QMP ``stop``: the vCPUs and the guest's virtual counter stop (``kvm-adjvtime``), so Android's clock holds."""
+        self.lockstep = True
+        if self.self_held is not None:  # (already held since the action ended: that time was ours)
+            self.held += (time.monotonic() - self.self_held) * 1000
+            self.self_held = None
+            return True
         ok = "return" in self.phone.qmp("stop")
         self.paused = self.paused or ok
         return ok
 
     def resume(self, h):
+        if self.self_held is not None:
+            self.held += (time.monotonic() - self.self_held) * 1000
+            self.self_held = None
         if "return" in self.phone.qmp("cont"):
             self.paused = False
 
     def held_ms(self, h):
-        return self.held
+        return self.held + ((time.monotonic() - self.self_held) * 1000 if self.self_held is not None else 0.0)
 
     def close(self, h):
         self.phone.stop()
