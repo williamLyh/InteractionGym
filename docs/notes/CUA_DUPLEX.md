@@ -282,6 +282,27 @@ start, before two are going. Its best run got all three balls up (4 catches) and
 on, even the rule policy fails: there the limit is the time per decision. At its real speed both fail before the
 first exchange.
 
+**At a fixed rate, no `wait` (job 9738077, 17 min, 0.28 GPU-h; `agent.tick_ms=100`, `skills_tick.txt`; runs in
+`runs/juggle_q4_tick/`).** The agent is no longer offered `wait`: every 100 ms of simulated time the harness looks
+(`wait(0)`) and wakes it with the readout and picture; it acts or replies `SILENT` (``ScreenToolAgent(tick_ms=...)``).
+Each decision still costs `llm_ms` (so a tick comes every max(100 ms, `llm_ms`)). Three balls, 4 seeds:
+
+| per decision | completed | catches | real ms per tick (median) |
+|---|---|---|---|
+| 0 (world waits) | 1/4 | 17, 3, 2, 1 | 2641 |
+| 50 ms | 1/4 | 1, 1, 3, 16 | 2101 |
+| 100 ms | 1/4 | 19, 4, 1, 3 | 2249 |
+| 200 ms | 0/4 | 8, 4, 2, 3 | 3395 |
+| 300 ms | 0/4 | 4, 0, 3, 0 | 3324 |
+| real, thinking | 0/4 | 0, 0, 0, 0 | 1241 |
+| real, no thinking | 0/4 | 0, 0, 1, 0 | 721 |
+
+Qwen4's first three-ball cascades (15+ catches, seed 0 at 0 and 100 ms; 16 at 50 ms just short of done). Woken at a
+fixed rate it re-arms each hand in time; what still breaks the other runs is the feed (often the third ball in the
+first 0.2-0.5 s, onto the left hand as a ball comes to it) and `move_hand` on a hand that catches on its own (which
+switches its catch skill off). At 200-300 ms it fails as the rule policy does; at its real speed (0.7-1.2 s a look)
+it never gets the first exchange done.
+
 Not yet: the caller saying "now!" at the release (a sound cue), and a moving thrower.
 
 ## Gotchas
