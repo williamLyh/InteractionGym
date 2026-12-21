@@ -345,7 +345,7 @@ class Cuttlefish(CUAEnv):
         self.tasks = dict(TASKS, **(tasks or {}))
         self.phone = Phone(cf_dir, str(Path(work) / str(os.getpid())), int(cpus), int(memory_mb), apptainer)
         self.size: tuple[int, int] | None = None
-        self.paused = False
+        self.paused, self.held = False, 0.0
 
     def task_ids(self):
         return list(self.tasks)
@@ -369,7 +369,7 @@ class Cuttlefish(CUAEnv):
     def open(self, specs, seed=0):
         """A fresh phone (``--resume=false``: the images as built), then each task's setup on it."""
         self.phone.start()
-        self.paused = False
+        self.paused, self.held = False, 0.0
         self.size = self._wm_size()
         for spec in specs:
             setup = self.tasks[spec.id].get("setup")
@@ -469,7 +469,16 @@ class Cuttlefish(CUAEnv):
             return 0.0
 
     def snapshot(self, h):
-        png = self.phone.screendump()
+        """The screen; a running phone is held for the instant of the dump (~25 ms each, every 200 ms of simulated time:
+        2026-12-21, unheld, the phone ran 0.4 s ahead per action, 32 s over a call), counted in ``held_ms``."""
+        hold = not self.paused and "return" in self.phone.qmp("stop")
+        t0 = time.monotonic()
+        try:
+            png = self.phone.screendump()
+        finally:
+            if hold:
+                self.phone.qmp("cont")
+                self.held += (time.monotonic() - t0) * 1000
         if png and isinstance(h, dict):
             h["png"] = png
         return png or (h.get("png") if isinstance(h, dict) else None)
@@ -488,6 +497,9 @@ class Cuttlefish(CUAEnv):
     def resume(self, h):
         if "return" in self.phone.qmp("cont"):
             self.paused = False
+
+    def held_ms(self, h):
+        return self.held
 
     def close(self, h):
         self.phone.stop()

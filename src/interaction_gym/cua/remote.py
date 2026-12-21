@@ -78,6 +78,8 @@ class Server:
             return bool(env.pause(h))
         if method == "resume":
             return env.resume(h)
+        if method == "held_ms":
+            return float(env.held_ms(h))
         if method == "snapshot":
             png = env.snapshot(h)
             return base64.b64encode(png).decode() if png else None
@@ -188,6 +190,15 @@ class RemoteEnv(CUAEnv):
 
     def resume(self, h):
         self._call("resume", h=h)
+
+    def held_ms(self, h):
+        """The adapter's own holds (``CUAEnv.held_ms``); 0 from a server that predates it."""
+        if h is None:
+            return 0.0
+        try:
+            return float(self._call("held_ms", h=h) or 0.0)
+        except Exception:  # noqa: BLE001
+            return 0.0
 
     def snapshot(self, h):
         b = self._call("snapshot", h=h)
