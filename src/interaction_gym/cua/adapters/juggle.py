@@ -143,6 +143,10 @@ def other(hand: str) -> str:
     return "left" if hand == "right" else "right"
 
 
+FED_TOSS = 0.02  # s: with timed commands, the left hand's toss after the feeder's drop (the policy's)
+CARRY_AFTER = 0.06  # s: a planned carry starts this long after the ball is due in the cup (the policy's, when timed)
+
+
 def plan(hand: str, p0, flight_s: float, catch: dict | None = None):
     """A toss from the cup at ``p0``: the release point and the ball's velocity there that carries it to the other
     hand's catch point (``catch``: a body's; the Panda pair's by default) in ``flight_s``, the stroke's direction being
@@ -568,6 +572,8 @@ class _World(_Machine):
         # the robot's skills: a hand that catches on its own (to where the next ball coming comes down, then the ball
         # to its throw point), a toss armed to go when the ball coming to that hand is near the top of its arc
         self.auto, self.armed, self.n = {p: False for p in HANDS}, {p: False for p in HANDS}, 0
+        self.at: dict[tuple, tuple] = {}  # commands set for a time on the robot's clock: (name, hand) -> (when, args);
+        # a new one of the same name and hand replaces it
         self.landing = {p: (-1.0, -1.0) for p in HANDS}  # when a hand treats a ball as landing in its cup
         self.frames, self.record, self.next_frame, self.renderer = [], record, 0.0, None
         self.log: list[dict] = []
@@ -689,6 +695,11 @@ class _World(_Machine):
                     if self.idle[c] > 0.5 and self.state[c]["at"] == "air":
                         self._drop(c)
             self.seen.step()
+            for (name, hand), (when, want) in sorted(self.at.items(), key=lambda x: x[1][0]):  # (the controller runs
+                if self.t >= when:  # them on its own clock, to the frame)
+                    del self.at[(name, hand)]
+                    err = self.feed() if name == "feed" else self.toss(hand) if name == "toss" else self.move(hand, want)
+                    self.log.append({"t": round(self.t, 3), "event": f"set {name} {hand or ''}".strip() + (f" failed: {err}" if err else "")})
             for p, a in self.arms.items():  # (a ball in the cup as the robot knows it, or landing in it: from just
                 # before it is due until a while after, as it settles, the cup carries it gently)
                 inc = self.seen.incoming(p, self.t, a.cup()[2] + CUP_H + BALL_R)  # (at its rim)
@@ -764,10 +775,12 @@ class _World(_Machine):
                          + (", tossing" if a.busy() else ", still" if still else
                             f", moving toward ({a.target[0]:.2f}, {a.target[1]:.2f}, {a.target[2]:.2f})")
                          + (f"; holding: {', '.join(c + (' (settled)' if ok else '') for c, ok in held) or 'nothing'}." if perception != "none" else ".")
-                         + (" It catches on its own." if self.auto[p] else "") + (" Its toss is armed." if self.armed[p] else ""))
+                         + (" It catches on its own." if self.auto[p] else "") + (" Its toss is armed." if self.armed[p] else "")
+                         + "".join(f" Set for t = {w:.2f} s: " + (f"toss." if n == "toss" else f"move to ({a[0]:.2f}, {a[1]:.2f}, {a[2]:.2f}).")
+                                   for (n, q), (w, a) in sorted(self.at.items(), key=lambda x: x[1][0]) if q == p))
         if self.feeder:
             fed = self.seen.feeder()
-            lines.append(f"Feeder: {'holding ' + fed if fed else 'empty'}.")
+            lines.append(f"Feeder: {'holding ' + fed if fed else 'empty'}." + (f" Its drop is set for t = {self.at[('feed', None)][0]:.2f} s." if ("feed", None) in self.at else ""))
         if perception == "none":
             return "\n".join(lines)
         return "\n".join(lines + self.seen.lines(self.t))
@@ -828,12 +841,17 @@ class JuggleEnv(CUAEnv):
                              "ball coming to it comes down, and takes a ball it caught to its throw point (until you move it yourself).",
                              {"type": "object", "properties": {"hand": hand}, "required": ["hand"]})]
         else:
-            toss = [ToolSpec("toss", "Throw the ball settled in this hand's still cup across to the other hand.",
-                             {"type": "object", "properties": {"hand": hand}, "required": ["hand"]})]
+            toss = [ToolSpec("toss", "Throw the ball settled in this hand's still cup across to the other hand: now, or at a time "
+                             "(at: seconds on the readout's clock; the robot's controller then throws on that frame, and a new call replaces it).",
+                             {"type": "object", "properties": {"hand": hand, "at": num}, "required": ["hand"]})]
         return toss + [
-            ToolSpec("move_hand", "Send this hand's cup (its bottom centre) to (x, y, z), metres; returns at once.",
-                     {"type": "object", "properties": {"hand": hand, "x": num, "y": num, "z": num}, "required": ["hand", "x", "y", "z"]}),
-            ToolSpec("feed", "Drop the third ball from the feeder above the left catch point.", {"type": "object", "properties": {}}),
+            ToolSpec("move_hand", "Send this hand's cup (its bottom centre) to (x, y, z), metres; returns at once."
+                     + ("" if self.skills else " Now, or at a time (at: seconds on the readout's clock)."),
+                     {"type": "object", "properties": {"hand": hand, "x": num, "y": num, "z": num, **({} if self.skills else {"at": num})},
+                      "required": ["hand", "x", "y", "z"]}),
+            ToolSpec("feed", "Drop the third ball from the feeder above the left catch point: now, or at a time (at: seconds on the readout's clock)."
+                     if not self.skills else "Drop the third ball from the feeder above the left catch point.",
+                     {"type": "object", "properties": {"at": num} if not self.skills else {}}),
             ToolSpec("wait", "Let the world run this many milliseconds (up to 1000), then look.",
                      {"type": "object", "properties": {"ms": num}, "required": ["ms"]})]
 
@@ -843,9 +861,24 @@ class JuggleEnv(CUAEnv):
         with h.frozen():
             if name in ("toss", "move_hand", "catch") and hand not in h.arms:
                 err = f"{name} needs hand right or left"
+            elif name in ("toss", "feed", "move_hand") and args.get("at") is not None and not self.skills:
+                try:
+                    when = float(args["at"])
+                    want = [float(args[k]) for k in "xyz"] if name == "move_hand" else None
+                except (KeyError, TypeError, ValueError):
+                    err = f"{name} needs numbers" + (" x, y, z and" if name == "move_hand" else "") + " at (seconds)"
+                else:
+                    if name == "feed" and not h.feeder:
+                        err = "there is no feeder in this task"
+                    elif when <= h.t:  # (a moment already past: now)
+                        h.at.pop((name, hand), None)
+                        err = h.toss(hand) if name == "toss" else h.feed() if name == "feed" else h.move(hand, want)
+                    else:
+                        h.at[(name, hand)] = (when, want)
             elif name == "toss" and args.get("when") == "top" and self.skills:
                 h.armed[hand] = True
             elif name == "toss":
+                h.at.pop(("toss", hand), None)
                 err = h.toss(hand)
             elif name == "catch" and self.skills:
                 h.auto[hand] = True
@@ -979,6 +1012,12 @@ class JuggleEnv(CUAEnv):
                  for m in re.finditer(r"Ball (\w+): in the air \((?:thrown by (\w+)|from the feeder)\), at " + num + r" m, velocity " + num, text)]
         beat, flight = cfg["beat_s"], cfg["flight_s"]
         goals = memo.setdefault("goals", {})
+        set_for = {m.group(1): float(m.group(2)) for m in re.finditer(r"Hand (\w+): [^\n]*Set for t = ([\d.]+) s: toss", text)}
+        timed = memo.get("timed", False)  # (True: planned ahead with commands set for a time, ``at``; else each done at a look)
+        if t > memo.get("seen_t", t):  # (how often it looks: a toss goes at the look nearest its moment, not the first after it)
+            memo["dt"] = t - memo["seen_t"]
+        memo["seen_t"] = t
+        half = min(memo.get("dt", 0.0), 0.2) / 2
 
         def send(hand, g):
             g = tuple(round(x, 3) for x in g)
@@ -1010,15 +1049,39 @@ class JuggleEnv(CUAEnv):
         # the feeder's ball goes in when the left hand is ready to throw and nothing else is coming to it: it falls
         # as a ball from the top of its arc would, so the left hand throws at once and is back out to catch it
         if "Feeder: holding" in text and memo.get("tosses", 0) >= 2 and ready.get("left") and "left" not in arrive:
+            memo["fed_t"] = t
             return [("feed", {})]
+        if timed and memo.get("fed_t") == t and "left" not in set_for:  # (the fed ball falls ~0.35 s: the left hand's
+            memo["turn"], memo["last"], memo["tosses"] = "right", t, memo.get("tosses", 0) + 1  # toss goes with it, set in
+            return [("toss", {"hand": "left", "at": round(t + FED_TOSS, 3)})]  # the same look, as nothing new is seen yet
+        if timed:  # (planned ahead on the robot's clock: a ball's catch is followed by its carry, and its toss is set as soon as
+            # the ball coming next to that hand is known — the controller does them to the frame, between the looks)
+            moves = {m.group(1): float(m.group(2)) for m in re.finditer(r"Hand (\w+): [^\n]*Set for t = ([\d.]+) s: move", text)}
+            for hand in HANDS:
+                h = hands.get(hand)
+                if h and hand in arrive and not h["held"] and arrive[hand][0] > 0.02:
+                    when = round(t + arrive[hand][0] + CARRY_AFTER, 3)
+                    if abs(when - moves.get(hand, -9.0)) > 0.02 and not moves.get(hand, 99.0) < when - 0.15:  # (not over
+                        # the carry of the ball before, still to come)
+                        x, y, z = THROW[hand]
+                        return [("move_hand", {"hand": hand, "x": x, "y": y, "z": z, "at": when})]
         for hand in HANDS:
-            if not ready.get(hand):
+            if not (ready.get(hand) or (timed and hands.get(hand, {}).get("held") and not hands[hand]["tossing"])):
                 continue
             inc = arrive.get(hand, (None,))[0]
             # a juggler's rule: throw when the ball coming to this hand is about at the top of its arc (``back_s``
             # before it lands: the time the hand needs to be back under it), or at once if that has passed; with no ball in the air (the start; two balls, both
             # caught), the hands take turns, a beat apart
-            if (inc is not None and inc <= cfg["back_s"] + lead) or \
+            if inc is not None and timed and inc > cfg["back_s"] + lead + 0.005:  # (set for its moment, to the frame)
+                when = round(t + inc - cfg["back_s"] - lead, 3)
+                if abs(when - set_for.get(hand, -9.0)) > 0.01:
+                    if hand not in set_for:
+                        memo["turn"], memo["last"], memo["tosses"] = other(hand), when, memo.get("tosses", 0) + 1
+                    return [("toss", {"hand": hand, "at": when})]
+                continue
+            if not ready.get(hand):
+                continue
+            if (inc is not None and inc <= cfg["back_s"] + lead + half) or \
                     (not balls and turn == hand and t - memo.get("last", -9.0) >= beat):
                 memo["turn"], memo["last"], memo["tosses"] = other(hand), t, memo.get("tosses", 0) + 1
                 goals.pop(hand, None)
@@ -1031,6 +1094,8 @@ class JuggleEnv(CUAEnv):
             if not h or h["tossing"]:
                 continue
             if hand in arrive and not h["held"]:
+                if timed and arrive[hand][0] < 0.05:  # (landing now: the cup stays, its carry is set)
+                    continue
                 o = send(hand, arrive[hand][1])
             elif h["held"]:
                 o = send(hand, THROW[hand])

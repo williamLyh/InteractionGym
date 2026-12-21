@@ -328,6 +328,34 @@ So the task can be done in chunks of up to ~0.35 s (a ball's time in a hand); Qw
 ball fed while a ball is coming to the left hand (onto a full cup), or a hand not re-armed after its catch (at 300 ms
 one look later is already too late).
 
+**B: no skills, the model works out the catches itself (2026-12-22).** With `skills=False` the readout gives each
+ball's position and velocity (the tracker's estimate), not where it comes down: the agent solves the flight itself and
+sends `move_hand`. Woken at a fixed rate, it cannot time a toss or a carry to the frame from its looks alone, so
+`toss`, `move_hand` and `feed` take `at` (seconds on the readout's clock): the robot's controller does the command on
+that frame (a command queue on a real-time controller, not a skill; the readout lists what is set, a new call of the
+same kind for the same hand replaces it). The model can also be given a `python` tool (`tool/cua` `python: {ms: 0}`,
+`cua/calc.py`: a fresh `python -I` with a time limit; not a security sandbox), whose answer wakes it at once
+(`agent.tick_wakes: [python]`) — 10 ms later, the env's step. Prompts: `moves_tick.txt` (mental arithmetic, the
+landing formula and a worked example given) and `moves_tick_python.txt`.
+
+Can it be done at all? The rule policy without skills, in the same chunks (`_policy_moves`, tripod, 8 seeds); acting
+only at its looks, or planning ahead with `at` (`memo["timed"]`: the carry set for 0.06 s after the ball is due, the
+toss for 0.35 s before the next ball to that hand lands, the left toss with the feed):
+
+| chunk | two balls, at looks | two balls, `at` | three balls, at looks | three balls, `at` |
+|---|---|---|---|---|
+| 20 ms | 8/8 | - | 7/8 | - |
+| 50 ms | 8/8 | 8/8 | 6/8 | 8/8 |
+| 100 ms | 8/8 | 8/8 | 3/8 | 6/8 |
+| 150 ms | 8/8 | 6/8 | 0/8 | 1/8 |
+| 200 ms | 0/8 | 7/8 | 0/8 | 2/8 |
+| 300 ms | - | 8/8 | - | 0/8 |
+
+("At looks" with each toss at the look nearest its moment; before that fix, tossing at the first look past it, two
+balls failed from 80 ms and three from 60 ms.) So without skills three balls can be done in chunks of up to ~0.1 s
+(vs ~0.35 s with them): a ball's ~0.3 s in a hand is catch, carry, settle and toss, and between looks only what was
+set beforehand happens. Two balls, planned ahead, up to 0.3 s.
+
 Not yet: the caller saying "now!" at the release (a sound cue), and a moving thrower.
 
 ## A real-time game: `atari` (2026-12-21)

@@ -172,3 +172,44 @@ def test_with_the_robots_skills_a_tenth_of_a_second_a_decision_still_juggles():
     h = drive(env, spec, 0.3)  # (0.3 s a decision: the third ball never goes in in time)
     assert env.check(h, spec) == 0.0
     env.close(h)
+
+
+@g1
+def test_a_command_set_for_a_time_is_done_on_that_frame():
+    """Without the skills, toss / move_hand / feed take ``at`` (the readout's clock): the controller does them then."""
+    env = JuggleEnv(robot="g1", model_dir=G1_DIR, skills=False)
+    assert all("at" in t.parameters["properties"] for t in env.tools() if t.name in ("toss", "move_hand", "feed"))
+    spec = env.load("juggle_two", 0)
+    h = env.open([spec], 0)
+    h.pause()
+    x, y, z = env.body.throw["right"]
+    env.act(h, "move_hand", {"hand": "right", "x": x, "y": y, "z": z})
+    env.act(h, "toss", {"hand": "right", "at": 0.5})
+    env.act(h, "toss", {"hand": "right", "at": 0.4})  # (replaces the one before)
+    assert "Set for t = 0.40 s: toss." in h.state_text("camera") and "0.50" not in h.state_text("camera")
+    h.step_to(0.39)
+    assert not h.arms["right"].busy()
+    h.step_to(0.42)
+    assert h.arms["right"].busy() and "Set for" not in h.state_text("camera")
+    assert [e["t"] for e in h.log if e["event"] == "set toss right"] == [0.4]
+    env.close(h)
+
+
+@g1
+def test_planned_ahead_a_tenth_of_a_second_a_look_juggles_three():
+    """B: no skills; the policy works out landings itself and sets carries and tosses for their moments (``at``)."""
+    env = JuggleEnv(robot="g1", model_dir=G1_DIR, skills=False, view="tripod")
+    spec = env.load("juggle_three", 0)
+    h = env.open([spec], 0)
+    h.pause()
+    memo, t = {"timed": True}, 0.0
+    while t < 20.0 and not h.over():
+        h.step_to(t)
+        for _ in range(8):  # (every call due at this look, in the paused world)
+            acts = [a for a in env.policy(spec, h.state_text("camera"), memo) if a[0] in ("toss", "move_hand", "feed")]
+            if not acts:
+                break
+            env.act(h, *acts[0])
+        t = round(t + 0.1, 4)
+    assert env.check(h, spec) == 1.0
+    env.close(h)

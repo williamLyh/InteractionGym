@@ -530,3 +530,49 @@ def test_screen_tool_agent_at_a_fixed_rate():
     assert len(llm.calls) == 2 and "ball up" in str(llm.calls[1][0][-1]["content"])
     assert not [f for f in asyncio.run(agent.act(50, [])) if f.stream == CALL["agent"]]  # (the next look at 100 ms)
     assert [f.data.name for f in asyncio.run(agent.act(110, [])) if f.stream == CALL["agent"]] == ["wait"]
+
+
+def test_screen_tool_agent_at_a_fixed_rate_goes_on_with_an_answer():
+    """``tick_wakes``: the result of a tool it asks something of (python) wakes it at once, between the ticks."""
+    import asyncio
+    from interaction_gym.agents.watcher import ScreenToolAgent
+    from interaction_gym.core import AgentSpec, Chunk, Frame
+    from interaction_gym.tools import CALL, ToolResult, ToolSpec
+
+    class LLM:
+        def __init__(self):
+            self.calls = []
+
+        async def complete(self, msgs, tools, **kw):
+            self.calls.append(msgs)
+            if msgs[-1]["role"] == "user" and "regular look" not in str(msgs[-1]["content"]):  # (the request)
+                return {"content": "", "tool_calls": [{"name": "python", "arguments": {"code": "print(2)"}}]}
+            return {"content": "", "tool_calls": [{"name": "toss", "arguments": {}}]} if len(self.calls) == 2 else {"content": "SILENT", "tool_calls": []}
+
+    llm = LLM()
+    agent = ScreenToolAgent(AgentSpec(), llm, llm_ms=0, tick_ms=100, tick_wakes=("python",))
+
+    class Session:
+        instructions = "juggle"
+        tools = [ToolSpec(n, n, {"type": "object", "properties": {}}) for n in ("toss", "python", "wait")]
+    asyncio.run(agent.act(0, [Frame("session", 0, Session())]))
+    out = asyncio.run(agent.act(0, [Frame("user.speech", 0, Chunk("u0", 0, 200, None, text="go", first=True, last=True))]))
+    (call,) = [f.data for f in out if f.stream == CALL["agent"]]
+    out = asyncio.run(agent.act(10, [Frame("tool", 10, ToolResult(call.id, "python", "2"))]))
+    assert len(llm.calls) == 2 and [f.data.name for f in out if f.stream == CALL["agent"]] == ["toss"]  # (woken by the answer)
+    assert agent.trace[-1]["kind"] == "results"
+
+
+def test_a_python_tool_next_to_the_machine():
+    """``CUABackend(python=...)``: a python tool that never touches the machine; its time is what it took, or as set."""
+    import asyncio
+    from interaction_gym.cua import CUABackend
+    from interaction_gym.cua.adapters.toy import ToyPhone
+    from interaction_gym.tools import ToolCall
+
+    b = CUABackend(ToyPhone(), python={"ms": 0})
+    assert "python" in {t.name for t in b.tools()} and "python" not in {t.name for t in CUABackend(ToyPhone()).tools()}
+    r = asyncio.run(b.call({"h": None}, "agent", ToolCall("c1", "python", {"code": "import math; print(round(math.sqrt(7.3), 3))"})))
+    assert r.content == "2.702" and not r.error and r.ms == 0
+    r = asyncio.run(b.call({"h": None}, "agent", ToolCall("c2", "python", {"code": "1/0"})))
+    assert r.error and "ZeroDivisionError" in r.content

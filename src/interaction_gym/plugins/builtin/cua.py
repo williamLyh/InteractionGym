@@ -76,6 +76,7 @@ class CuaToolConfig:
     check_ms: int | None = None  # check at most this often (simulated ms); None: after every action
     recheck_ms: int | None = None  # also check this often while nobody acts
     live_check: bool = True  # False: no checks during the call (a caller with eyes: screen needs none), the final one only
+    python: dict | None = None  # also a python tool for the agent (cua.calc): {ms: "measured" | n, timeout_s: s}
 
 
 @plugin("tool", "cua", config=CuaToolConfig)
@@ -88,7 +89,7 @@ def cua_tool(ctx, cfg: CuaToolConfig):
     else:
         machines = [_adapter(cfg.env, cfg.env_kw) for _ in range(cfg.copies)] if cfg.copies > 1 else _adapter(cfg.env, cfg.env_kw)
     return cua.CUABackend(machines, text=cfg.text, check_every=cfg.check_every, clock=cfg.clock, check_ms=cfg.check_ms,
-                          recheck_ms=cfg.recheck_ms, live_check=cfg.live_check)
+                          recheck_ms=cfg.recheck_ms, live_check=cfg.live_check, python=cfg.python)
 
 
 @dataclass
@@ -230,6 +231,7 @@ class ScreenToolConfig:
     wait_for_ask: bool = False  # no glances before the caller's first words: it starts on the request, not on the screen
     tick_ms: int | None = None  # woken at this fixed rate (simulated ms) with the readout and picture, instead of waiting itself
     tick_tool: str = "wait"  # the look the harness calls for a tick (called with ms: 0); not offered to the agent
+    tick_wakes: list = field(default_factory=list)  # tools whose results wake it at once (e.g. [python])
 
 
 @plugin("agent", "screen_tool", requires=("controlled",), config=ScreenToolConfig, refs=("llm", "tts"))
@@ -252,7 +254,8 @@ def screen_tool(ctx, cfg: ScreenToolConfig):
                                endpoint_ms=tuple(cfg.endpoint_ms) if cfg.endpoint_ms else None, hold_unfinished=cfg.hold_unfinished,
                                asr_like=cfg.asr_like, seed=seed, rules=rules,
                                memory_ms=cfg.memory_ms, step_ms=cfg.step_ms, memory_frames=cfg.memory_frames,
-                               wait_for_ask=cfg.wait_for_ask, tick_ms=cfg.tick_ms, tick_tool=cfg.tick_tool)
+                               wait_for_ask=cfg.wait_for_ask, tick_ms=cfg.tick_ms, tick_tool=cfg.tick_tool,
+                               tick_wakes=tuple(cfg.tick_wakes))
     return Factory(make, audio_out=tts is not None)
 
 

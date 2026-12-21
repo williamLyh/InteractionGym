@@ -17,7 +17,10 @@
   (`perception="camera"`, `cua/adapters/juggle_eyes.py`: colour + aligned depth rendered at 60 fps with the D400's
   depth noise and 50 ms latency, colour blobs, a ballistic fit seeded by the hand's own throw); `perception="truth"` is
   the privileged upper bound. `skills=True` adds `catch(hand)` / `toss(hand, when="top")` as skills on that tracker
-  (not SDK primitives: the G1's SDK has none that catch).
+  (not SDK primitives: the G1's SDK has none that catch). Without them (`skills=False`, "B"), `toss`, `move_hand` and
+  `feed` take `at`, a time on the robot's clock its controller does them at, and `tool/cua` can add a `python` tool
+  (`python: {ms: ...}`, `cua/calc.py`); `agent/screen_tool` `tick_wakes` lets such a tool's answer wake a fixed-rate
+  agent at once.
 - **Robot world, setting A of [docs/WORLDSIM.md](docs/WORLDSIM.md)** (`interaction_gym.world`, bundles `robot_voice`,
   `robot_voice_vlm`, `robot_voice_ab`): an off-camera user voice-commands a robot arm at a table. `node/robot_world`
   runs a kinematic tabletop scene (pure Python, forkable), offers the skills as tools (`pick`, `place`, `put`,

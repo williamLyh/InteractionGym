@@ -224,16 +224,18 @@ class ScreenToolAgent:
     ``tick_ms`` (a fixed rate): once the caller has asked, the agent is woken every ``tick_ms`` of simulated time (or
     when its last round ends, if that is later) with the current readout and picture — the harness calls ``tick_tool``
     (an action that only looks, e.g. ``wait`` with ``ms: 0``) for it — and acts or replies ``SILENT``. It is not offered
-    ``tick_tool`` itself, and the results of its own calls do not wake it: they are in its history at the next tick."""
+    ``tick_tool`` itself, and the results of its own calls do not wake it: they are in its history at the next tick —
+    except those of ``tick_wakes`` (tools it asks something of, e.g. ``python``: it goes on thinking with the answer)."""
 
     def __init__(self, spec: AgentSpec, llm, llm_ms: int | str = 800, look_ms: int = 1000, max_rounds: int = 12, tts=None,
                  voice: str = "aiden", language: str = "English", screen: str = SCREEN, wps: float = 2.8, keep_results: int | None = None,
                  max_frames: int = 6, quiet: bool = False, early: bool = False, early_words: int = 3, early_ms: int = 400,
                  endpoint_ms: tuple | None = None, asr_like: bool = False, seed: int = 0, hold_unfinished: bool = False,
                  rules: str = RULES, memory_ms: int | None = None, step_ms: int = 5000, memory_frames: int | None = None,
-                 wait_for_ask: bool = False, tick_ms: int | None = None, tick_tool: str = "wait"):
+                 wait_for_ask: bool = False, tick_ms: int | None = None, tick_tool: str = "wait", tick_wakes: tuple = ()):
         self.rules = rules
         self.tick_ms, self.tick_tool, self.next_tick, self.ticking = tick_ms, tick_tool, 0, None
+        self.tick_wakes = tuple(tick_wakes)
         self.wait_for_ask, self.asked = wait_for_ask, False  # (no glances before the caller's first words)
         self.memory_ms, self.step_ms, self.memory_frames = memory_ms, step_ms, memory_frames
         self.pictures = Pictures(llm)
@@ -312,7 +314,8 @@ class ScreenToolAgent:
             elif isinstance(f.data, ToolResult) and f.data.id in self.pending:
                 self.msgs.append({"role": "tool", "tool_call_id": f.data.id, "content": f.data.content, "_t": t})
                 self.pending.discard(f.data.id)
-                results = results or True
+                wakes = self.tick_ms and f.data.name in self.tick_wakes
+                results = results if results in ("tick", "wake") else "wake" if wakes else True
         if self.early and self.heard and not self.pending and t >= self.ready_t:
             return out + await self._early(t, results)
         if self.pending or self.heard or t < self.ready_t:  # finish the tool round and the last round, and let the user finish talking, first
@@ -320,6 +323,8 @@ class ScreenToolAgent:
         if self.tick_ms and self.asked and not self.inbox:
             if results == "tick":
                 kind = "tick"
+            elif results == "wake" and self.rounds < self.max_rounds:  # (an answer it asked for: on with it, at once)
+                kind = "results"
             else:
                 if self.ticking is None and t >= self.next_tick:  # (time to look: the harness asks for the readout)
                     self.n += 1
@@ -335,7 +340,7 @@ class ScreenToolAgent:
             if self.hold_unfinished:
                 self.msgs[-1] = {"role": "user", "content": self.msgs[-1]["content"] + "\n\n" + HOLD}
             self.inbox, self.rounds, kind = [], 0, "reply"
-        elif kind == "tick":
+        elif kind in ("tick", "results"):
             pass
         elif results and self.rounds < self.max_rounds:
             kind = "results"
@@ -352,13 +357,14 @@ class ScreenToolAgent:
         self.seen_t = self.frame_t
         shown = [ft for ft, _ in frames]
         text = speakable(r["content"] or "")
-        if kind in ("glance", "tick") and (re.search(rf"\b{SILENT}\b", text, re.I) or not text) and not r["tool_calls"]:
+        ticked = kind == "tick" or (self.tick_ms and kind == "results")
+        if (kind == "glance" or ticked) and (re.search(rf"\b{SILENT}\b", text, re.I) or not text) and not r["tool_calls"]:
             took = round((time.monotonic() - t0) * 1000)
             self.ready_t = t + (took if self.llm_ms == "measured" else self.llm_ms)
             self.trace.append({"t": t, "kind": kind, "frame_t": self.frame_t, "frames": shown, "said": None, "calls": [], "ms": took,
                                **({"usage": r["usage"]} if r.get("usage") else {})})
             return out
-        if kind == "tick":
+        if ticked:
             text = re.sub(rf"\b{SILENT}\b", "", text, flags=re.I).strip()
         if kind == "glance":
             text = re.sub(rf"\b{SILENT}\b", "", text, flags=re.I).strip()

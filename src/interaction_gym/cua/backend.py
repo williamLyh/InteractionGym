@@ -73,11 +73,14 @@ class CUABackend(ToolBackend):
     ``clock``: ``"lockstep"`` (the machine runs as long as the simulated time, see the module docstring) or ``"free"``
     (it runs in real time, whatever the episode's clock says). ``check_ms``: check at most this often in simulated time
     (an action within it leaves the check for the next refresh): checks need the machine running, so with actions every
-    few hundred ms a check per action would run the machine well ahead of the simulated time."""
+    few hundred ms a check per action would run the machine well ahead of the simulated time. ``python``: also offer a
+    ``python`` tool (``cua.calc``) with ``{"ms": "measured" | n, "timeout_s": s}``: each run takes as long as it really
+    took, or n ms (0 in data mode, where the world waits for the agent's thinking); it never touches the machine."""
 
     def __init__(self, adapter: CUAEnv, text: bool = True, check_every: int = 1, max_text: int = 6000, clock: str = "free",
-                 check_ms: int | None = None, recheck_ms: int | None = None, live_check: bool = True):
+                 check_ms: int | None = None, recheck_ms: int | None = None, live_check: bool = True, python: dict | None = None):
         assert clock in ("free", "lockstep"), clock
+        self.python = python
         self.live_check = live_check  # False: no checks during the call (a caller with ScreenEyes needs none), the final one only
         self.machines = list(adapter) if isinstance(adapter, (list, tuple)) else [adapter]
         self.free = list(self.machines)
@@ -89,7 +92,10 @@ class CUABackend(ToolBackend):
         self.description = f"The caller's {adapter.device}"
 
     def tools(self, caller="agent"):
-        return self.adapter.tools() if caller == "agent" else []
+        if caller != "agent":
+            return []
+        from .calc import SPEC
+        return self.adapter.tools() + ([SPEC] if self.python is not None else [])
 
     def instructions(self, caller="agent"):
         return INSTRUCTIONS.format(device=self.adapter.device, actions=self.adapter.instructions_text).strip()
@@ -154,6 +160,11 @@ class CUABackend(ToolBackend):
 
     async def call(self, st: dict, caller: str, call: ToolCall) -> ToolResult:
         h = st["h"]
+        if self.python is not None and call.name == "python":
+            from . import calc
+            out, failed, took = await asyncio.to_thread(calc.run, str(call.arguments.get("code", "")), self.python.get("timeout_s", 5.0))
+            ms = self.python.get("ms", "measured")
+            return ToolResult(call.id, call.name, out, error=failed, ms=took if ms == "measured" else float(ms))
         lock = self.clock_mode == "lockstep"
         ahead = await h.run(self._catch_up, st) if lock else h.machine_ms() - st["t"]
         t0 = time.monotonic()
