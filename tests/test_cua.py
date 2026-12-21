@@ -953,3 +953,26 @@ def test_tick_caller_records_the_planned_ask_it_says(tmp_path, monkeypatch):
     (ask,) = m["cua"]["asks"]
     assert ask["plan"] == "working" and not ask.get("own_words") and "+scripted" not in ask["how"]
     assert m["cua"]["corrections"] == []  # (the planned ask is not a correction)
+
+
+def test_cuttlefish_actions_and_checkers_on_a_fake_phone():
+    from interaction_gym.cua.adapters import cuttlefish as cf
+    env = cf.Cuttlefish(work="/tmp/cf_test")
+    env.size = (720, 1348)
+    assert env._command("click", {"x": 500, "y": 500}) == "input tap 360 674"
+    assert env._command("type", {"text": "it's 5 pm"}) == "input text 'it'\\''s%s5%spm'"
+    assert env._command("key", {"name": "Back"}) == "input keyevent 4"
+    assert "com.android.deskclock" in env._command("open_app", {"name": "Clock"})
+    assert env._command("open_app", {"name": "Nowhere"}) is None
+    spec = env.load("contacts/add")
+    assert spec.instruction == "Add a contact named Maya Lindqvist with the phone number 555-0142."
+    shell = {"content query --uri content://com.android.contacts/data/phones --projection display_name:data1":
+             "Row: 0 display_name=Maya Lindqvist, data1=(555) 014-2\n"}
+    assert cf._check_contact(shell.get, spec.config) == 1.0
+    assert cf._check_contact(shell.get, spec.variant({("name",): "Maya Lindgren"}).config) == 0.0
+    ev = {"date +%z": "+0100\n", "content query --uri content://com.android.calendar/events --projection title:dtstart:deleted":
+          "Row: 0 title=Dentist, dtstart=1798034400000, deleted=0\n"}  # 2026-12-23 14:00 UTC = 15:00 at +0100
+    cfg = env.load("calendar/event").config
+    assert cf._check_event(ev.get, cfg) == 1.0
+    assert cf._check_event(ev.get, dict(cfg, time="14:00")) == 0.0
+    assert cf._check_timeout({"settings get system screen_off_timeout": "300000\n"}.get, {"minutes": 5}) == 1.0
