@@ -227,6 +227,25 @@ Oracle on the G1, seeds 0-7, the world paused (no delay per decision):
 | camera, 50 ms | skills | 8/8 | 7/8 | 5/8 |
 | camera, 100 ms | skills | 8/8 | 5/8 | 1/8 |
 
+**A wider view (`view="tripod"`).** The head camera cannot be widened honestly: to see the hands (~50° below
+the camera) and the tops of the arcs (~50° above, they rise past the head) it would need ~100° of vertical field, and
+the G1 has no neck to aim it. So the robot can instead see through a RealSense D455 on a tripod (1.7 m high, 1.4 m in
+front, off to the right; global-shutter colour 640x360 at 90 fps, 90°x59.7°, baseline 95 mm): every arc, both hands
+and the feeder ≥ 11° inside its frame, 1.2-1.6 m away; the tracker sees whole flights (< 2 cm off). Same G1 arms (the
+Pandas would need 3.5x their joint speed). Oracle, seeds 0-7:
+
+| tripod, latency | how | two | three | three fast |
+|---|---|---|---|---|
+| 17 ms | moves | 7/8 | 8/8 | 6/8 |
+| 50 ms | moves | 8/8 | 8/8 | 6/8 |
+| 100 ms | moves | 8/8 | 3/8 | 1/8 |
+| 17 ms | skills | 8/8 | 8/8 | 8/8 |
+| 50 ms | skills | 8/8 | 7/8 | 6/8 |
+| 100 ms | skills | 8/8 | 7/8 | 1/8 |
+
+Videos (seed 1, three balls; 17 / 50 / 100 ms stacked): `runs/juggle_g1_latency/{head,tripod}_{skills,moves}_*.mp4`
+(the head files without the prefix).
+
 Camera (50 ms) with skills, simulated time per decision: 0.05 s 8/8, 7/8, 5/8; 0.1 s 8/8, 7/8, 2/8; 0.2 s 8/8, 3/8, 0/8;
 0.3 s 8/8, 0/8, 0/8. Two balls with skills need no timing from the agent: a blind script that only re-arms both hands
 on a timer does 8/8 (three balls: 4/8 with the feed at 1.5 s, 0/8 at 1.0 s) — so two balls with skills test

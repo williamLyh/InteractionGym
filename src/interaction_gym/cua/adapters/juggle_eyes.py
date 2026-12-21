@@ -5,27 +5,31 @@ Nothing here reads the simulator's state of the balls. The tracker reads only re
 joints (where its cups are: forward kinematics) and its own commands (when a hand threw, at what velocity its cup
 was moving; when it fed the third ball from the fixed feeder). A ball's identity is its colour.
 
-The camera is the G1's head RealSense D435i (on the Panda pair: the fixed front camera), as it streams:
+Two cameras (``SENSORS``), as they stream, depth aligned to colour (librealsense's ``align``), depth noise the D400
+series' RMS error z² · subpixel / (focal · baseline) (subpixel 0.08, the depth imager's focal length at 848 px across
+its 87°):
 
-- colour 424x240 at 60 fps, the sensor's full 69°x42° field (every colour mode below 1920x1080 runs at 60 fps),
-  with depth aligned to it (librealsense's ``align``);
-- depth noise as the D400 series' RMS error, z² · subpixel / (focal · baseline): subpixel 0.08, baseline 50 mm,
-  the depth imager's focal length at 848 px across its 87° (~0.7 mm at the hands, 0.45 m away);
+- ``d435i``: the G1's head RealSense D435i as mounted — colour 424x240 at 60 fps over its 69°x42° (every colour mode
+  below 1920x1080 runs at 60 fps), baseline 50 mm (~0.7 mm of depth noise at the hands, 0.45 m away);
+- ``d455``: a RealSense D455 on a tripod — global-shutter colour 640x360 at 90 fps (90 fps for 640x360 and below),
+  90°x65° at 16:10, 59.7° high at 16:9, baseline 95 mm (~3.7 mm of depth noise at 1.4 m; minimum depth 0.4 m);
 - a frame reaches the tracker ``latency_s`` after it was taken (default 50 ms: at least one frame time, 17 ms, from
   the camera itself; ~100 ms measured end to end for aligned 1280x720 depth on a desktop);
 - not modelled: rolling-shutter skew and motion blur (a ball at 3 m/s moves ~1.5 cm in a 5 ms exposure), depth holes.
 
-The stock mount looks 47.6° down: it sees the hands, and a ball only for the first ~0.04 s after a throw and the last
-~0.05 s before the catch (its arc goes above the camera). So a ball in the air is predicted from the hand's own throw
-(the cup's velocity at the release) and corrected by what the camera sees of it — as a juggler does by feel.
+The head camera's stock mount looks 47.6° down: it sees the hands, and a ball only for the first ~0.04 s after a throw
+and the last ~0.05 s before the catch (its arc goes above the camera); the tripod sees whole arcs. A ball in the air
+is predicted from the hand's own throw (the cup's velocity at the release) and corrected by what the camera sees of it.
 """
 
 from __future__ import annotations
 
 import math
 
-SUBPIXEL, BASELINE = 0.08, 0.050  # D400 depth RMS error model (Intel's tuning guide)
+SUBPIXEL = 0.08  # D400 depth RMS error model (Intel's tuning guide)
 F_DEPTH = 848 / (2 * math.tan(math.radians(87) / 2))  # the depth imager's focal length (px) at 848 px wide
+SENSORS = {"d435i": {"size": (424, 240), "fps": 60.0, "baseline": 0.050},
+           "d455": {"size": (640, 360), "fps": 90.0, "baseline": 0.095}}
 SIGMA_OBS = 0.006  # what a detection's centre is trusted to (m): the centroid on a few dozen pixels, the depth
 SIGMA_REL_P, SIGMA_REL_V = 0.01, 0.15  # a throw's prior: the ball at the cup at the release (m), at the cup's velocity
 # give or take the contact's own error (m/s; a toss leaves the cup within ~5% of the cup's ~3 m/s)
@@ -63,8 +67,9 @@ class Eyes:
     """The head camera's frames and the tracker on them. ``step()`` after each physics step takes a frame when one is
     due and hands the tracker the frames whose latency has passed."""
 
-    def __init__(self, w, camera: str, size=(424, 240), fps=60.0, latency_s=0.05, seed=0, ball_r=0.034, g=9.81, seat=0.04):
+    def __init__(self, w, camera: str, sensor: str = "d435i", latency_s=0.05, seed=0, ball_r=0.034, g=9.81, seat=0.04):
         np = w.np
+        size, fps, self.baseline = SENSORS[sensor]["size"], SENSORS[sensor]["fps"], SENSORS[sensor]["baseline"]
         self.seat = seat  # a ball's centre above its cup's floor, sitting in the funnel
         self.w, self.np, self.camera, self.size = w, np, camera, size
         self.dt, self.latency, self.ball_r, self.g = 1.0 / fps, latency_s, ball_r, g
@@ -117,7 +122,7 @@ class Eyes:
             if len(us) < MIN_PX:
                 continue
             z = depth[vs, us].astype(np.float64)
-            z = z + self.rng.normal(0.0, 1.0, z.shape) * z * z * SUBPIXEL / (F_DEPTH * BASELINE)
+            z = z + self.rng.normal(0.0, 1.0, z.shape) * z * z * SUBPIXEL / (F_DEPTH * self.baseline)
             zs = float(np.median(z))
             z = z[np.abs(z - zs) < 2 * self.ball_r]  # (pixels of the ball, not past its edge)
             if len(z) < MIN_PX:

@@ -124,9 +124,11 @@ def test_the_robot_knows_the_balls_only_from_its_camera():
 
 
 @g1
-def test_the_camera_tracker_follows_the_balls():
+@pytest.mark.parametrize("view,tol", [("head", 0.04), ("tripod", 0.02)])
+def test_the_camera_tracker_follows_the_balls(view, tol):
+    """The head camera sees a flight only at its ends (predicted between); the tripod sees all of it."""
     import numpy as np
-    env = JuggleEnv(robot="g1", model_dir=G1_DIR)
+    env = JuggleEnv(robot="g1", model_dir=G1_DIR, view=view)
     spec = env.load("juggle_two", 0)
     h = env.open([spec], 0)
     h.pause()
@@ -144,7 +146,7 @@ def test_the_camera_tracker_follows_the_balls():
         k = h.seen.tracks["red"]
         if k.where == "air" and h.state["red"]["at"] == "air" and h.ball("red")[0][2] > env.body.catch["left"][2] + 0.1:
             errs.append(float(np.linalg.norm(h.seen.path(k, h.t)[0] - h.ball("red")[0])))
-    assert errs and max(errs) < 0.04  # (predicted through the part of the arc the camera cannot see)
+    assert errs and max(errs) < tol
     assert "Ball red" in h.state_text("camera") or h.seen.tracks["red"].where == "left"
     env.close(h)
 

@@ -116,11 +116,19 @@ def instructions(b) -> str:
              ly1=b.y_reach["left"][1], v=V_MAX)
 
 
-CAMERA = (
-    " What the readout says of the balls is the robot's own estimate from its head camera's colour and depth frames "
-    "(60 a second, each reaching it about 0.05 s late): the camera looks down at the hands, so a ball is in view only "
-    "just after a throw and just before a catch; in between, its position is predicted from the throw. The catch count "
-    "is the robot's own count too.")
+CAMERA = {
+    "head": (" What the readout says of the balls is the robot's own estimate from its head camera's colour and depth "
+             "frames (60 a second, each reaching it about 0.05 s late): the camera looks down at the hands, so a ball is "
+             "in view only just after a throw and just before a catch; in between, its position is predicted from the "
+             "throw. The catch count is the robot's own count too."),
+    "tripod": (" What the readout says of the balls is the robot's own estimate from the tripod camera's colour and "
+               "depth frames (90 a second, each reaching it about 0.05 s late), which see the whole pattern. The catch "
+               "count is the robot's own count too."),
+}
+CAMERA["front"] = CAMERA["tripod"].replace("the tripod camera's", "the front camera's").replace("90 a second", "60 a second")
+VIEW_TEXT = {"tripod": "what a RealSense camera on a tripod in front of the robot, off to its right and above, sees "
+                       "(the whole pattern)"}
+SENSOR_OF = {"head": "d435i", "tripod": "d455"}  # the camera each view is (anything else: a D435i's model)
 SKILLS = (
     " The robot's computer also runs two skills, on that camera tracker, without you (every 10 ms): catch(hand) "
     "makes that hand catch on its own from then on (its cup goes to where the tracker predicts the next ball coming "
@@ -349,7 +357,10 @@ G1 = Body(
     # the arm joints' speed: 14.3 rad/s (shoulders, elbow, wrist roll; Unitree's G1 sheet, its lowest), 15.3 (wrist
     # pitch and yaw, W4010 motors; unitree_rl_lab) — the G1's own, ~6x a Panda's: fast enough to juggle unaided
     (14.3, 14.3, 14.3, 14.3, 14.3, 15.3, 15.3), "head", ("front", "head"),
-    {"front": ((1.35, 0.0, 1.25), (0.2, 0, 1.15), 55), "side": ((1.1, -1.2, 1.45), (0.25, 0, 1.15), 50)},
+    {"front": ((1.35, 0.0, 1.25), (0.2, 0, 1.15), 55), "side": ((1.1, -1.2, 1.45), (0.25, 0, 1.15), 50),
+     # a D455 on a tripod 1.7 m high, 1.4 m away, off to the right: every arc, both hands and the feeder ≥ 11° inside
+     # its 90° x 59.7° (16:9) colour frame, 1.2-1.6 m away
+     "tripod": ((1.35, -0.6, 1.75), (0.27, 0.0, 1.22), 59.7)},
     "IG_G1_DIR", "g1.xml", _g1_xml, size=(640, 360), stroke_up=0.5,
     # (its arms come back from a throw more slowly than the Pandas': the elbow is at its speed limit; a longer margin
     # for the way back, and with three balls a longer flight so the carry and the throw still fit)
@@ -526,7 +537,7 @@ class _Truth:
 
 class _World(_Machine):
     def __init__(self, body: Body, model_dir: Path, spec: TaskSpec, seed: int, record: bool, perception: str = "camera",
-                 latency_s: float = 0.05):
+                 latency_s: float = 0.05, view: str | None = None):
         import mujoco
         import numpy as np
         self.mj, self.np, self.body = mujoco, np, body
@@ -565,7 +576,8 @@ class _World(_Machine):
             self.seen = _Truth(self)
         else:
             from .juggle_eyes import Eyes
-            self.seen = Eyes(self, body.camera, latency_s=latency_s, seed=seed, ball_r=BALL_R, g=G,
+            view = view or body.camera
+            self.seen = Eyes(self, view, SENSOR_OF.get(view, "d435i"), latency_s=latency_s, seed=seed, ball_r=BALL_R, g=G,
                              seat=BALL_R * math.sqrt(2) - CUP_B)  # (on the funnel's 45° wall)
             for c, s in self.state.items():
                 if s["at"] == "feeder":
@@ -767,16 +779,23 @@ class JuggleEnv(CUAEnv):
 
     @property
     def instructions_text(self):
-        return instructions(self.body) + (CAMERA if self.perception == "camera" else "") + (SKILLS if self.skills else "")
+        text = instructions(self.body)
+        if self.view in VIEW_TEXT:
+            text = text.replace(f"The picture is {self.body.view}.", f"The picture is {VIEW_TEXT[self.view]}.")
+        return text + (CAMERA.get(self.view, CAMERA["tripod"]) if self.perception == "camera" else "") + (SKILLS if self.skills else "")
     coords = "metres"
 
     def __init__(self, robot: str = "g1", model_dir: str | None = None, panda_dir: str | None = None, perception: str = "camera",
-                 record_dir: str | None = None, camera: str | None = None, skills: bool = False, eye_latency_ms: float = 50.0):
+                 record_dir: str | None = None, camera: str | None = None, skills: bool = False, eye_latency_ms: float = 50.0,
+                 view: str | None = None):
         if perception not in ("camera", "truth", "none"):
             raise ValueError(f"juggle: perception {perception!r}: camera, truth (privileged) or none")
         self.body, self.skills, self.eye_latency = BODIES[robot], skills, eye_latency_ms / 1000
         self.dir = Path(model_dir or (panda_dir if robot == "panda" else None) or os.environ.get(self.body.model_env, ""))
-        self.perception, self.record_dir, self.camera = perception, record_dir, camera or self.body.camera
+        # view: the camera the robot sees through (its tracker, the agent's picture): the body's own (the G1: "head"),
+        # or "tripod" (the G1: an external D455 that sees the whole pattern)
+        self.view = view or self.body.camera
+        self.perception, self.record_dir, self.camera = perception, record_dir, camera or self.view
 
     def task_ids(self):
         return list(TASKS)
@@ -793,8 +812,10 @@ class JuggleEnv(CUAEnv):
         b = self.body
         if not (self.dir / b.model_file).exists():
             raise RuntimeError(f"juggle: no {b.name} model in {str(self.dir)!r} (set {b.model_env} or model_dir)")
+        if self.view not in b.views and self.view != b.camera:
+            raise ValueError(f"juggle: no view {self.view!r} on the {b.name}")
         return _World(b, self.dir, specs[0], seed, record=bool(self.record_dir), perception=self.perception,
-                      latency_s=self.eye_latency)
+                      latency_s=self.eye_latency, view=self.view)
 
     def tools(self):
         num, hand = {"type": "number"}, {"type": "string", "enum": list(HANDS)}
@@ -886,7 +907,7 @@ class JuggleEnv(CUAEnv):
                 import json
                 d = Path(self.record_dir)
                 d.mkdir(parents=True, exist_ok=True)
-                h.video(d / f"{h.name}.mp4", cameras=self.body.video)
+                h.video(d / f"{h.name}.mp4", cameras=self.body.video if self.view == self.body.camera else (self.view, "front"))
                 (d / f"{h.name}.json").write_text(json.dumps({"log": h.log, "catches": h.catches, "dropped": h.dropped,
                                                               "done_at": h.done_at, "t_end": round(h.t, 3)}, indent=1))
         finally:
