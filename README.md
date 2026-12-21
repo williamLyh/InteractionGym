@@ -9,8 +9,36 @@ InteractionGym is a set of closed-loop environments for **training and evaluatin
 
 Status: research code, version 0.1.0; APIs may still change. **Project page, demo and example episodes:** https://yinhongliu.com/InteractionGym/ (source in [demo/](demo/))
 
+## Demos: an agent that talks and acts at once
+
+A simulated caller talks to an assistant while the assistant works a machine they both see: a computer, a phone, a robot, a game. The caller watches the shared screen, adds requests mid-task, corrects slips it sees, and hangs up when it is done; the task's own checker decides success. All four are closed-loop calls with Qwen4-35B-A3B on both sides (the assistant with vision and tools, the caller with eyes on the screen), run in simulated time on Isambard-AI. Each preview is sped up; click it for the full call (MP4; the CUA and phone calls have sound). The environments behind them (the `cua` adapters) are on development branches and land in `main` with the next release.
+
+<table>
+<tr>
+<td width="50%" valign="top">
+<a href="docs/media/demos/cua.mp4"><img src="docs/media/demos/cua.gif" alt="Computer use: an OSWorld session call" width="100%"></a>
+<b>Computer use (CUA)</b> · OSWorld Ubuntu VM. "Move this Calc sheet into a Writer table", then a receipt photo to PDF, renamed mid-call (receipt.pdf → receipt_v2.pdf); the caller sees the doubled name in the save box and the ODF format, and talks it through. Checker pass, 138 s, 85 tool calls; the VM is paused while the models think.
+</td>
+<td width="50%" valign="top">
+<a href="docs/media/demos/phone.mp4"><img src="docs/media/demos/phone.gif" alt="Phone use: an Android session call" width="100%"></a>
+<b>Phone use</b> · Android 17 (AOSP Cuttlefish) under QEMU, paused with its clock. The caller withholds the name until asked, spots a doubled phone number on the screen and has it fixed, then asks for an alarm and changes 6:45 to 6:15. Checker pass, 108 s; the glowing dot is the assistant's touch.
+</td>
+</tr>
+<tr>
+<td width="50%" valign="top">
+<a href="docs/media/demos/rua.mp4"><img src="docs/media/demos/rua.gif" alt="Robot use: a humanoid juggling three balls" width="100%"></a>
+<b>Robot use (RUA)</b> · A Unitree G1 juggles a three-ball cascade in MuJoCo. Qwen4 sees a camera picture and a readout every 100 ms of simulated time and arms, throws and feeds with its hands' skills; the world waits while it thinks. 15+ catches: done.
+</td>
+<td width="50%" valign="top">
+<a href="docs/media/demos/game.mp4"><img src="docs/media/demos/game.gif" alt="Game play: Tyrian with a caller shouting tips" width="100%"></a>
+<b>Game play</b> · Tyrian (OpenTyrian, stepped frame by frame). "Get me 1500 points": the assistant flies on a 200 ms decision chunk while the caller, watching like a friend on the couch, shouts tips ("Go left!", "Grab that!"). Score met; the caller says thanks and hangs up.
+</td>
+</tr>
+</table>
+
 ## News
 
+- **2026-12-21.** [Demos](#demos-an-agent-that-talks-and-acts-at-once) of an assistant that talks and acts at once, with Qwen4-35B-A3B as assistant and simulated caller: computer use (OSWorld VM), phone use (a rootless Android 17 Cuttlefish phone, paused with its clock under QEMU), robot use (a Unitree G1 juggling three balls in MuJoCo) and game play (Tyrian, with the caller shouting tips). The machine is held in lockstep with simulated time (at most ~7 s ahead over a call). The replay page is in English, with fixed screen : call shares (computer 6 : 4, phone 5 : 5) and a glowing touch point on phones. The environments (`cua` adapters) are on development branches and land in `main` with the next release.
 - **2026-11-23.** [vllm-project/vllm-omni#10788](https://github.com/vllm-project/vllm-omni/pull/10788) is merged: MiniCPM-o 4.5 opts into input-clocked sessions on vLLM-Omni `main` ([`7d0f18e7f`](https://github.com/vllm-project/vllm-omni/commit/7d0f18e7f)), so a stock `main` server now runs lockstep MiniCPM-o sessions. The patch is rebuilt on that base ([patches/vllm-omni/](patches/vllm-omni/README.md): main at `02895a0b2`, three parts left: token trace, Qwen3-Omni opt-in, Thinker-only sessions).
 - **2026-11-19.** [vllm-project/vllm-omni#8485](https://github.com/vllm-project/vllm-omni/pull/8485) is merged: input-clocked (lockstep) duplex sessions, the server-side protocol InteractionGym's virtual-time simulation is built on, are now part of vLLM-Omni `main` ([`5363d0b5a`](https://github.com/vllm-project/vllm-omni/commit/5363d0b5a3378dffb7f095c6c9e2970bfeef2919)). Upstream has the protocol, not yet the models: no shipped model opts in, and the token trace and the Thinker-only path are still ours, so the [install below](#agent-server-vllm-omni--our-patch-required-for-full-duplex-agents) keeps the patch until a release contains #8485 and the opt-ins are upstream too (the next PRs).
 - **2026-10-13.** [vllm-project/vllm-omni#8638](https://github.com/vllm-project/vllm-omni/pull/8638) is merged (MiniCPM-o's per-session audio feature extractor, in vllm-omni 0.32.0 and later).
