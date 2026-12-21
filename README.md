@@ -32,7 +32,7 @@ In these four calls, Qwen4-35B-A3B plays both the assistant and a simulated call
 </td>
 <td width="50%" valign="top">
 <a href="docs/media/demos/game.mp4"><img src="docs/media/demos/game.gif" alt="Game play: Tyrian with a caller shouting tips" width="100%"></a>
-<b>Game play</b> · The caller asks for 1,500 points and shouts tips as the assistant flies. The assistant acts every 200 ms. When the score reaches the target, the caller signs off. OpenTyrian · frame-by-frame simulation.
+<b>Game play</b> · The caller asks for 1,500 points and now and then shouts a tip ("Grab that power-up!", "Shoot the big one!"), which the assistant follows. The assistant looks and acts every 200 ms of game time. Shot down at 1,090 points, it tells the caller, and the call ends. OpenTyrian · frame-by-frame simulation.
 </td>
 </tr>
 </table>
