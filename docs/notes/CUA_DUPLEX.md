@@ -261,8 +261,28 @@ primitives, juggle_two completed 7/10 at 0-300 ms per round and 0/2 at its real 
 output: `catch` for both hands, then `toss(right, top)`, `toss(left, top)`, `wait(500)` over and over — no coordinates,
 the same thing the blind timer does.
 
-Not yet: Qwen4 on the camera perception (three balls), the caller saying "now!" at the release (a sound cue), and a
-moving thrower.
+**Qwen4 on the tripod camera, three balls (job 9736653, 18 min, 0.3 GPU-h; 4 seeds per cell;
+`skills_strategy.txt`; runs in `runs/juggle_q4_tripod/`).** Next to the rule policy on the same camera and skills
+(8 seeds), simulated time per decision:
+
+| per decision | rule policy | Qwen4 (thinking) | Qwen4 catches |
+|---|---|---|---|
+| 0 (world waits) | 7/8 | 0/4 | 4, 1, 1, 0 |
+| 50 ms | 8/8 | 0/4 | 3, 2, 0, 2 |
+| 100 ms | 8/8 | 0/4 | 1, 3, 2, 1 |
+| 200 ms | 2/8 | 0/4 | 3, 0, 0, 0 |
+| 300 ms | 0/8 | 0/4 | 1, 0, 0, 1 |
+| real (thinking, ~2-5 s a round) | 0/8 at 1 s and 3 s | 0/4 | 0 |
+| real, no thinking (~1 s a round) | - | 0/4 | 0 |
+| moving the hands itself, world waits | - | 0/4 | 0 |
+
+Up to 100 ms the rule policy juggles and Qwen4 does not: its own decisions break the pattern. It calls `wait(300-600)`
+between arming the two hands, so a ball lands on a cup still holding one; and it feeds the third ball right at the
+start, before two are going. Its best run got all three balls up (4 catches) and then stopped re-arming. From 200-300 ms
+on, even the rule policy fails: there the limit is the time per decision. At its real speed both fail before the
+first exchange.
+
+Not yet: the caller saying "now!" at the release (a sound cue), and a moving thrower.
 
 ## Gotchas
 
