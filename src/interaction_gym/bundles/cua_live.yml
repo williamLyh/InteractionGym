@@ -47,13 +47,21 @@
       plugin: backend/clone_fallback
       config: {clone: clone_tts, plain: tts, voice: null}
 
+    - id: caller_tts  # the caller's own pace on top (``--caller-rate``): its first turn ...
+      plugin: backend/tempo
+      config: {tts: fast_tts, rate: 1.0}
+
+    - id: caller_clone  # ... and every cloned turn after it (CosyVoice clones at its own, slower pace)
+      plugin: backend/tempo
+      config: {tts: clone, rate: 1.0}
+
     - id: user
       plugin: role/cua_caller
       config:
         llm: user_llm
         see: true
         spoken_first: true
-        voice: {tts: fast_tts, clone: clone}
+        voice: {tts: caller_tts, clone: caller_clone}
         listener: listener_llm
         listener_params: {temperature: 0.0, max_tokens: 1000}
         timing: {response_delay: true, nudge_after_ms: 15000}

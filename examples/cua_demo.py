@@ -84,7 +84,7 @@ def settings(a) -> list[str]:
               "user.quiet_ms": round(a.idle_end_s * 1000) if a.idle_end_s else None})
     if a.voices:  # IG's caller: a persona's preset voice for the first turn, every later turn cloned from it, a content-aware
         # reply gap, the persona's surroundings and events, backchannels decided by the LLM
-        s.update({"user.voice": {"tts": "fast_tts", "clone": "clone"}, "user.timing": {"response_delay": True, "nudge_after_ms": 15000},
+        s.update({"user.voice": {"tts": "caller_tts", "clone": "caller_clone"}, "caller_tts.rate": a.caller_rate, "caller_clone.rate": a.caller_rate, "user.timing": {"response_delay": True, "nudge_after_ms": 15000},
                   "user.behaviors": "persona" if a.noise_per_min is None and a.aside_per_min is None
                   else {"noise_per_min": a.noise_per_min or 0.0, "aside_per_min": a.aside_per_min or 0.0},
                   "user.listener_params": {"temperature": 0.0, "max_tokens": 1000} if a.user_effort else None,
@@ -108,6 +108,8 @@ def main(argv=None) -> int:
     ap.add_argument("--voices", action="store_true", help="IG's realistic caller (persona voice + clones, surroundings, backchannels) "
                     "and a steady assistant voice (IG_TTS_*, IG_CLONE_*)")
     ap.add_argument("--agent-voice", default="aiden")
+    ap.add_argument("--caller-rate", type=float, default=1.0, help="the caller alone this much faster again, its first turn and "
+                    "every cloned turn (on top of --speech-rate for the first; clones are not touched by --speech-rate)")
     ap.add_argument("--speech-rate", type=float, default=1.0, help="say every line this much faster (pitch kept), caller and assistant")
     ap.add_argument("--early", action="store_true", help="semantic endpointing: act (tools only, silent) on a request while the user still talks")
     ap.add_argument("--endpoint-ms", help="the agent speaks only this long after the user stops: 'mean,sd[,min]' ms (normal), e.g. 500,150,150")

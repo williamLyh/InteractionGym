@@ -126,8 +126,9 @@ def _frame(src: Path, dst_dir: Path, width: int | None = None) -> str:
 
 
 # the coordinate space of each environment's actions (pixels), where it differs from the stored frames'
+TOUCH = {"androidworld", "cuttlefish"}  # phones: a glowing touch point, not a mouse pointer
 SCREEN_PX = {"androidworld": (1080, 2400)}  # (OSWorld's actions are in the screenshots' pixels, or on a 0-1000 scale)
-POINT = {"click", "double_click", "right_click", "move", "long_press", "input_text", "scroll", "drag"}
+POINT = {"click", "double_click", "right_click", "move", "long_press", "input_text", "scroll", "drag", "swipe"}
 
 
 def _png_size(path: Path) -> tuple[int, int] | None:
@@ -158,7 +159,7 @@ def pointer_track(ep: dict, size: tuple[int, int]) -> list[dict]:
             a, name = c.get("arguments") or {}, c["name"]
             xy = None
             if name in POINT:
-                if name == "drag":
+                if name in ("drag", "swipe"):
                     xy = _xy(a, ("x2", "y2"))
                 elif "x" in a:
                     xy = _xy(a)
@@ -218,7 +219,7 @@ def episode_view(ep: dict, root: Path, media_dir: Path, note: str | None, speak:
             "fps": video.get("fps"), "stream": bool(video),
             "success": cua.get("success"), "clock": {"mode": clock.get("mode"), "max_ahead_ms": clock.get("max_ahead_ms")},
             "turns": turns, "calls": calls, "frames": frames, "cues": cues, "rounds": rounds,
-            "screen": list(size) if size else None, "touch": env_name == "androidworld", "pointer": pointer,
+            "screen": list(size) if size else None, "touch": env_name in TOUCH or (m.get("task") or {}).get("scenario", {}).get("cua", {}).get("device") == "phone", "pointer": pointer,
             "audio": audio_name, "audio_kind": audio["kind"], "peaks": audio["peaks"], "peak_ms": PEAK_MS}
 
 
@@ -237,7 +238,7 @@ def build(run: str | Path, speak: str = "say", only: list[str] | None = None, ti
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     data = json.dumps({"title": title or run.name, "episodes": views}, ensure_ascii=False).replace("</", "<\\/")
-    page = TEMPLATE.read_text().replace("__TITLE__", html.escape(title or "仿真回放")).replace("__DATA__", data)
+    page = TEMPLATE.read_text().replace("__TITLE__", html.escape(title or "Simulation replay")).replace("__DATA__", data)
     out = run / "player.html"
     out.write_text("<!doctype html>\n<meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n" + page)
     return out
