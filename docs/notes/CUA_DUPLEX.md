@@ -359,7 +359,10 @@ set beforehand happens. Two balls, planned ahead, up to 0.3 s.
 A toss is refused away from the hand's throw point (`THROW_TOL` 2.5 cm): from the catch point the stroke threw the ball
 ~1.5 m sideways, out of every cup's reach. Qwen4's first B run (job 9772455, cancelled after 9 min, 0.15 GPU-h) tossed
 from where the hands start in nearly every episode and lost the first ball, and read `at` as a delay; the prompts now
-say both. Its python arithmetic was right (the landing formula in code, each look).
+say both. Its python arithmetic was right (the landing formula in code, each look). The second (job 9773912, cancelled
+after 7 min) threw from the throw points but sent the left cup, still holding its ball, under the incoming one: the
+prompt's "send the cup under it at once" read as overriding "toss it first"; it now says a cup holds one ball and only
+an empty hand goes under one.
 
 Not yet: the caller saying "now!" at the release (a sound cue), and a moving thrower.
 
