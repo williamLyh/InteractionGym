@@ -35,7 +35,7 @@ from typing import Any, Callable
 from xml.etree import ElementTree
 
 from ...tools import ToolSpec
-from ..adapter import CUAEnv, Obs, TaskSpec, register
+from ..adapter import CUAEnv, Obs, Slot, TaskSpec, auto_slots, register
 
 IN_SESSION = r"""
 set -u
@@ -169,13 +169,15 @@ TASKS: dict[str, dict] = {
                        "setup": "pm grant com.android.calendar android.permission.READ_CALENDAR; pm grant com.android.calendar android.permission.WRITE_CALENDAR"},
     "clock/alarm": {"text": "Set an alarm for {time}.", "config": {"time": "06:45"}, "check": _check_alarm, "apps": ["clock"]},
     "settings/screen_timeout": {"text": "Change the screen timeout to {minutes} minutes.", "config": {"minutes": 5}, "check": _check_timeout,
-                                "apps": ["settings"], "setup": "settings put system screen_off_timeout 30000"},
+                                "apps": ["settings"], "setup": "settings put system screen_off_timeout 30000",
+                                "slots": {("minutes",): ("number", ["2", "10", "15", "30"], "a few")}},  # (Android's own choices)
     "settings/dark_theme": {"text": "Turn on the dark theme.", "config": {"on": True}, "check": _check_dark, "apps": ["settings"],
                             "setup": "cmd uimode night no"},
     "settings/auto_brightness": {"text": "Turn off adaptive brightness.", "config": {"on": False}, "check": _check_brightness_auto,
                                  "apps": ["settings"], "setup": "settings put system screen_brightness_mode 1"},
     "files/folder": {"text": "Make a new folder called {name} in Documents.", "config": {"name": "Receipts 2026"}, "check": _check_folder,
-                     "apps": ["files"], "setup": "mkdir -p /sdcard/Documents"},
+                     "apps": ["files"], "setup": "mkdir -p /sdcard/Documents",
+                     "slots": {("name",): ("file", ["Receipts 2025", "Invoices 2026", "Tax 2026"], "a name I'll give you")}},
 }
 
 
@@ -351,6 +353,15 @@ class Cuttlefish(CUAEnv):
     def load(self, task_id, seed=0):
         t = self.tasks[task_id]
         return TaskSpec(self.name, task_id, t["text"].format(**t["config"]), dict(t["config"]), meta={"apps": t.get("apps", [])})
+
+    def slots(self, spec):
+        """``auto_slots``, with a task's own slot kinds where the guess is wrong (a folder's name is not a person's) or
+        missed (a number of minutes)."""
+        own = self.tasks[spec.id].get("slots", {})
+        out = [s for s in auto_slots(spec) if tuple(s.path) not in own]
+        for path, (kind, alts, vague) in own.items():
+            out.append(Slot(path, str(spec.config[path[0]]), kind, list(alts), vague))
+        return out
 
     def instruction_for(self, spec, changes):
         return self.tasks[spec.id]["text"].format(**spec.config)
