@@ -17,8 +17,16 @@ The clock is ``catch``'s (``_Machine``): exact under ``pause`` / ``resume``, so 
 as the simulated time — frozen while the assistant thinks in IG's data mode, running in eval mode.
 
 Two bodies (``robot=``): ``g1`` (default), a Unitree G1 humanoid's upper body (MuJoCo Menagerie's model,
-``IG_G1_DIR``), its two arms the hands, the agent seeing through a camera on its head; ``panda``, two Franka Pandas
-side by side (``IG_PANDA_DIR``), seen from the front.
+``IG_G1_DIR``), its two arms the hands, the agent seeing through the RealSense D435i on its head as mounted (47.6°
+down); ``panda``, two Franka Pandas side by side (``IG_PANDA_DIR``), seen by a fixed camera in front.
+
+What the agent (and the robot's own skills) know of the balls (``perception``): ``"camera"`` (default), the robot's
+own estimates from its camera's colour and depth frames (``juggle_eyes``: rendered pixels, its joints, its own
+commands; never the simulator's state); ``"truth"``, the simulator's exact state (privileged: an upper bound, not a
+real robot); ``"none"``, only the hands. The Unitree SDK gives a G1's arms joint commands (``rt/arm_sdk``) and preset
+motions, nothing that catches; with ``skills=True`` the robot also runs two skills of our own on its computer, built
+on that camera tracker: ``catch(hand)`` (the cup to where the tracker predicts the next ball comes down) and
+``toss(hand, when="top")`` (a throw timed by the tracker's prediction of the incoming ball).
 
 Tasks: ``juggle_two`` (two balls, twelve catches), ``juggle_three`` (three, fifteen), ``juggle_three_fast`` (three
 on lower, quicker throws, fifteen). Coordinates: metres, x forward (the way both arms face), y to the left, z up.
@@ -108,13 +116,19 @@ def instructions(b) -> str:
              ly1=b.y_reach["left"][1], v=V_MAX)
 
 
-PRIMITIVES = (
-    " The robot also has two primitives of its own, which run at its control rate (every 10 ms) without you: "
-    "catch(hand) makes that hand catch on its own from then on (its cup goes under the next ball coming to it, and "
-    "takes a ball it caught to its throw point; move_hand on that hand stops it), and toss(hand, when=\"top\") arms a "
-    "throw that goes by itself once the ball is settled at the throw point and the ball coming to this hand is near "
-    "the top of its arc (or at once, with no ball coming). The readout says which hand catches on its own and which "
-    "toss is armed.")
+CAMERA = (
+    " What the readout says of the balls is the robot's own estimate from its head camera's colour and depth frames "
+    "(60 a second, each reaching it about 0.05 s late): the camera looks down at the hands, so a ball is in view only "
+    "just after a throw and just before a catch; in between, its position is predicted from the throw. The catch count "
+    "is the robot's own count too.")
+SKILLS = (
+    " The robot's computer also runs two skills, on that camera tracker, without you (every 10 ms): catch(hand) "
+    "makes that hand catch on its own from then on (its cup goes to where the tracker predicts the next ball coming "
+    "to it comes down, and takes a ball it caught to its throw point; move_hand on that hand stops it), and "
+    "toss(hand, when=\"top\") arms a throw that goes by itself once the tracker sees the ball settled at the throw "
+    "point and predicts the ball coming to this hand is near the top of its arc (or at once, with no ball in the "
+    "air). The readout says which hand catches on its own and which toss is armed. They are only as good as the "
+    "tracker: a ball it predicts wrong is missed.")
 
 
 def other(hand: str) -> str:
@@ -193,7 +207,7 @@ def _arm_xml(panda: Path, p: str) -> str:
 ASSETS = """<texture name="sky" type="skybox" builtin="gradient" rgb1=".62 .76 .92" rgb2=".95 .96 .97" width="512" height="512"/>
     <texture name="grid" type="2d" builtin="checker" rgb1=".62 .70 .56" rgb2=".58 .66 .52" width="512" height="512"/>
     <material name="grid" texture="grid" texrepeat="16 16" reflectance="0"/>
-    <material name="dark" rgba=".25 .25 .27 1"/><material name="cup" rgba=".85 .45 .15 1"/>"""
+    <material name="dark" rgba=".25 .25 .27 1"/><material name="cup" rgba=".80 .80 .82 1"/>"""
 CUP_CLASS = '<default class="cup"><geom solref=".004 1.5" solimp=".95 .99 .001" friction="1 .05 .01" condim="4"/></default>'
 
 
@@ -254,8 +268,8 @@ def _head_camera(name: str, pitch: float, fovy: float) -> str:
 def _g1_xml(body, g1: Path, balls: list[str], feeder: bool) -> str:
     """MuJoCo Menagerie's Unitree G1 (29 DoF) standing still, its base, legs and waist fixed, its arms driven
     kinematically (no damping, a heavy armature, no friction loss: they move as commanded and a ball does not push
-    them), a cup on the back of each hand, and two head cameras: ``ego``, the juggler's (level and 112° high, from the
-    hands to the top of the arcs: the stock mount looks 47.6° down), and ``ego_stock``, the stock RealSense colour camera (42° high) pitched 47.6° down at the hands."""
+    them), a cup on the back of each hand, and its head camera ``head``: the stock RealSense D435i's colour camera
+    (69°x42°) as mounted, pitched 47.6° down at the hands."""
     x = (g1 / "g1.xml").read_text()
     x = x.replace('meshdir="assets"', f'meshdir="{g1}/assets"')
     x = re.sub(r"<freejoint[^>]*/>", "", x)
@@ -266,7 +280,7 @@ def _g1_xml(body, g1: Path, balls: list[str], feeder: bool) -> str:
     for h in ("left", "right"):  # (the cup on a 6 cm stem on the back of the hand, its rim clear of the wrist: its axis up when the forearm points ahead)
         x = x.replace(f'mesh="{h}_rubber_hand"/>', f'mesh="{h}_rubber_hand"/>' + _cup_xml(0.035, "0.07 0 0.03", stem=(0.012, 0.0)).replace(
             'name="cup"', f'name="{h}_cup"'), 1)
-    x = x.replace('<body name="left_shoulder_pitch_link"', _head_camera("ego", *body.ego) + _head_camera("ego_stock", 0.8307767, 42)
+    x = x.replace('<body name="left_shoulder_pitch_link"', _head_camera("head", 0.8307767, 42)
                   + '<body name="left_shoulder_pitch_link"', 1)
     x = x.replace('<option integrator="implicitfast"/>', f'<option timestep="{DT}" gravity="0 0 -{G}" integrator="implicitfast"/>'
                   '<visual><global offwidth="1280" offheight="800"/><quality shadowsize="4096"/>'
@@ -297,7 +311,7 @@ class Body:
     model_env: str  # the environment variable with the model's directory
     model_file: str  # a file that must be in it
     xml: object = None  # (body, model dir, balls, feeder) -> MJCF
-    ego: tuple = ()  # the head camera: (pitch down, rad; fovy, °)
+    size: tuple = SIZE  # the agent's picture (px): the G1's is its colour camera's 16:9
     tasks: dict = None  # task id -> its config's values for this body (its arms' own timing)
     stroke_up: float = 0.12  # how hard the cup is held upright during a throw (low: it may tilt, which the Pandas need for
     # speed; high: a cup on a stem does not swing and add to the throw)
@@ -326,7 +340,7 @@ _G1_R = (-0.267, -0.787, 0.837, 0.192, 0.828, -0.485, 0.727)  # the right arm at
 _G1_L = tuple(-q if i in (1, 2, 4, 6) else q for i, q in enumerate((-0.453, -0.386, 0.361, 0.666, 0.542, -0.31, 0.928)))
 G1 = Body(
     "g1", "a humanoid robot's two arms (a Unitree G1 standing still), its right and left hands",
-    "what the camera on its head sees", G1_PLANE,
+    "what the RealSense camera on its head sees (it looks down at the hands)", G1_PLANE,
     {"right": (G1_PLANE["left"], -0.20, G1_Z), "left": (G1_PLANE["right"], 0.20, G1_Z)},
     {"right": (G1_PLANE["right"], -0.12, G1_Z), "left": (G1_PLANE["left"], 0.12, G1_Z)},
     {"x": (0.15, 0.42), "z": (0.87, 1.17)}, {"right": (-0.32, 0.02), "left": (-0.02, 0.32)},
@@ -334,9 +348,9 @@ G1 = Body(
     {"right": _G1_R, "left": _G1_L},  # (a mirror image: the roll and yaw joints change sign)
     # the arm joints' speed: 14.3 rad/s (shoulders, elbow, wrist roll; Unitree's G1 sheet, its lowest), 15.3 (wrist
     # pitch and yaw, W4010 motors; unitree_rl_lab) — the G1's own, ~6x a Panda's: fast enough to juggle unaided
-    (14.3, 14.3, 14.3, 14.3, 14.3, 15.3, 15.3), "ego", ("ego", "front"),
+    (14.3, 14.3, 14.3, 14.3, 14.3, 15.3, 15.3), "head", ("front", "head"),
     {"front": ((1.35, 0.0, 1.25), (0.2, 0, 1.15), 55), "side": ((1.1, -1.2, 1.45), (0.25, 0, 1.15), 50)},
-    "IG_G1_DIR", "g1.xml", _g1_xml, ego=(0.0, 112), stroke_up=0.5,
+    "IG_G1_DIR", "g1.xml", _g1_xml, size=(640, 360), stroke_up=0.5,
     # (its arms come back from a throw more slowly than the Pandas': the elbow is at its speed limit; a longer margin
     # for the way back, and with three balls a longer flight so the carry and the throw still fit)
     tasks={"juggle_two": {"back_s": 0.28}, "juggle_three": {"flight_s": 0.64, "back_s": 0.28},
@@ -428,15 +442,13 @@ class _Arm:
             tau = min(t + DT - s["t0"], s["T"])
             self.sp, self.sv = s["p0"] + 0.5 * s["a"] * tau * tau, s["a"] * tau
             if tau >= s["T"]:
-                self.stroke, self.braking = None, s["ball"]
+                self.stroke, self.braking = None, True
                 self.w.released(self.p, s)
-        elif self.braking:
+        elif self.braking:  # (until its upward motion stops: by then the ball, slowing at only 1 g, is clear of the
+            # rim — a cup at ~3 m/s braking at 4 g leaves it ~8 cm behind, more than the 6.7 cm it needs)
             self.sv = self.sv - np.array([0.0, 0.0, min(BRAKE * DT, max(self.sv[2], 0.0))])
-            clear = self.w.ball(self.braking)[0][2] - self.cup()[2] > CUP_H + BALL_R + 0.005
-            if clear or self.sv[2] <= 0:
-                self.braking = None if clear else self.braking
-                if self.sv[2] <= 0:
-                    self.sv[:] = 0.0  # (stopped at the top: waits there the moment the ball needs to clear)
+            if self.sv[2] <= 0:
+                self.braking, self.sv[:] = None, 0.0
             self.sp = self.sp + self.sv * DT
         else:
             d = self.target - self.sp
@@ -464,8 +476,57 @@ class _Arm:
         return self.stroke is not None or self.braking is not None
 
 
+class _Truth:
+    """The simulator's exact state of the balls, asked as the camera tracker (``juggle_eyes.Eyes``) is: privileged,
+    for an upper bound and the tests, not what a robot has."""
+
+    def __init__(self, w):
+        self.w = w
+
+    @property
+    def catches(self):
+        return self.w.catches
+
+    def held(self, hand):
+        return [(c, self.w.resting(c, hand)) for c, s in self.w.state.items() if s["at"] == hand]
+
+    def incoming(self, hand, t, zc):
+        inc = self.w.incoming(hand)
+        return None if inc is None else (inc[0], inc[1][:2])
+
+    def in_air(self):
+        return any(s["at"] == "air" for s in self.w.state.values())
+
+    def feeder(self):
+        return next((c for c, s in self.w.state.items() if s["at"] == "feeder"), None)
+
+    def lines(self, t):
+        out = []
+        for c, s in self.w.state.items():
+            if s["at"] in self.w.arms or s["at"] == "feeder":
+                continue
+            p, v = self.w.ball(c)
+            where = {"air": f"in the air ({'from the feeder' if s['from'] == 'feeder' else 'thrown by ' + str(s['from'])})",
+                     "floor": "on the floor"}[s["at"]]
+            out.append(f"Ball {c}: {where}, at ({p[0]:.2f}, {p[1]:.2f}, {p[2]:.2f}) m, velocity ({v[0]:.2f}, {v[1]:.2f}, {v[2]:.2f}) m/s.")
+        return out
+
+    def released(self, *a):
+        pass
+
+    def fed(self, *a):
+        pass
+
+    def step(self):
+        pass
+
+    def close(self):
+        pass
+
+
 class _World(_Machine):
-    def __init__(self, body: Body, model_dir: Path, spec: TaskSpec, seed: int, record: bool):
+    def __init__(self, body: Body, model_dir: Path, spec: TaskSpec, seed: int, record: bool, perception: str = "camera",
+                 latency_s: float = 0.05):
         import mujoco
         import numpy as np
         self.mj, self.np, self.body = mujoco, np, body
@@ -493,11 +554,23 @@ class _World(_Machine):
         self.t, self.catches, self.tosses, self.done_at = 0.0, 0, 0, None
         self.dropped: list[str] = []
         self.idle = {c: 0.0 for c in self.balls}
-        # the body's primitives: a hand that catches on its own (to the next ball coming, then the ball to its throw
-        # point), a toss armed to go when the ball coming to that hand is near the top of its arc
+        # the robot's skills: a hand that catches on its own (to where the next ball coming comes down, then the ball
+        # to its throw point), a toss armed to go when the ball coming to that hand is near the top of its arc
         self.auto, self.armed, self.n = {p: False for p in HANDS}, {p: False for p in HANDS}, 0
+        self.landing = {p: (-1.0, -1.0) for p in HANDS}  # when a hand treats a ball as landing in its cup
         self.frames, self.record, self.next_frame, self.renderer = [], record, 0.0, None
         self.log: list[dict] = []
+        # what the robot knows of the balls: its camera tracker's estimates, or (privileged) the simulator's state
+        if perception == "truth":
+            self.seen = _Truth(self)
+        else:
+            from .juggle_eyes import Eyes
+            self.seen = Eyes(self, body.camera, latency_s=latency_s, seed=seed, ball_r=BALL_R, g=G,
+                             seat=BALL_R * math.sqrt(2) - CUP_B)  # (on the funnel's 45° wall)
+            for c, s in self.state.items():
+                if s["at"] == "feeder":
+                    self.seen.in_feeder(c)  # (it was set up there: the robot knows its feeder is loaded)
+            self.seen.start()
         self.start_clock()
 
     def _put(self, c, pos):
@@ -526,26 +599,28 @@ class _World(_Machine):
     # ---- physics
 
     def toss(self, hand) -> str:
+        """The throw motion, refused only for what the arm itself knows (already throwing, still moving): with no ball
+        settled in the cup it throws all the same, and the ball goes wherever the physics takes it."""
         a = self.arms[hand]
         if a.busy():
             return f"the {hand} hand is already tossing"
-        ready = [c for c, s in self.state.items() if s["at"] == hand and self.resting(c, hand)]
-        if not ready:
-            return f"no ball settled in the {hand} cup"
         if float(self.np.linalg.norm(a.sv)) > 0.25:
             return f"the {hand} cup is still moving"
+        held = [c for c, s in self.state.items() if s["at"] == hand]  # (the books: which ball leaves, if any)
         rng = random.Random(f"juggle:{self.name}:{self.tosses}")
         self.tosses += 1
-        a.toss(self.t, ready[0], self.cfg["flight_s"], rng.uniform(-1, 1) * self.cfg["spread"],
+        a.toss(self.t, held[0] if held else None, self.cfg["flight_s"], rng.uniform(-1, 1) * self.cfg["spread"],
                rng.uniform(-1, 1) * self.cfg["turn"])
         a.carrying = False
         return ""
 
     def released(self, hand, s):
         """The stroke is at its release: from here the cup brakes and the ball flies on by itself."""
-        c = s["ball"]
-        self.state[c] = {"at": "air", "from": hand}
-        self.log.append({"t": round(self.t, 3), "event": f"{hand} tossed {c}", "v_cup": [round(float(x), 3) for x in self.arms[hand].sv],
+        a, c = self.arms[hand], s["ball"]
+        self.seen.released(hand, self.t, a.cup(), a.sv.copy())  # (the robot's own: its cup's place and velocity)
+        if c is not None and self.state[c]["at"] == hand:
+            self.state[c] = {"at": "air", "from": hand}
+        self.log.append({"t": round(self.t, 3), "event": f"{hand} tossed {c}", "v_cup": [round(float(x), 3) for x in a.sv],
                          "v_planned": [round(float(x), 3) for x in s["v"]]})
 
     def move(self, hand, want) -> str:
@@ -562,6 +637,7 @@ class _World(_Machine):
         c = fed[0]
         self.m.geom_contype[self.bg[c]] = self.m.geom_conaffinity[self.bg[c]] = 1
         self.state[c] = {"at": "air", "from": "feeder"}
+        self.seen.fed(self.t, self.body.feeder)
         self.log.append({"t": round(self.t, 3), "event": f"fed {c}"})
         return ""
 
@@ -600,8 +676,13 @@ class _World(_Machine):
                     self.idle[c] = self.idle[c] + DT if float(np.linalg.norm(v)) < 0.05 else 0.0
                     if self.idle[c] > 0.5 and self.state[c]["at"] == "air":
                         self._drop(c)
-            for p, a in self.arms.items():  # (a ball in the cup, caught or still landing: the cup carries it gently)
-                a.carrying = any(s["at"] in (p, "air") and self.inside(c, p) for c, s in self.state.items())
+            self.seen.step()
+            for p, a in self.arms.items():  # (a ball in the cup as the robot knows it, or landing in it: from just
+                # before it is due until a while after, as it settles, the cup carries it gently)
+                inc = self.seen.incoming(p, self.t, a.cup()[2] + CUP_H + BALL_R)  # (at its rim)
+                if inc is not None and inc[0] < 0.05:
+                    self.landing[p] = (self.t + inc[0], self.t + inc[0] + 0.15)
+                a.carrying = bool(self.seen.held(p)) or self.landing[p][0] <= self.t < self.landing[p][1]
             self.n += 1
             if self.n % 5 == 0 and (any(self.auto.values()) or any(self.armed.values())):
                 self._reflexes()
@@ -629,24 +710,25 @@ class _World(_Machine):
         return best
 
     def _reflexes(self):
+        """The skills, on what the robot knows (``self.seen``: its camera tracker) and its own arms."""
         np, b = self.np, self.body
         for hand, a in self.arms.items():
             if a.busy():
                 continue
-            held = [c for c, s in self.state.items() if s["at"] == hand]
-            inc = self.incoming(hand)
+            held = self.seen.held(hand)
+            inc = self.seen.incoming(hand, self.t, b.catch[hand][2] + AIM_UP)
             if self.auto[hand]:
                 if held:
                     goal = b.throw[hand]
                 elif inc is not None:
-                    goal = inc[1] if inc[0] > 0.02 else a.target  # (about to land: the cup stays)
+                    goal = (inc[1][0], inc[1][1], b.catch[hand][2]) if inc[0] > 0.02 else a.target  # (about to land: the cup stays)
                 else:
                     goal = b.catch[hand]
                 self.move(hand, list(goal))
-            if self.armed[hand] and held and self.resting(held[0], hand) and float(np.linalg.norm(a.sv)) < 0.05 \
+            if self.armed[hand] and held and held[0][1] and float(np.linalg.norm(a.sv)) < 0.05 \
                     and float(np.linalg.norm(a.cup() - np.array(b.throw[hand]))) < 0.015:
                 lead = stroke_s(plan(hand, b.throw[hand], self.cfg["flight_s"], b.catch)[1])
-                quiet = not any(x["at"] == "air" for x in self.state.values()) and not any(x.busy() for x in self.arms.values())
+                quiet = not self.seen.in_air() and not any(x.busy() for x in self.arms.values())
                 if (inc is not None and inc[0] <= self.cfg["back_s"] + lead) or (inc is None and quiet):  # (with nothing
                     # coming, only into a quiet air: one hand starts, the other then waits for that ball)
                     self.armed[hand] = False
@@ -658,30 +740,25 @@ class _World(_Machine):
         self.log.append({"t": round(self.t, 3), "event": f"{c} dropped"})
 
     def state_text(self, perception: str) -> str:
+        """The readout: the hands from the robot's own joints; the balls and the catch count from what it knows of
+        them (``self.seen``)."""
         np = self.np
-        lines = [f"t = {self.t:.2f} s. Catches: {self.catches} of {self.cfg['catches']}."]
+        lines = [f"t = {self.t:.2f} s. Catches: {self.seen.catches} of {self.cfg['catches']}."]
         for p, a in self.arms.items():
             b = a.cup()
             still = not a.busy() and float(np.linalg.norm(a.sv)) < 0.05 and float(np.linalg.norm(a.target - b)) < 0.01
-            held = [c for c, s in self.state.items() if s["at"] == p]
+            held = self.seen.held(p) if perception != "none" else []
             lines.append(f"Hand {p}: cup at ({b[0]:.2f}, {b[1]:.2f}, {b[2]:.2f}) m"
                          + (", tossing" if a.busy() else ", still" if still else
                             f", moving toward ({a.target[0]:.2f}, {a.target[1]:.2f}, {a.target[2]:.2f})")
-                         + f"; holding: {', '.join(c + (' (settled)' if self.resting(c, p) else '') for c in held) or 'nothing'}."
+                         + (f"; holding: {', '.join(c + (' (settled)' if ok else '') for c, ok in held) or 'nothing'}." if perception != "none" else ".")
                          + (" It catches on its own." if self.auto[p] else "") + (" Its toss is armed." if self.armed[p] else ""))
         if self.feeder:
-            fed = [c for c, s in self.state.items() if s["at"] == "feeder"]
-            lines.append(f"Feeder: {'holding ' + fed[0] if fed else 'empty'}.")
+            fed = self.seen.feeder()
+            lines.append(f"Feeder: {'holding ' + fed if fed else 'empty'}.")
         if perception == "none":
             return "\n".join(lines)
-        for c, s in self.state.items():
-            if s["at"] in self.arms or s["at"] == "feeder":
-                continue
-            p, v = self.ball(c)
-            where = {"air": f"in the air ({'from the feeder' if s['from'] == 'feeder' else 'thrown by ' + str(s['from'])})",
-                     "floor": "on the floor"}[s["at"]]
-            lines.append(f"Ball {c}: {where}, at ({p[0]:.2f}, {p[1]:.2f}, {p[2]:.2f}) m, velocity ({v[0]:.2f}, {v[1]:.2f}, {v[2]:.2f}) m/s.")
-        return "\n".join(lines)
+        return "\n".join(lines + self.seen.lines(self.t))
 
 
 @register
@@ -690,12 +767,14 @@ class JuggleEnv(CUAEnv):
 
     @property
     def instructions_text(self):
-        return instructions(self.body) + (PRIMITIVES if self.primitives else "")
+        return instructions(self.body) + (CAMERA if self.perception == "camera" else "") + (SKILLS if self.skills else "")
     coords = "metres"
 
-    def __init__(self, robot: str = "g1", model_dir: str | None = None, panda_dir: str | None = None, perception: str = "state",
-                 record_dir: str | None = None, camera: str | None = None, primitives: bool = False):
-        self.body, self.primitives = BODIES[robot], primitives
+    def __init__(self, robot: str = "g1", model_dir: str | None = None, panda_dir: str | None = None, perception: str = "camera",
+                 record_dir: str | None = None, camera: str | None = None, skills: bool = False, eye_latency_ms: float = 50.0):
+        if perception not in ("camera", "truth", "none"):
+            raise ValueError(f"juggle: perception {perception!r}: camera, truth (privileged) or none")
+        self.body, self.skills, self.eye_latency = BODIES[robot], skills, eye_latency_ms / 1000
         self.dir = Path(model_dir or (panda_dir if robot == "panda" else None) or os.environ.get(self.body.model_env, ""))
         self.perception, self.record_dir, self.camera = perception, record_dir, camera or self.body.camera
 
@@ -714,17 +793,18 @@ class JuggleEnv(CUAEnv):
         b = self.body
         if not (self.dir / b.model_file).exists():
             raise RuntimeError(f"juggle: no {b.name} model in {str(self.dir)!r} (set {b.model_env} or model_dir)")
-        return _World(b, self.dir, specs[0], seed, record=bool(self.record_dir))
+        return _World(b, self.dir, specs[0], seed, record=bool(self.record_dir), perception=self.perception,
+                      latency_s=self.eye_latency)
 
     def tools(self):
         num, hand = {"type": "number"}, {"type": "string", "enum": list(HANDS)}
-        if self.primitives:
+        if self.skills:
             toss = [ToolSpec("toss", "Throw the ball settled in this hand's still cup across to the other hand: now, or (when: top) "
-                             "armed to go by itself once it is ready and the ball coming to this hand is near the top of its arc.",
+                             "armed to go by itself once the tracker sees it ready and predicts the ball coming to this hand near the top of its arc.",
                              {"type": "object", "properties": {"hand": hand, "when": {"type": "string", "enum": ["now", "top"]}},
                               "required": ["hand"]}),
-                    ToolSpec("catch", "This hand catches on its own from now on: its cup goes under the next ball coming to it, "
-                             "and takes a ball it caught to its throw point (until you move it yourself).",
+                    ToolSpec("catch", "This hand catches on its own from now on: its cup goes to where the tracker predicts the next "
+                             "ball coming to it comes down, and takes a ball it caught to its throw point (until you move it yourself).",
                              {"type": "object", "properties": {"hand": hand}, "required": ["hand"]})]
         else:
             toss = [ToolSpec("toss", "Throw the ball settled in this hand's still cup across to the other hand.",
@@ -742,11 +822,11 @@ class JuggleEnv(CUAEnv):
         with h.frozen():
             if name in ("toss", "move_hand", "catch") and hand not in h.arms:
                 err = f"{name} needs hand right or left"
-            elif name == "toss" and args.get("when") == "top" and self.primitives:
+            elif name == "toss" and args.get("when") == "top" and self.skills:
                 h.armed[hand] = True
             elif name == "toss":
                 err = h.toss(hand)
-            elif name == "catch" and self.primitives:
+            elif name == "catch" and self.skills:
                 h.auto[hand] = True
             elif name == "feed":
                 err = h.feed() if h.feeder else "there is no feeder in this task"
@@ -776,11 +856,11 @@ class JuggleEnv(CUAEnv):
 
     def snapshot(self, h):
         with h.frozen():
-            return h.png(self.camera, SIZE)
+            return h.png(self.camera, self.body.size)
 
     def _obs(self, h, err=""):
         with h.frozen():
-            return Obs(h.state_text(self.perception), h.png(self.camera, SIZE), h.over(), err)
+            return Obs(h.state_text(self.perception), h.png(self.camera, self.body.size), h.over(), err)
 
     def check(self, h, spec, final=False):
         return self.check_all(h, [spec], final)[0]
@@ -810,6 +890,7 @@ class JuggleEnv(CUAEnv):
                 (d / f"{h.name}.json").write_text(json.dumps({"log": h.log, "catches": h.catches, "dropped": h.dropped,
                                                               "done_at": h.done_at, "t_end": round(h.t, 3)}, indent=1))
         finally:
+            h.seen.close()
             if h.renderer is not None:
                 h.renderer.close()
                 h.renderer = None
@@ -817,12 +898,12 @@ class JuggleEnv(CUAEnv):
     # ---- a policy without a model (for agent/cua_reactive)
 
     def policy(self, spec: TaskSpec, text: str, memo: dict) -> list:
-        if self.primitives:
-            return self._policy_primitives(spec, text, memo)
+        if self.skills:
+            return self._policy_skills(spec, text, memo)
         return self._policy_moves(spec, text, memo)
 
-    def _policy_primitives(self, spec: TaskSpec, text: str, memo: dict) -> list:
-        """With the body's primitives: both hands catch on their own; a hand holding a ball arms its toss for the top of
+    def _policy_skills(self, spec: TaskSpec, text: str, memo: dict) -> list:
+        """With the robot's skills: both hands catch on their own; a hand holding a ball arms its toss for the top of
         the incoming arc (the right hand's first: it starts); the feeder's ball goes in once the left hand's toss is
         armed, its ball settled at its throw point, and no ball is coming to it. One call per decision, as a model would make them."""
         mt = re.search(r"t = ([\d.]+) s\. Catches: (\d+) of (\d+)", text)

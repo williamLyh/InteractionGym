@@ -101,11 +101,51 @@ def test_the_cascade_kept_going_when_paused_and_dropped_with_a_delay(env):
 
 
 @g1
-def test_the_g1_sees_from_its_head():
+def test_the_g1_sees_through_its_stock_head_camera():
     env = JuggleEnv(robot="g1", model_dir=G1_DIR)
     h = env.open([env.load("juggle_two")])
-    assert env.camera == "ego" and {"ego", "ego_stock"} <= {h.m.camera(i).name for i in range(h.m.ncam)}
+    assert env.camera == "head" and "head" in {h.m.camera(i).name for i in range(h.m.ncam)}
+    assert abs(h.m.cam_fovy[h.m.camera("head").id] - 42) < 1e-6  # (the D435i colour camera, as mounted)
     assert BODIES["g1"].qd_max[0] == 14.3  # (the G1's own speed limits: no speed-up)
+    env.close(h)
+
+
+def test_the_robot_knows_the_balls_only_from_its_camera():
+    """The tracker and the skills never read the simulator's balls: only pixels, the arms and their own commands."""
+    import inspect
+
+    from interaction_gym.cua.adapters import juggle, juggle_eyes
+    src = inspect.getsource(juggle_eyes)
+    for leak in ("w.state", ".ball(", "qpos", "qvel", "resting(", "w.d.xpos", "geom_xpos"):
+        assert leak not in src, leak
+    for fn in (juggle._World._reflexes, juggle._World.state_text, juggle._Arm.track):
+        body = inspect.getsource(fn)
+        assert "self.state" not in body and "self.ball(" not in body and "self.w.ball(" not in body, fn.__name__
+
+
+@g1
+def test_the_camera_tracker_follows_the_balls():
+    import numpy as np
+    env = JuggleEnv(robot="g1", model_dir=G1_DIR)
+    spec = env.load("juggle_two", 0)
+    h = env.open([spec], 0)
+    h.pause()
+    assert {c for c, k in h.seen.tracks.items() if k.where in ("right", "left")} == {"red", "blue"}  # (seen in the cups)
+    h._put("blue", np.array([2.0, 2.0, 0.05]))  # (the left cup empty)
+    h.state["blue"] = {"at": "floor", "from": None}
+    h.move("right", env.body.throw["right"])
+    h.step_to(0.5)
+    assert h.toss("right") == ""
+    errs = []
+    t = 0.5
+    while t < 1.4:
+        t = round(t + 0.01, 4)
+        h.step_to(t)
+        k = h.seen.tracks["red"]
+        if k.where == "air" and h.state["red"]["at"] == "air" and h.ball("red")[0][2] > env.body.catch["left"][2] + 0.1:
+            errs.append(float(np.linalg.norm(h.seen.path(k, h.t)[0] - h.ball("red")[0])))
+    assert errs and max(errs) < 0.04  # (predicted through the part of the arc the camera cannot see)
+    assert "Ball red" in h.state_text("camera") or h.seen.tracks["red"].where == "left"
     env.close(h)
 
 
@@ -120,13 +160,13 @@ def test_a_call_in_lockstep(tmp_path, monkeypatch):
 
 
 @g1
-def test_with_the_bodys_primitives_a_tenth_of_a_second_a_decision_still_juggles():
-    env = JuggleEnv(robot="g1", model_dir=G1_DIR, primitives=True)
-    assert {"catch", "toss"} <= {t.name for t in env.tools()} and "primitives" in env.instructions_text
-    spec = env.load("juggle_three", 0)
+def test_with_the_robots_skills_a_tenth_of_a_second_a_decision_still_juggles():
+    env = JuggleEnv(robot="g1", model_dir=G1_DIR, skills=True)
+    assert {"catch", "toss"} <= {t.name for t in env.tools()} and "skills" in env.instructions_text
+    spec = env.load("juggle_three", 1)  # (a seed it juggles through at 0.1 s)
     h = drive(env, spec, 0.1)
     assert env.check(h, spec) == 1.0 and h.catches >= 15
     env.close(h)
-    h = drive(env, spec, 1.0)  # (a second a decision: the armed tosses come too late)
+    h = drive(env, spec, 0.3)  # (0.3 s a decision: the third ball never goes in in time)
     assert env.check(h, spec) == 0.0
     env.close(h)

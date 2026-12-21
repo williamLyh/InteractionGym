@@ -181,7 +181,7 @@ is unforgiving: 50 ms a decision already breaks it. Two balls at 0.3 s are an ar
 policy falls into a slow exchange (throw, throw, both caught, pause) that does not need timing, and 12 catches come
 anyway; three balls cannot be slowed down that way.
 
-#### On a Unitree G1, with its primitives, and with Qwen4 (2026-12-21)
+#### On a Unitree G1, seeing only through its head camera (2026-12-21)
 
 **Body** (`robot="g1"`, now the default; `IG_G1_DIR` = MuJoCo Menagerie's `unitree_g1`, BSD-3): base, legs and waist
 fixed, arms kinematic within the G1's own joint speeds (14.3 / 15.3 rad/s; the Pandas needed 3.5x theirs), a funnel
@@ -189,43 +189,61 @@ cup on a 3.5 cm stem on each hand (lower, balls landed on the wrist links). The 
 (x 0.23 / 0.31: an upright cup reaches ~3.5 m/s there, 2.5 at 0.35), each arm's rest posture the fastest-throwing of
 200 IK solutions at its throw point (a linear program over joint speeds). IK lessons: the damped null-space pull
 leaked ~1 cm into the cup's place far from rest (now the exact null space), and holding a fixed cup heading fought far
-reaches (now: resist turning from the last step's heading). The agent sees through a head camera where the RealSense
-sits, level and 112° high; the stock RealSense (47.6° down, 42° high) sees the hands but not the arcs (`ego_stock`).
+reaches (now: resist turning from the last step's heading).
 
-**Primitives** (`primitives=True`): `catch(hand)` (at 100 Hz the cup goes under the next ball coming to it, and
-carries a caught ball to its throw point) and `toss(hand, when="top")` (armed, it goes when the incoming ball is near
-the top of its arc). The model then decides what and when, not where.
+**What the robot knows of the balls (`perception`).** A first version read the simulator: the readout gave every
+ball's exact position and velocity, who threw it and whether it had settled, and "primitives" `catch(hand)` /
+`toss(hand, when="top")` planned from the same state. Neither is a G1's: the Unitree SDK gives its arms joint commands
+(`rt/arm_sdk`) and preset motions (`G1ArmActionClient`), nothing that catches, and a robot knows a ball only from its
+sensors. Results from that version (oracle tables with "primitives", every Qwen4 run below) are privileged, not a
+robot's. Now:
 
-Oracle on the G1, seeds 0-7, simulated time per decision:
+- `perception="camera"` (default): `cua/adapters/juggle_eyes.py` renders the head RealSense D435i as mounted (47.6°
+  down) — colour 424x240 at 60 fps over its 69°x42°, depth aligned to it with the D400 RMS error (z²·0.08/(f·50 mm)),
+  each frame reaching the robot 50 ms late (≥ 1 frame from the camera; ~100 ms measured end to end for aligned
+  1280x720) — finds each ball by colour, its centre from the blob and its depth (blobs partly hidden by a rim or a hand
+  say which cup, not where), and fits a ballistic path to the hand's own throw (its cup's velocity at the release,
+  from its joints) and what it sees. The camera sees a ball only for ~0.04 s after a throw and ~0.05 s before the
+  catch (the arcs go above the head), so a flight is mostly predicted: 2-4 cm off at the catch. The catch count in the
+  readout is the robot's own (one behind at the end: latency). A test checks the tracker and the skills never read the
+  simulator's balls. Not modelled: rolling-shutter skew and motion blur.
+- `perception="truth"`: the simulator's state, kept as an upper bound.
+- `skills=True`: `catch(hand)` and `toss(hand, when="top")` as skills of our own on that tracker (documented as such,
+  not as SDK primitives). The cup carries gently (≤ 0.9 g down) while the robot believes it holds a ball and from the
+  predicted arrival for 0.15 s (it cannot feel the ball land); the throw's brake ends when the cup stops (no longer when
+  the simulator says the ball cleared the rim); a toss is refused only for what the arm knows (moving, throwing).
+- The agent's picture is the D435i's colour image (640x360); the wide 112° "ego" camera is gone (not stock hardware).
 
-| per decision | two | three | three fast | three, with primitives |
+Oracle on the G1, seeds 0-7, the world paused (no delay per decision):
+
+| perception | how | two | three | three fast |
 |---|---|---|---|---|
-| 0 | 8/8 | 6/8 | 7/8 | 5/8 |
-| 0.02 s | 8/8 | 2/8 | 1/8 | - |
-| 0.05 s | 0/8 | 0/8 | 0/8 | 4/8 |
-| 0.1 s | 0/8 | 0/8 | 0/8 | 8/8 |
-| 0.2 s | - | - | - | 8/8 |
-| 0.3 s | 5/8 (slow exchange) | 0/8 | 0/8 | 0/8 |
+| truth | moves | 8/8 | 6/8 | 6/8 |
+| truth | skills | 8/8 | 8/8 | 8/8 |
+| camera, 17 ms | moves | 8/8 | 6/8 | 7/8 |
+| camera, 50 ms | moves | 8/8 | 7/8 | 5/8 |
+| camera, 100 ms | moves | 8/8 | 1/8 | 1/8 |
+| camera, 17 ms | skills | 8/8 | 8/8 | 8/8 |
+| camera, 50 ms | skills | 8/8 | 7/8 | 5/8 |
+| camera, 100 ms | skills | 8/8 | 5/8 | 1/8 |
 
-With primitives the budget is about a ball's time in the hand (~0.3 s), not a control period.
+Camera (50 ms) with skills, simulated time per decision: 0.05 s 8/8, 7/8, 5/8; 0.1 s 8/8, 7/8, 2/8; 0.2 s 8/8, 3/8, 0/8;
+0.3 s 8/8, 0/8, 0/8. Two balls with skills need no timing from the agent: a blind script that only re-arms both hands
+on a timer does 8/8 (three balls: 4/8 with the feed at 1.5 s, 0/8 at 1.0 s) — so two balls with skills test
+nothing; three balls do (the feed's moment, both hands busy).
 
-**Qwen4-35B-A3B** (thinking, `cua_juggle_vlm`, prompts in `examples/prompts/juggle/`, `agent.rules="@file"`):
-moving the cups itself, it never completed a run. Panda, front view, juggle_two, 4 seeds, world waiting: the voice-call
-prompt 0 catches (it tosses, then `wait`s); a controller prompt 0-1; + the cascade's steps 0-1; + the landing-point
-formula and an example 0-9 (best); the same without thinking 0. G1, head camera, the ballistic prompt, a fixed
-simulated cost per round: 0 ms 0-3 catches, 20/50/100/300 ms 0-2, eval (its real 3-6 s) 0: it fails with the world
-waiting already, so no latency curve shows at this level.
+Older oracle runs (truth readout, before the brake and carry changes), per decision: moves 0.02 s 8/8, 2/8, 1/8;
+0.05 s 0 everywhere.
 
-With the primitives (G1, head camera, 2 seeds each; `primitives_strategy.txt` says to turn catching on, arm each
-hand's toss, feed when the left hand is ready; `controller.txt` only the role): juggle_two completed with the world
-waiting (controller 1/2, strategy 1/2) and with 100 / 200 / 300 ms charged per round (1/2, 2/2, 2/2); at its real
-round time (eval: 3-6 s thinking, or ~0.7 s without thinking) 0/2. juggle_three: 0/2 everywhere (at most 5
-catches). The primitives turn juggling into deciding when, which a model can do while the world waits or each round
-costs up to 0.3 s; its real latency is still 10x too slow, and three balls (the feed, two hands busy at once) are not
-yet in reach.
+**Qwen4-35B-A3B** (thinking, `cua_juggle_vlm`, prompts in `examples/prompts/juggle/`, `agent.rules="@file"`) — all on
+the privileged readout and, on the G1, the wide camera; to be redone on `perception="camera"`. Moving the cups itself,
+it never completed a run (Panda: best prompt 0-9 catches; G1, any charged time per round 0-3). With the privileged
+primitives, juggle_two completed 7/10 at 0-300 ms per round and 0/2 at its real round time; juggle_three 0/2. What it
+output: `catch` for both hands, then `toss(right, top)`, `toss(left, top)`, `wait(500)` over and over — no coordinates,
+the same thing the blind timer does.
 
-Not yet: a vision LLM in the loop (`agent/screen_tool` on the head camera, `llm_ms` 0 vs measured; text readout and
-pixels only), the caller saying "now!" at the release (a sound cue), and a moving thrower.
+Not yet: Qwen4 on the camera perception (three balls), the caller saying "now!" at the release (a sound cue), and a
+moving thrower.
 
 ## Gotchas
 

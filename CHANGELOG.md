@@ -13,6 +13,11 @@
   two- or three-ball cascade (`toss(hand)`, `move_hand(hand, ...)`, `feed()`); the throws are physical (the cup's
   stroke throws the ball, nothing sets its velocity). The oracle keeps three balls going with the world paused and
   drops them at 50 ms per decision.
+  On a Unitree G1 (default) the robot knows the balls only through its head RealSense D435i as mounted
+  (`perception="camera"`, `cua/adapters/juggle_eyes.py`: colour + aligned depth rendered at 60 fps with the D400's
+  depth noise and 50 ms latency, colour blobs, a ballistic fit seeded by the hand's own throw); `perception="truth"` is
+  the privileged upper bound. `skills=True` adds `catch(hand)` / `toss(hand, when="top")` as skills on that tracker
+  (not SDK primitives: the G1's SDK has none that catch).
 - **Robot world, setting A of [docs/WORLDSIM.md](docs/WORLDSIM.md)** (`interaction_gym.world`, bundles `robot_voice`,
   `robot_voice_vlm`, `robot_voice_ab`): an off-camera user voice-commands a robot arm at a table. `node/robot_world`
   runs a kinematic tabletop scene (pure Python, forkable), offers the skills as tools (`pick`, `place`, `put`,
