@@ -161,12 +161,20 @@ def _check_brightness_auto(sh, c) -> float:
     return float(sh("settings get system screen_brightness_mode").strip() == ("1" if c["on"] else "0"))
 
 
+# a calendar to put events in: the AOSP image has no account, and AOSP Calendar cannot create an event without one
+# (2026-12-21: the agent tapped the day grid for 4 minutes, "the grid isn't responding")
+LOCAL_CALENDAR = ("content insert --uri 'content://com.android.calendar/calendars?caller_is_syncadapter=true&account_name=Phone&account_type=LOCAL' "
+                  "--bind account_name:s:Phone --bind account_type:s:LOCAL --bind name:s:Personal --bind calendar_displayName:s:Personal "
+                  "--bind calendar_access_level:i:700 --bind ownerAccount:s:Phone --bind visible:i:1 --bind sync_events:i:1 "
+                  "--bind calendar_color:i:-14069085 --bind calendar_timezone:s:UTC; "
+                  "pm grant com.android.calendar android.permission.READ_CALENDAR; pm grant com.android.calendar android.permission.WRITE_CALENDAR")
+
 TASKS: dict[str, dict] = {
     "contacts/add": {"text": "Add a contact named {name} with the phone number {phone}.", "config": {"name": "Maya Lindqvist", "phone": "555-0142"},
                      "check": _check_contact, "apps": ["contacts"]},
     "calendar/event": {"text": "Create a calendar event called {title} on {date} at {time}.",
                        "config": {"title": "Dentist", "date": "2026-12-23", "time": "15:00"}, "check": _check_event, "apps": ["calendar"],
-                       "setup": "pm grant com.android.calendar android.permission.READ_CALENDAR; pm grant com.android.calendar android.permission.WRITE_CALENDAR"},
+                       "setup": LOCAL_CALENDAR},
     "clock/alarm": {"text": "Set an alarm for {time}.", "config": {"time": "06:45"}, "check": _check_alarm, "apps": ["clock"]},
     "settings/screen_timeout": {"text": "Change the screen timeout to {minutes} minutes.", "config": {"minutes": 5}, "check": _check_timeout,
                                 "apps": ["settings"], "setup": "settings put system screen_off_timeout 30000",
