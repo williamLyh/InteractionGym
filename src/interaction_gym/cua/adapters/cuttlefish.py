@@ -172,7 +172,9 @@ LOCAL_CALENDAR = ("content insert --uri 'content://com.android.calendar/calendar
 TASKS: dict[str, dict] = {
     "contacts/add": {"text": "Add a contact named {name} with the phone number {phone}.", "config": {"name": "Maya Lindqvist", "phone": "555-0142"},
                      "check": _check_contact, "apps": ["contacts"]},
-    "calendar/event": {"text": "Create a calendar event called {title} on {date} at {time}.",
+    # (not in the default list: on this image AOSP Calendar's event editor closes as soon as it opens, even with a local
+    # calendar — 2026-12-21, by its INSERT intent too; two calls failed on it. Kept for an image with a working calendar.)
+    "calendar/event": {"text": "Create a calendar event called {title} on {date} at {time}.", "broken": True,
                        "config": {"title": "Dentist", "date": "2026-12-23", "time": "15:00"}, "check": _check_event, "apps": ["calendar"],
                        "setup": LOCAL_CALENDAR},
     "clock/alarm": {"text": "Set an alarm for {time}.", "config": {"time": "06:45"}, "check": _check_alarm, "apps": ["clock"]},
@@ -358,7 +360,7 @@ class Cuttlefish(CUAEnv):
         self.lockstep, self.self_held = False, None  # (lockstep: the backend pauses the phone; self_held: since when we did)
 
     def task_ids(self):
-        return list(self.tasks)
+        return [k for k, t in self.tasks.items() if not t.get("broken")]
 
     def load(self, task_id, seed=0):
         t = self.tasks[task_id]
