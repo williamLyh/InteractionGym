@@ -12,20 +12,24 @@
   <meta property="og:type" content="website">
   <meta property="og:url" content="https://yinhongliu.com/InteractionGym/">
   <meta name="twitter:card" content="summary_large_image">
-  <link rel="icon" href="mark.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="home.css">
-  <link rel="stylesheet" href="episode.css">
+  <link rel="icon" href="mark.svg?v=print" type="image/svg+xml">
+  <link rel="stylesheet" href="home.css?v=print">
+  <link rel="stylesheet" href="episode.css?v=print">
   <script src="episode.js" defer></script>
   <script src="home.js" defer></script>
+  <script src="motion.js" defer></script>
 </head>
 <body id="top">
 <header class="wrap mast">
-  <a class="brand" href="#top"><img src="mark.svg" width="35" height="35" alt="">InteractionGym</a>
+  <a class="brand" href="#top" aria-label="InteractionGym">
+    <img src="mark.svg?v=print" width="63" height="42" alt="">
+    <span>IG</span>
+  </a>
   <nav>
-    <a href="#demos"><span lang="en">Demos</span><span lang="zh">演示</span></a>
-    <a href="#arch"><span lang="en">How it works</span><span lang="zh">工作原理</span></a>
-    <a href="#episodes"><span lang="en">Episodes</span><span lang="zh">交互记录</span></a>
-    <a href="#start"><span lang="en">Quick start</span><span lang="zh">快速上手</span></a>
+    <a href="#demos"><sup aria-hidden="true">01</sup><span lang="en">Demos</span><span lang="zh">演示</span></a>
+    <a href="#arch"><sup aria-hidden="true">02</sup><span lang="en">Design</span><span lang="zh">设计</span></a>
+    <a href="#episodes"><sup aria-hidden="true">03</sup><span lang="en">Episodes</span><span lang="zh">交互记录</span></a>
+    <a href="#start"><sup aria-hidden="true">04</sup><span lang="en">Quick start</span><span lang="zh">快速上手</span></a>
   </nav>
   <div class="langs" role="group" aria-label="Language">
     <button data-set-lang="en" aria-pressed="true">EN</button><span>/</span><button data-set-lang="zh" aria-pressed="false">中文</button>
@@ -35,47 +39,61 @@
 <main>
   <section class="hero wrap">
     <div class="intro">
-      <p class="byline">Yinhong Liu <span>·</span> University of Cambridge</p>
-      <h1 lang="en">Closed-loop<br>simulation for<br><em>real-time omni agents</em></h1>
-      <h1 lang="zh">面向实时全模态<br>智能体的<em>闭环仿真</em></h1>
-      <p lang="en">A user can see what the agent does, interrupt it and change the task. InteractionGym keeps speech, vision and actions on one virtual clock.</p>
-      <p lang="zh">用户能看见智能体的操作，随时插话、纠错或改变任务。InteractionGym 用同一个虚拟时钟同步语音、视觉与动作。</p>
-      <div class="actions">
-        <a class="button primary" href="https://github.com/williamLyh/InteractionGym/blob/main/docs/InteractionGym.pdf"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M6 2h8l5 5v15H5V2h1Zm7 0v6h6M9 12h6m-6 4h6"/></svg><span lang="en">Technical report</span><span lang="zh">技术报告</span></a>
-        <a class="button" href="#start"><span lang="en">Quick start</span><span lang="zh">快速上手</span> <span aria-hidden="true">↓</span></a>
-      </div>
+      <p class="byline">Yinhong Liu <span>/</span> University of Cambridge</p>
+      <h1>InteractionGym</h1>
+      <p class="deck" lang="en">Closed-loop simulation for<br>real-time omni agents.</p>
+      <p class="deck" lang="zh">面向实时全模态智能体的闭环仿真</p>
+      <p class="summary" lang="en">A user can see what the agent does, interrupt it and change the task. Speech, vision and actions share a single virtual clock.</p>
+      <p class="summary" lang="zh">用户能看到智能体的操作，随时插话、纠错或改变任务。语音、视觉与动作共享一个虚拟时钟。</p>
     </div>
-    <a class="poster" href="media/showcase.mp4" data-film="showcase" data-time="0">
-      <img src="media/cover.jpg" alt="A simulated Unitree G1 juggling three balls" width="1600" height="900" fetchpriority="high">
-      <span class="speech"><svg viewBox="0 0 36 24" aria-hidden="true"><path d="M2 10v4m4-7v10M10 3v18m4-16v14m4-10v6m4-14v22m4-17v12m4-10v8m4-6v4"/></svg><span lang="en">“Okay, add the yellow one now.”</span><span lang="zh">“好，现在加上黄色的球。”</span></span>
-      <span class="watch"><i></i><span lang="en">Watch showcase</span><span lang="zh">播放完整演示</span><time>03:21</time></span>
-    </a>
+    <figure class="print" id="motion">
+      <div class="plate">
+        <canvas width="816" height="816" role="img" aria-label="Unitree G1 juggling three balls, rendered from a MuJoCo recording"></canvas>
+        <img class="fallback" src="media/cover.jpg" alt="A simulated Unitree G1 juggling three balls">
+        <span class="stamp" aria-hidden="true">FIG. 01<br>G1 / MuJoCo<br>0.4×</span>
+      </div>
+      <figcaption>
+        <button id="motion-toggle" aria-pressed="false"><span class="transport"></span><span><span lang="en">Play</span><span lang="zh">播放</span></span></button>
+        <input aria-label="Simulation time in seconds" type="range" id="motion-time" min="8.56" max="10.68" value="8.72" step="0.04">
+        <output aria-live="off" for="motion-time">08.72 s</output>
+      </figcaption>
+    </figure>
+    <div class="actions">
+      <a class="poster" href="media/showcase.mp4" data-film="showcase" data-time="0"><i aria-hidden="true"></i><span lang="en">Watch showcase</span><span lang="zh">播放完整演示</span> <time>03:21</time></a>
+      <a class="paper" href="https://github.com/williamLyh/InteractionGym/blob/main/docs/InteractionGym.pdf"><span lang="en">Technical report</span><span lang="zh">技术报告</span> <span aria-hidden="true">↗</span></a>
+    </div>
   </section>
   <section class="wrap strip" id="demos">
-    <div class="strip-head"><h2><span lang="en">Explore the demos</span><span lang="zh">分段观看</span></h2><a href="media/showcase.mp4" download="InteractionGym-Showcase.mp4"><span lang="en">Download video</span><span lang="zh">下载视频</span> <span>· 43 MB ↓</span></a></div>
+    <p class="kicker"><b>01</b><span lang="en">Film index</span><span lang="zh">演示目录</span></p>
+    <div class="strip-head"><h2><span lang="en">Five environments</span><span lang="zh">五种交互环境</span></h2><a class="download" href="media/showcase.mp4" download="InteractionGym-Showcase.mp4"><span lang="en">Download video</span><span lang="zh">下载视频</span> <span>· 43 MB ↓</span></a></div>
     <div class="chapters">
       <a class="chapter" href="media/showcase.mp4#t=3.2" data-time="3.2" data-film="computer">
-        <div class="shot"><img src="media/computer.jpg" width="560" height="316" alt=""><time>00:03</time></div>
+        <div class="cue"><time>00:03</time><svg viewBox="0 0 216 42" aria-hidden="true" preserveAspectRatio="none"><path d="M1 4v34M4 6v30M7 6v30M10 4v34M13 7v28M16 6v30M19 5v32M22 11v20M25 8v26M28 4v34M31 2v38M34 5v32M37 5v32M40 10v22M43 10v22M46 6v30M49 7v28M52 7v28M55 5v32M58 7v28M61 7v28M64 6v30M67 5v32M70 6v30M73 6v30M76 10v22M79 4v34M82 6v30M85 7v28M88 8v26M91 5v32M94 5v32M97 10v22M100 6v30M103 6v30M106 9v24M109 6v30M112 16v10M115 7v28M118 6v30M121 5v32M124 5v32M127 12v18M130 4v34M133 7v28M136 10v22M139 7v28M142 8v26M145 5v32M148 8v26M151 8v26M154 7v28M157 7v28M160 6v30M163 4v34M166 7v28M169 9v24M172 6v30M175 8v26M178 10v22M181 6v30M184 4v34M187 10v22M190 6v30M193 6v30M196 15v12M199 4v34M202 8v26M205 8v26M208 7v28M211 7v28M214 17v8"/></svg></div>
+        <div class="shot"><img src="media/computer.jpg" width="560" height="316" alt=""></div>
         <strong><span lang="en">Computer use</span><span lang="zh">电脑操作</span></strong>
         <p><span lang="en">Correct a PDF filename, then recover a missing table.</span><span lang="zh">纠正 PDF 文件名，再恢复丢失的表格。</span></p>
       </a>
       <a class="chapter" href="media/showcase.mp4#t=85.6" data-time="85.6" data-film="phone">
-        <div class="shot"><img src="media/phone.jpg" width="560" height="316" alt=""><time>01:25</time></div>
+        <div class="cue"><time>01:25</time><svg viewBox="0 0 216 42" aria-hidden="true" preserveAspectRatio="none"><path d="M1 16v10M4 5v32M7 2v38M10 6v30M13 10v22M16 4v34M19 2v38M22 4v34M25 5v32M28 5v32M31 6v30M34 5v32M37 5v32M40 7v28M43 9v24M46 13v16M49 1v40M52 5v32M55 6v30M58 11v20M61 14v14M64 4v34M67 6v30M70 14v14M73 16v10M76 13v16M79 13v16M82 14v14M85 15v12M88 14v14M91 13v16M94 3v36M97 9v24M100 4v34M103 4v34M106 5v32M109 14v14M112 1v40M115 7v28M118 5v32M121 8v26M124 15v12M127 14v14M130 13v16M133 14v14M136 4v34M139 1v40M142 7v28M145 6v30M148 5v32M151 7v28M154 9v24M157 13v16M160 13v16M163 13v16M166 7v28M169 1v40M172 6v30M175 6v30M178 10v22M181 12v18M184 1v40M187 1v40M190 5v32M193 9v24M196 8v26M199 5v32M202 4v34M205 11v20M208 15v12M211 14v14M214 16v10"/></svg></div>
+        <div class="shot"><img src="media/phone.jpg" width="560" height="316" alt=""></div>
         <strong><span lang="en">Phone use</span><span lang="zh">手机操作</span></strong>
         <p><span lang="en">Fix a duplicate number and move an alarm to 6:15.</span><span lang="zh">删除重复号码，把闹钟提前到 6:15。</span></p>
       </a>
       <a class="chapter" href="media/showcase.mp4#t=111.6" data-time="111.6" data-film="game">
-        <div class="shot"><img src="media/game.jpg" width="560" height="316" alt=""><time>01:51</time></div>
+        <div class="cue"><time>01:51</time><svg viewBox="0 0 216 42" aria-hidden="true" preserveAspectRatio="none"><path d="M1 15v12M4 5v32M7 2v38M10 13v16M13 2v38M16 7v28M19 6v30M22 13v16M25 5v32M28 1v40M31 6v30M34 15v12M37 15v12M40 15v12M43 14v14M46 14v14M49 7v28M52 4v34M55 6v30M58 8v26M61 13v16M64 15v12M67 15v12M70 13v16M73 15v12M76 13v16M79 15v12M82 13v16M85 9v24M88 3v36M91 9v24M94 13v16M97 3v36M100 1v40M103 5v32M106 11v20M109 15v12M112 15v12M115 14v14M118 8v26M121 6v30M124 9v24M127 6v30M130 3v36M133 16v10M136 14v14M139 14v14M142 12v18M145 15v12M148 14v14M151 14v14M154 15v12M157 15v12M160 6v30M163 8v26M166 4v34M169 8v26M172 15v12M175 14v14M178 14v14M181 14v14M184 14v14M187 2v38M190 4v34M193 7v28M196 8v26M199 3v36M202 4v34M205 6v30M208 12v18M211 15v12M214 17v8"/></svg></div>
+        <div class="shot"><img src="media/game.jpg" width="560" height="316" alt=""></div>
         <strong><span lang="en">Gameplay</span><span lang="zh">游戏</span></strong>
         <p><span lang="en">Follow spoken cues while aiming for 1,500 points.</span><span lang="zh">一边听语音提示，一边冲击 1,500 分。</span></p>
       </a>
       <a class="chapter" href="media/showcase.mp4#t=142" data-time="142" data-film="arm">
-        <div class="shot"><img src="media/arm.jpg" width="560" height="316" alt=""><time>02:22</time></div>
+        <div class="cue"><time>02:22</time><svg viewBox="0 0 216 42" aria-hidden="true" preserveAspectRatio="none"><path d="M1 16v10M4 4v34M7 2v38M10 5v32M13 8v26M16 5v32M19 3v36M22 5v32M25 11v20M28 15v12M31 3v36M34 8v26M37 5v32M40 7v28M43 8v26M46 14v14M49 15v12M52 14v14M55 5v32M58 5v32M61 10v22M64 1v40M67 2v38M70 3v36M73 7v28M76 2v38M79 3v36M82 14v14M85 5v32M88 9v24M91 4v34M94 6v30M97 6v30M100 7v28M103 6v30M106 15v12M109 15v12M112 15v12M115 14v14M118 15v12M121 13v16M124 13v16M127 1v40M130 2v38M133 7v28M136 2v38M139 6v30M142 2v38M145 13v16M148 6v30M151 5v32M154 4v34M157 5v32M160 6v30M163 8v26M166 10v22M169 14v14M172 6v30M175 6v30M178 8v26M181 1v40M184 3v36M187 10v22M190 7v28M193 6v30M196 7v28M199 5v32M202 6v30M205 8v26M208 15v12M211 15v12M214 16v10"/></svg></div>
+        <div class="shot"><img src="media/arm.jpg" width="560" height="316" alt=""></div>
         <strong><span lang="en">Robot arm</span><span lang="zh">机械臂</span></strong>
         <p><span lang="en">Put the milk back and pick up the soup instead.</span><span lang="zh">放回牛奶，改拿汤罐头。</span></p>
       </a>
       <a class="chapter" href="media/showcase.mp4#t=178.2" data-time="178.2" data-film="g1">
-        <div class="shot"><img src="media/g1.jpg" width="560" height="316" alt=""><time>02:58</time></div>
+        <div class="cue"><time>02:58</time><svg viewBox="0 0 216 42" aria-hidden="true" preserveAspectRatio="none"><path d="M1 17v8M4 2v38M7 5v32M10 10v22M13 4v34M16 10v22M19 5v32M22 12v18M25 10v22M28 9v24M31 16v10M34 16v10M37 5v32M40 3v36M43 11v20M46 10v22M49 17v8M52 16v10M55 15v12M58 14v14M61 15v12M64 16v10M67 14v14M70 15v12M73 12v18M76 7v28M79 5v32M82 4v34M85 1v40M88 7v28M91 13v16M94 15v12M97 15v12M100 3v36M103 6v30M106 7v28M109 4v34M112 11v20M115 13v16M118 16v10M121 15v12M124 15v12M127 15v12M130 17v8M133 17v8M136 15v12M139 15v12M142 15v12M145 16v10M148 14v14M151 14v14M154 15v12M157 15v12M160 1v40M163 5v32M166 9v24M169 10v22M172 16v10M175 16v10M178 15v12M181 5v32M184 7v28M187 11v20M190 8v26M193 2v38M196 11v20M199 17v8M202 17v8M205 16v10M208 16v10M211 15v12M214 18v6"/></svg></div>
+        <div class="shot"><img src="media/g1.jpg" width="560" height="316" alt=""></div>
         <strong><span lang="en">Unitree G1</span><span lang="zh">人形机器人 G1</span></strong>
         <p><span lang="en">Add a third ball and count the next 15 catches.</span><span lang="zh">加上第三个球，数接下来的 15 次接球。</span></p>
       </a>
@@ -88,7 +106,7 @@
     <section class="wrap block" id="arch">
       <div class="split">
         <div>
-          <p class="kicker"><span lang="en">How it works</span><span lang="zh">工作原理</span></p>
+          <p class="kicker"><b>02</b><span lang="en">Design</span><span lang="zh">系统设计</span></p>
           <h2><span lang="en">What happens when the user cuts in?</span><span lang="zh">用户插话时，智能体会怎么做？</span></h2>
           <p lang="en">The user asks for tomorrow’s weather. Four seconds in, they correct themselves. Both runs replay the same request. Change the agent’s policy to see how long it keeps talking.</p>
           <p lang="zh">用户先问明天天气，第 4 秒改口要问后天。两次运行回放相同的语音请求。切换智能体的策略，看看它还会继续说多久。</p>
@@ -120,7 +138,7 @@
   </div>
 
   <section class="wrap block" id="episodes">
-    <p class="kicker"><span lang="en">Episode explorer</span><span lang="zh">交互记录</span></p>
+    <p class="kicker"><b>03</b><span lang="en">Episode explorer</span><span lang="zh">交互记录</span></p>
     <h2><span lang="en">Listen to both sides of a call</span><span lang="zh">听一段完整通话</span></h2>
     <p><span lang="en">Follow the speakers and turn scores as the recording plays. Switch languages for a different call.</span><span lang="zh">播放时可跟踪双方语音和每轮评分。切换页面语言可试听另一段通话。</span></p>
     <figure class="player" id="player" aria-label="Recorded episode player">
@@ -163,7 +181,7 @@
   </section>
   <section class="wrap block split" id="start">
     <div>
-      <p class="kicker"><span lang="en">Quick start</span><span lang="zh">快速上手</span></p>
+      <p class="kicker"><b>04</b><span lang="en">Quick start</span><span lang="zh">快速上手</span></p>
       <h2><span lang="en">Run your first episode</span><span lang="zh">运行第一条交互轨迹</span></h2>
       <p><span lang="en">With Python 3.12 and uv, run the two weather calls above and a toy phone task on your laptop. No GPU, API key or emulator required.</span><span lang="zh">使用 Python 3.12 和 uv，在笔记本上复现上面的两次天气对话，再试试模拟手机任务。无需 GPU、API 密钥或手机模拟器。</span></p>
       <p><span lang="en">Open</span><span lang="zh">打开</span> <code>runs/minimal/index.html</code> <span lang="en">to replay the first call. Compare it with the viewer in</span><span lang="zh">回放第一段对话，与</span> <code>runs/continue/</code><span lang="en">.</span><span lang="zh"> 中的结果对比。</span></p>

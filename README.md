@@ -29,7 +29,7 @@ Choose a chapter to open the player at that point.
 | [01:25](https://yinhongliu.com/InteractionGym/#phone) | Phone use · Android | The caller spots a duplicate number, then changes the alarm from 6:45 to 6:15. |
 | [01:51](https://yinhongliu.com/InteractionGym/#game) | Gameplay · OpenTyrian | The caller warns the agent about its shields while it works towards 1,500 points. |
 | [02:22](https://yinhongliu.com/InteractionGym/#arm) | Robot arm · LIBERO | The arm lifts the milk. The caller asks for a soup can instead, specifies a 10 cm move, then gives permission to release it. |
-| [02:58](https://yinhongliu.com/InteractionGym/#g1) | Humanoid · Unitree G1 | The caller adds a third ball and asks the robot to count the next 15 catches. |
+| [02:58](https://yinhongliu.com/InteractionGym/#g1) | Humanoid · Unitree G1 | The caller adds a third ball and asks the robot to count the next 15 catches. [Step through the motion](https://yinhongliu.com/InteractionGym/#motion). |
 
 The first chapter is an edited replay of a Qwen4-35B-A3B OSWorld run with new English dialogue. Both file checks passed in the source run. The other four chapters use scripted interactions. IG synthesised the voices with recorded references for the callers and mixed room acoustics and background noise into the audio. [Media credits](demo/README.md#licences)
 
