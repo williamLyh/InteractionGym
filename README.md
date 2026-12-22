@@ -1,16 +1,42 @@
-# InteractionGym: Closed-Loop Simulation for Real-Time Omni Agents
+<h1 align="center">InteractionGym</h1>
+<p align="center"><strong>Closed-Loop Simulation for Real-Time Omni Agents</strong></p>
+<p align="center">Yinhong Liu · University of Cambridge</p>
+<p align="center">
+  <a href="https://yinhongliu.com/InteractionGym/">Project page</a> ·
+  <a href="docs/InteractionGym.pdf">Technical report</a> ·
+  <a href="#quick-start-no-gpu">Quick start</a> ·
+  <a href="#environments">Environments</a> ·
+  <a href="#documentation">Documentation</a>
+</p>
 
-[Technical report (PDF)](docs/InteractionGym.pdf) · [Project page](https://yinhongliu.com/InteractionGym/) · [Quick start](#quick-start-no-gpu) · [Environments](#environments) · [Documentation](#documentation)
+**InteractionGym (IG)** lets a simulated user listen to an agent, see what it does and change the task while it acts. A caller can catch a duplicated filename before export or ask a robot to put the milk back while it is still holding the carton.
 
-**InteractionGym (IG)** simulates real-time omni agents that listen, speak, see and act at the same time. A caller can interrupt an answer, spot a mistake on a shared screen or change a request while a tool is running. What the agent does changes what the caller says next.
+<a href="https://yinhongliu.com/InteractionGym/#showcase"><img src="docs/media/demos/showcase.gif" alt="Watch the 3-minute showcase of computer use, phone use, gameplay, robot manipulation and humanoid juggling" width="100%"></a>
 
-Speech, camera frames, tool results and actions share a **virtual clock**. During data synthesis, an offline model can spend several seconds choosing an action that takes effect 200 ms after an observation. To study the cost of delay, charge the agent for its inference time and let the world advance while it thinks. A robot may then miss a ball it could have caught.
-
-Use the same [episode format](docs/FORMAT.md) to synthesise demonstrations, evaluate agents or collect reinforcement learning rollouts. Swap the user, policy or world through [YAML bundles](#configuring-a-run). Start with a scripted call on a laptop or connect a full-duplex model, a tool service or an interactive simulator.
-
-Research code · v0.1.0 · APIs may change.
+<p align="center">
+  <a href="https://yinhongliu.com/InteractionGym/#showcase"><b>▶ Watch the showcase · 3:21</b></a> &nbsp; · &nbsp;
+  <a href="https://yinhongliu.com/InteractionGym/media/showcase.mp4">1080p MP4 · 43 MB</a> &nbsp; · &nbsp;
+  <a href="demo/media/showcase.vtt">English transcript</a>
+</p>
 
 ## Demos
+
+Choose a chapter to open the player at that point.
+
+| Start | Environment | What changes while the agent acts |
+|---|---|---|
+| [00:03](https://yinhongliu.com/InteractionGym/#computer) | Computer use · OSWorld | The caller interrupts a Calc-to-Writer task to export a receipt. They catch two filenames joined together, then help the agent save the table as a Word document. |
+| [01:25](https://yinhongliu.com/InteractionGym/#phone) | Phone use · Android | The caller spots a duplicate number, then changes the alarm from 6:45 to 6:15. |
+| [01:51](https://yinhongliu.com/InteractionGym/#game) | Gameplay · OpenTyrian | The caller warns the agent about its shields while it works towards 1,500 points. |
+| [02:22](https://yinhongliu.com/InteractionGym/#arm) | Robot arm · LIBERO | The arm lifts the milk. The caller asks for a soup can instead, specifies a 10 cm move, then gives permission to release it. |
+| [02:58](https://yinhongliu.com/InteractionGym/#g1) | Humanoid · Unitree G1 | The caller adds a third ball and asks the robot to count the next 15 catches. |
+
+The first chapter is an edited replay of a Qwen4-35B-A3B OSWorld run with new English dialogue. Both file checks passed in the source run. The other four chapters use scripted interactions. IG synthesised the voices with recorded references for the callers and mixed room acoustics and background noise into the audio. [Media credits](demo/README.md#licences)
+
+### Original recordings
+
+<details>
+<summary>Watch the four original task runs separately · Qwen4-35B-A3B on Isambard-AI</summary>
 
 In these four calls, Qwen4-35B-A3B plays both the assistant and a simulated caller who can see the shared screen or camera view. Each world checks its own goal. Select a sped-up preview to watch the full recording. The computer and phone calls include audio.
 
@@ -37,35 +63,39 @@ In these four calls, Qwen4-35B-A3B plays both the assistant and a simulated call
 </tr>
 </table>
 
+</details>
+
+For turn-by-turn analysis, [listen to a scored call](https://yinhongliu.com/InteractionGym/#episodes), [inspect an episode](https://yinhongliu.com/InteractionGym/examples/) or follow a shared browser session in [OpenApps](https://yinhongliu.com/InteractionGym/openapps/) or [AutoWebWorld](https://yinhongliu.com/InteractionGym/autowebworld/).
+
+## How it works
+
+1. **Schedule events on one clock.** Speech, frames, tool results and physical actions share a virtual timeline. Give an offline policy a fixed decision interval for data synthesis, or count inference time and let the world advance between decisions. [Compare two interruption policies](https://yinhongliu.com/InteractionGym/#arch).
+2. **Compose the interaction from plugins.** A [YAML bundle](#configuring-a-run) selects the user, agent, environment and scorers. Each environment defines what its actions can do, including whether an operation can be interrupted.
+3. **Keep the evidence together.** Each [episode](#output-data) records what the participants heard and saw, what the agent did and how the world changed. Replay it in the viewer or process the JSONL for data synthesis and evaluation.
+
 ## Environments
 
 | Interaction | What changes during the episode | Start here |
 |---|---|---|
 | Full-duplex dialogue | The caller reacts to the words heard so far, even while the agent is speaking. | [User modes](examples/user_modes.py) · [Roles](docs/ROLES.md) |
 | Tools and services | A request can change while a lookup is pending. Either participant can have tools. | [Tool examples](examples/tools_demo.py) · [Add a backend](#adding-your-own-tool-environment) |
-| Computer and phone use (CUA) | The caller sees the result of a click, corrects a value or asks for the next step. | [Toy phone](src/interaction_gym/cua/adapters/toy.py) · [Desktop and phone](examples/cua_demo.py) |
-| Robot use (RUA) | Objects keep moving during the time charged to each decision. | [Catch](examples/catch_demo.py) · [Juggle](examples/juggle_demo.py) |
+| Computer and phone use (CUA / PUA) | The caller sees the result of a click, corrects a value or asks for the next step. | [Toy phone](src/interaction_gym/cua/adapters/toy.py) · [Desktop and phone](examples/cua_demo.py) |
+| Robot use (RUA) | Objects keep moving during the time charged to each decision. | [Manipulation](src/interaction_gym/bundles/robot_voice_mujoco.yml) · [Catch](examples/catch_demo.py) · [Juggle](examples/juggle_demo.py) |
 | Games | A caller can give instructions or play alongside the agent. | [Cooperative cooking](src/interaction_gym/bundles/cua_overcooked.yml) · [Tyrian](src/interaction_gym/bundles/cua_tyrian.yml) |
 
 For a new service, implement `ToolBackend`. For a world with a screen or camera, implement [`CUAEnv`](src/interaction_gym/cua/adapter.py) to expose observations, actions and a state checker. [`CUABackend`](src/interaction_gym/cua/backend.py) connects that world to the same tool interface. See the [adapter implementations](src/interaction_gym/cua/adapters/), [clock and caller notes](docs/notes/CUA_DUPLEX.md) and [Android VM setup](docs/notes/CUA_ANDROID_VM.md).
 
-## News
-
-- **2026-12-21.** The [technical report](docs/InteractionGym.pdf) describes the simulation kernel, virtual clock and data synthesis pipeline through an OSWorld session. Four [demos](#demos) recorded on Isambard-AI show the same interface across computers, phones, robots and games.
-- **2026-11-23.** MiniCPM-o 4.5 gained input-clocked sessions in vLLM-Omni [#10788](https://github.com/vllm-project/vllm-omni/pull/10788). See the [patch guide](patches/vllm-omni/README.md) for supported bases.
-- **2026-11-19.** vLLM-Omni merged [#8485](https://github.com/vllm-project/vllm-omni/pull/8485), the protocol IG uses to advance a duplex session in lockstep with the simulation clock.
-- **2026-10-13.** vLLM-Omni merged the per-session audio feature extractor for MiniCPM-o [#8638](https://github.com/vllm-project/vllm-omni/pull/8638).
-
 ## Install
 
-Python 3.12 with [uv](https://docs.astral.sh/uv/):
+Use Python 3.12 with [uv](https://docs.astral.sh/uv/).
 
 ```bash
-git clone https://github.com/williamLyh/InteractionGym && cd InteractionGym
-uv sync && uv run pytest -q          # deterministic tests, no models or network
+git clone https://github.com/williamLyh/InteractionGym
+cd InteractionGym
+uv sync
 ```
 
-The quick start uses the base install. For optional model servers, benchmark loaders and simulators, see [Getting started](docs/GETTING_STARTED.md) and the [extras in pyproject.toml](pyproject.toml).
+Run `uv run pytest -q` to check the installation. The quick start uses the base install. For optional model servers, benchmark loaders and simulators, see [Getting started](docs/GETTING_STARTED.md) and the [extras in pyproject.toml](pyproject.toml).
 
 ## Quick start (no GPU)
 
@@ -79,7 +109,7 @@ uv run ig run cua --out runs/phone
 
 Open `index.html` in each output directory to inspect the timeline, or read `episodes.jsonl` for the underlying records.
 
-- **Weather call.** At 4.0 s the caller interrupts with “Sorry, I meant the day after tomorrow.” In `runs/minimal` the agent stops at 4.2 s. In `runs/continue` it finishes the forecast for the wrong day. Compare the `outcome` for turn `u1` in `eval.scores.events`.
+- **Weather call.** At 4.0 s the caller interrupts with “Sorry, I meant the day after tomorrow.” In `runs/minimal` the agent stops at 4.2 s. In `runs/continue` it finishes the forecast for the wrong day at 7.094 s. Compare the `outcome` for turn `u1` in `eval.scores.events`.
 - **Toy phone.** Open the staged contact-and-alarm episode in `runs/phone`. The caller asks for a contact first, then requests an alarm on the same phone. In `episodes.jsonl`, inspect the actions and results under `turns[].tool_calls`.
 
 The weather bundle replays the correction at a fixed time. For a caller that decides when to interrupt based on the agent's words, try [`examples/minimal.py`](examples/minimal.py). [`examples/user_modes.py`](examples/user_modes.py) compares three caller policies with fake models.
@@ -90,6 +120,9 @@ uv run python examples/user_modes.py --html runs/user_modes.html
 ```
 
 ### The interaction loop
+
+<details>
+<summary>Step through one episode in Python</summary>
 
 This standalone example uses a replayed caller and a scripted agent. The policy acts every 200 ms. The simulator delivers events at their own timestamps between decisions.
 
@@ -120,6 +153,8 @@ async def main():
 
 asyncio.run(main())
 ```
+
+</details>
 
 ## Configuring a run
 
@@ -183,6 +218,9 @@ print(episodes[0]["eval"]["scores"]["events"])
 
 ## With real models
 
+<details>
+<summary>Connect speech, tool-calling and duplex models</summary>
+
 For a generated caller with a consistent voice, connect a chat model, a speech synthesiser and a voice cloning service. The MiniCPM-o example uses a [local duplex server](#local-duplex-serving-with-vllm-omni). For an agent that watches and operates a screen, see [`examples/cua_demo.py`](examples/cua_demo.py) and its [`cua_live` bundle](src/interaction_gym/bundles/cua_live.yml).
 
 ```bash
@@ -225,7 +263,12 @@ python3 scripts/apply_vllm_omni_patch.py --python ~/envs/omni/bin/python      # 
 
 Reapply the matching patch after reinstalling vLLM-Omni. Use `--status` to check the installation.
 
+</details>
+
 ## Adding your own tool environment
+
+<details>
+<summary>Implement a Python function or a stateful tool backend</summary>
 
 Tools are one more node in the env. A `ToolWorld` node runs the calls, delivers each result after a simulated latency, and forks its state with the episode. A tool environment plugs into it through a `ToolBackend` adapter. The agent calls on the `policy.tool_call` stream and hears results on `tool.result`, at the simulated time they arrive, so it can keep talking (or be interrupted) while a call is pending.
 
@@ -310,7 +353,12 @@ Optional hooks:
 - Following a procedure: [integrations/sopbench.py](src/interaction_gym/integrations/sopbench.py) is SOPBench (seven customer-service domains, 830 cases), spoken: the caller gives their details only when asked; the agent gets SOPBench's prompt and SOP (`structured`, `list` or `structured+order`) and must verify the SOP's conditions with function calls before it acts or declines; SOPBench's own verifier scores the calls and the final database. Its verdicts match SOPBench's released GPT-4o runs on 586 of 593 replayed cases. About two thirds of the cases are requests to decline, and doing nothing passes those, so report the two kinds separately. Example: [examples/sopbench_demo.py](examples/sopbench_demo.py).
 - Design notes: [docs/DESIGN.md §2.5](docs/DESIGN.md#25-tool-calls-one-interface--adapters-toolspy-implemented).
 
-## GPU tuner: run it before any large run
+</details>
+
+## GPU tuner
+
+<details>
+<summary>Inspect the eight-GPU example and run the tuner</summary>
 
 A run serves several models at once (the duplex agent, the user LLM, TTS and clone TTS), and **how the GPUs and session caps are split between them decides throughput far more than any single server setting**. A hand-written split typically leaves some services idle while the agent is the bottleneck. The tuner runs real episodes on the current layout, measures GPU util, queues and per-service wait time, and moves GPUs and session caps toward the measured load.
 
@@ -328,7 +376,12 @@ PYTHONPATH=src:. python examples/gpu_tuner.py loop --layout "agent=2/3/4/5,llm=0
                                                                    # on the GPU host: measure the running layout, propose a better one
 ```
 
+</details>
+
 ## Benchmarks
+
+<details>
+<summary>Run benchmarks with optional extras</summary>
 
 ```bash
 uv sync --extra vllm-omni --extra fdbench
@@ -341,11 +394,14 @@ uv run python examples/fdb3_ab.py --help                                        
 
 The repository ships loaders only, no benchmark data, and several datasets are non-commercial. See [docs/BENCHMARKS.md](docs/BENCHMARKS.md) and [THIRD_PARTY.md](THIRD_PARTY.md). The release results are in [results/BENCHMARKS.md](results/BENCHMARKS.md).
 
+</details>
+
 ## Documentation
 
-| | |
+| Guide | What you will find |
 |---|---|
 | [Technical report (PDF)](docs/InteractionGym.pdf) | Core design, implementation and an OSWorld data synthesis example |
+| [Project page](https://yinhongliu.com/InteractionGym/) · [Voice demos](https://yinhongliu.com/InteractionGym/demo/) | Five video chapters, a timing comparison and interactive recordings in English and Mandarin |
 | [GETTING_STARTED](docs/GETTING_STARTED.md) | install, extras, first episodes, real models, τ²-bench / AutomationBench |
 | [DESIGN](docs/DESIGN.md) | the simulation model and its concepts |
 | [ARCHITECTURE](docs/ARCHITECTURE.md) | kernel vs plugins, the seams, layered configuration, `ig run`, what the parity runs found |
@@ -356,9 +412,17 @@ The repository ships loaders only, no benchmark data, and several datasets are n
 | [agent_server](docs/agent_server.md), [AGENT_TRACE](docs/AGENT_TRACE.md) | agent-server protocol, token trace |
 | [GPU_TUNER](docs/GPU_TUNER.md) | serving-layout tuner, measured speed-up |
 
+## News
+
+- **2026-12-22.** The new [project page](https://yinhongliu.com/InteractionGym/) brings together five [demo chapters](#demos), a comparison of interruption policies and scored calls in English and Mandarin.
+- **2026-12-21.** The [technical report](docs/InteractionGym.pdf) describes the simulation kernel, virtual clock and data synthesis pipeline through an OSWorld session. Four [original recordings](#original-recordings) recorded on Isambard-AI show the same interface across computers, phones, robots and games.
+- **2026-11-23.** MiniCPM-o 4.5 gained input-clocked sessions in vLLM-Omni [#10788](https://github.com/vllm-project/vllm-omni/pull/10788). See the [patch guide](patches/vllm-omni/README.md) for supported bases.
+- **2026-11-19.** vLLM-Omni merged [#8485](https://github.com/vllm-project/vllm-omni/pull/8485), the protocol IG uses to advance a duplex session in lockstep with the simulation clock.
+- **2026-10-13.** vLLM-Omni merged the per-session audio feature extractor for MiniCPM-o [#8638](https://github.com/vllm-project/vllm-omni/pull/8638).
+
 ## Noise data
 
-No audio is shipped. By default the simulated user's background ambience (home, office, car, cafe, street) is real
+The Python package ships no noise bank. By default the simulated user's background ambience (home, office, car, cafe, street) is real
 recordings from **DEMAND**: about 80 MB, fetched from Zenodo on first use into `~/.cache/interaction_gym/soundbank`.
 Set `IG_SOUNDBANK` to use another directory, or `IG_SOUNDBANK=synthetic` to use the synthetic stand-ins. If the fetch
 fails, the env falls back to synthetic noise. DEMAND is licensed CC BY-SA 3.0, so a bank derived from it is ShareAlike:

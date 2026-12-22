@@ -5,7 +5,7 @@
     python scripts/build_site.py --examples runs/aww2 --tab autowebworld   # ... or into another tab's directory
     python scripts/build_site.py                                   # only refresh the tab bar on existing pages
 
-The site has these tabs, shown as one bar at the top of every page:
+The overview has its own navigation. Each viewer has a tab bar linking these pages:
 
 - ``demo/index.html``: the project page (written by hand).
 - ``demo/demo/index.html``: the interactive demo (recorded takes, written by hand; ``scripts/inline_demo.py``).
@@ -121,7 +121,7 @@ def main() -> None:
     args = ap.parse_args()
     if args.examples:
         copy_examples(args.examples, args.bitrate, args.tab)
-    put_nav(SITE / "index.html", "home", "")
+    # The landing page links to the same viewers from its own responsive header.
     for key, _, _ in TABS[1:]:
         for page in sorted((SITE / key).glob("*.html")):
             put_nav(page, key, "../")

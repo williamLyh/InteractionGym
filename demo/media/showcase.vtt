@@ -1,0 +1,205 @@
+WEBVTT
+
+00:03.570 --> 00:05.800
+User: Could you copy this price list from Calc
+
+00:05.800 --> 00:08.385
+User: into a Writer table? Keep all the formatting.
+
+00:08.490 --> 00:10.100
+User: Save the document on my desktop.
+
+00:10.100 --> 00:11.980
+User: I’ll give you the name in a minute.
+
+00:12.300 --> 00:14.415
+Agent: I’ve copied the sheet. I’ll leave Writer open…
+
+00:14.420 --> 00:16.380
+User: Before you finish that, can you make a PDF
+
+00:16.380 --> 00:18.655
+User: from the receipt photo in my home folder?
+
+00:19.800 --> 00:22.705
+Agent: I’ve got the photo open. Where should I save the PDF?
+
+00:22.990 --> 00:26.230
+User: On the desktop. Call it receipt.pdf.
+
+00:26.580 --> 00:28.805
+Agent: Okay, I’ll export it as receipt…
+
+00:28.810 --> 00:32.520
+User: Wait! Make that receipt_v2.pdf.
+
+00:32.920 --> 00:36.700
+User: That still says receipt.pdf. You need to change the name.
+
+00:37.120 --> 00:38.600
+User: The two names ran together.
+
+00:38.600 --> 00:40.640
+User: Select the whole thing and replace it.
+
+00:40.850 --> 00:43.280
+Agent: I see it. I’ll clear the name and type it again.
+
+00:43.640 --> 00:45.725
+User: That’s it. Go ahead and export it.
+
+00:46.620 --> 00:48.715
+Agent: The receipt is saved. I’ll switch back to Writer…
+
+00:48.720 --> 00:51.470
+User: The PDF looks good, but where’s the Writer document?
+
+00:52.230 --> 00:54.120
+Agent: Writer recovered a blank document.
+
+00:54.120 --> 00:55.600
+Agent: I’ll copy the table again.
+
+00:56.220 --> 00:58.795
+Agent: The table is back in Writer. What should I name the file?
+
+00:58.800 --> 01:01.600
+User: price.docx. Put it on the desktop.
+
+01:01.920 --> 01:03.925
+Agent: All right. I’ll save it on the desktop.
+
+01:04.190 --> 01:06.700
+User: Wait. The file type still says ODF.
+
+01:06.700 --> 01:08.220
+User: Please change it to Word.
+
+01:08.640 --> 01:10.625
+Agent: I’ll look for the Word format in the list.
+
+01:11.480 --> 01:14.480
+User: Look for the Word option. I need to open this in Word.
+
+01:15.020 --> 01:17.925
+Agent: I’ve selected the Word format. I’ll confirm it now.
+
+01:18.680 --> 01:20.380
+Agent: Both files are on your desktop.
+
+01:20.380 --> 01:22.785
+Agent: The Word document and the receipt PDF.
+
+01:23.110 --> 01:24.490
+User: Perfect. Thanks!
+
+01:26.100 --> 01:27.380
+User: Save a new contact.
+
+01:27.380 --> 01:30.905
+User: The number is (415) 555-0148.
+
+01:31.250 --> 01:32.770
+Agent: What name should I use?
+
+01:33.160 --> 01:34.025
+User: Maya Chen.
+
+01:36.900 --> 01:38.685
+User: Wait, you entered the number twice.
+
+01:38.950 --> 01:40.500
+Agent: I’ll remove the extra one.
+
+01:41.850 --> 01:44.352
+User: And set an alarm for 6:45 tomorrow morning.
+
+01:45.450 --> 01:47.045
+User: Actually, make it 6:15.
+
+01:47.600 --> 01:50.500
+Agent: Your alarm is set for 6:15 in the morning.
+
+01:52.000 --> 01:54.710
+User: Take the controls. Can you get 1,500 points?
+
+01:55.070 --> 01:56.430
+Agent: Let’s give it a shot.
+
+01:58.320 --> 01:59.985
+User: Keep firing through the next wave!
+
+02:03.700 --> 02:04.650
+User: How close are we?
+
+02:05.100 --> 02:06.780
+Agent: Just under a thousand.
+
+02:08.270 --> 02:10.160
+User: Watch your shields. Keep moving!
+
+02:14.100 --> 02:15.660
+User: Come on, you’re almost there!
+
+02:17.800 --> 02:21.030
+Agent: We made it! 1,525 points.
+
+02:22.550 --> 02:24.647
+User: Could you put the milk in the basket?
+
+02:24.647 --> 02:26.650
+User: Careful with the bottle next to it.
+
+02:26.800 --> 02:29.800
+Robot: Sure, I'll put the milk in the basket for you.
+
+02:31.000 --> 02:32.651
+User: Wait! Put the milk back.
+
+02:32.651 --> 02:34.345
+User: Grab the blue soup can instead,
+
+02:34.345 --> 02:35.800
+User: but don't put it in yet.
+
+02:36.000 --> 02:38.050
+Robot: Okay, I'll put the milk back
+
+02:38.050 --> 02:40.000
+Robot: and grab the soup can instead.
+
+02:42.900 --> 02:45.338
+User: Move it ten centimeters toward the basket,
+
+02:45.338 --> 02:46.550
+User: and hold it there.
+
+02:46.700 --> 02:50.350
+Robot: Okay, I'll move it ten centimeters closer to the basket.
+
+02:50.500 --> 02:52.091
+User: Yeah, that looks good.
+
+02:52.091 --> 02:53.600
+User: Go ahead and drop it in.
+
+02:53.750 --> 02:56.850
+Robot: Okay, I'll put the soup can in the basket for you.
+
+02:58.450 --> 03:01.220
+User: Start juggling with just the red and blue balls.
+
+03:01.490 --> 03:02.690
+Robot: I’ll start with two.
+
+03:05.160 --> 03:07.070
+User: Okay, add the yellow one now.
+
+03:07.420 --> 03:09.315
+User: Count 15 catches from here.
+
+03:13.100 --> 03:14.295
+User: How many did you get?
+
+03:15.000 --> 03:17.020
+Robot: Fifteen catches. No drops.
