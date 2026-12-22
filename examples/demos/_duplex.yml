@@ -1,0 +1,13 @@
+# Model-driven voice call. The task supplies the persona, opening and the agent prompt.
+- extends: minicpmo_suite
+- id: tasks
+  plugin: task/inline
+- set:
+    controlled.chunk_ms: 1000
+    agent.audio_out: true
+    lines.system: !py interaction_gym.user:USER_SYSTEM
+    user.soundscape: {bank: "${IG_SOUNDBANK:-synthetic}", background: scenario}
+    user.timing: {response_delay: {}}
+    driver.concurrency: 1
+    driver.media: true
+    env.max_ms: 180000

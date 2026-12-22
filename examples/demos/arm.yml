@@ -1,0 +1,114 @@
+# Robot arm · LIBERO object 0, trial 0
+# ig run examples/demos/arm.yml --out runs/arm
+# The default plays a fixed transcript and tool trace in IG. Times are absolute ms.
+# 17 relative moves and one stop from the original robot run, retimed for the English edit. Native units are cm and radians.
+# Optional voice mix: patches/voice.yml and patches/room.yml with IG_ROOM=kitchen.
+# Soundscape: home, DEMAND DKITCHEN or a local recording via bed.spec.file.
+default:
+  - extends: _replay
+  - id: tasks
+    config:
+      tasks:
+        - id: arm-replay
+          scenario:
+            instructions: "Return the milk, pick up the soup can, move it ten centimetres toward the basket, hold and release on request."
+            profile: {language: en, surroundings: home}
+            mode: scripted
+  - id: user
+    config:
+      voice: {voice: ryan, style: neutral}
+      turns:
+        - {t: 650, dur: 3815, text: 'Could you put the milk in the basket? Careful with the bottle next to it.'}
+        - {t: 9000, dur: 4635, text: 'Wait! Put the milk back. Grab the blue soup can instead, but don''t put it in yet.', intent: correction}
+        - {t: 21000, dur: 3365, text: 'Move it ten centimeters toward the basket, and hold it there.'}
+        - {t: 28600, dur: 2875, text: 'Yeah, that looks good. Go ahead and drop it in.'}
+  - id: agent
+    config:
+      voice: {voice: aiden, style: neutral}
+      turns:
+        - {t: 4900, dur: 2640, text: 'Sure, I''ll put the milk in the basket for you.'}
+        - {t: 14050, dur: 3680, text: 'Okay, I''ll put the milk back and grab the soup can instead.'}
+        - {t: 24800, dur: 3310, text: 'Okay, I''ll move it ten centimeters closer to the basket.'}
+        - {t: 31850, dur: 2840, text: 'Okay, I''ll put the soup can in the basket for you.'}
+      calls: &calls
+        - {t: 5100, name: move, arguments: {arm: {x: 25.738, y: -19.003, z: -5.8, roll: -0.001, pitch: -0.06, yaw: 0.0}, gripper: {width: 0}}, ms: 1400, result: stopped}
+        - {t: 6500, name: move, arguments: {arm: {x: -0.262, y: 0.097, z: -12.5, roll: 0.0, pitch: 0.0, yaw: 0.0}, gripper: {width: 0}}, ms: 750, result: stopped}
+        - {t: 7250, name: move, arguments: {arm: {x: 0.0, y: 0.0, z: 0.0, roll: 0.0, pitch: 0.0, yaw: 0.0}, gripper: {width: -1}}, ms: 400, result: stopped}
+        - {t: 7650, name: move, arguments: {arm: {x: 0.0, y: 0.0, z: 16.0, roll: 0.0, pitch: 0.0, yaw: 0.0}, gripper: {width: 0}}, ms: 800, result: reached}
+        - {t: 8450, name: move, arguments: {arm: {x: -9.916, y: 45.012, z: -1.0, roll: 0.0, pitch: 0.0, yaw: 0.0}, gripper: {width: 0}}, ms: 767, result: preempted}
+        - {t: 9174, name: stop, ms: 43, result: Stopped}
+        - {t: 14250, name: move, arguments: {arm: {x: 9.238, y: -17.403, z: 0.1, roll: 0.0, pitch: 0.0, yaw: 0.0}, gripper: {width: 0}}, ms: 850, result: reached}
+        - {t: 15100, name: move, arguments: {arm: {x: -0.062, y: -0.103, z: -17.7, roll: 0.0, pitch: 0.0, yaw: 0.0}, gripper: {width: 0}}, ms: 950, result: stopped}
+        - {t: 16050, name: move, arguments: {arm: {x: 0.0, y: 0.0, z: 0.0, roll: 0.0, pitch: 0.0, yaw: 0.0}, gripper: {width: 1}}, ms: 550, result: stopped}
+        - {t: 16600, name: move, arguments: {arm: {x: 0.0, y: 0.0, z: 11.8, roll: 0.0, pitch: 0.0, yaw: 0.0}, gripper: {width: 0}}, ms: 600, result: reached}
+        - {t: 17200, name: move, arguments: {arm: {x: -23.409, y: -4.178, z: -3.0, roll: -0.031, pitch: -0.07, yaw: 0.0}, gripper: {width: 0}}, ms: 1250, result: reached}
+        - {t: 18450, name: move, arguments: {arm: {x: -0.009, y: 0.022, z: -14.7, roll: 0.0, pitch: 0.0, yaw: 0.0}, gripper: {width: 0}}, ms: 700, result: reached}
+        - {t: 19150, name: move, arguments: {arm: {x: 0.0, y: 0.0, z: 0.0, roll: 0.0, pitch: 0.0, yaw: 0.0}, gripper: {width: -1}}, ms: 400, result: reached}
+        - {t: 19550, name: move, arguments: {arm: {x: 0.0, y: 0.0, z: 21.6, roll: 0.0, pitch: 0.0, yaw: 0.0}, gripper: {width: 0}}, ms: 1000, result: reached}
+        - {t: 25000, name: move, arguments: {arm: {x: 2.619, y: 9.651, z: 0.0, roll: 0.0, pitch: 0.0, yaw: 0.0}, gripper: {width: 0}}, ms: 500, result: reached}
+        - {t: 32050, name: move, arguments: {arm: {x: 10.784, y: 39.712, z: -1.0, roll: 0.0, pitch: 0.0, yaw: 0.0}, gripper: {width: 0}}, ms: 1650, result: reached}
+        - {t: 33700, name: move, arguments: {arm: {x: 0.0, y: 0.0, z: -7.2, roll: 0.0, pitch: 0.0, yaw: 0.0}, gripper: {width: 0}}, ms: 400, result: reached}
+        - {t: 34100, name: move, arguments: {arm: {x: 0.0, y: 0.0, z: 0.0, roll: 0.0, pitch: 0.0, yaw: 0.0}, gripper: {width: 1}}, ms: 450, result: done}
+  - id: machine
+    config: {calls: *calls}
+  - id: bed
+    config: {surroundings: home, seed: 37, spec: {type: 'ambience:home', snr_db: 22}}
+
+# Reissue the original, unretimed pose deltas and stop on a native simulator.
+# This replays a policy output. The original policy settings below document the source.
+# Original microphone: Qwen3-ASR-1.7B. Planner: qwen3-omni-30b-a3b-instruct.
+# Image + latest_speech, currently_holding, status, hand_xyz_cm and history.
+# max_tokens 155, temperature 0 on first attempt then 0.32, at most 6 attempts.
+# Original system prompt:
+# You control a tabletop robot. Given the latest view, history, current gripper state and human speech transcript, select ONLY the minimum skills requested right now, in order. Return JSON only with keys steps (array of exact skill names) and say (one brief conversational English sentence in the first person, no internal names). Keep it conversational. You haven't executed anything yet. Do not claim completion. Use these skills:
+# pick_milk, pick_soup, pick_tomato (each grasps and lifts that item, requires empty hand). The blue can is soup, the red can is tomato. home puts the item you hold back at its original location and releases it. You must do that before changing items. basket moves whatever you're holding into the basket AND releases it. hover positions it over the basket without releasing. toward:N moves it N centimeters toward the basket, back:N moves it N centimeters back, up:N and down:N change height. N is an integer numeral. Only call a distance skill if asked for a specific distance. A new direction after an interruption supersedes any old goal. Stop means interrupt the old plan, then carry out any new instructions in the same utterance. To hold or wait, simply stop adding steps. When asked to drop an item in the basket, use basket. Only use steps=[] for a question or to wait without action. The speech is from a friendly, capable assistant. Use contractions, articles and fluent conversational English, like "Sure, I’ll take care of that." or "Okay, I’ll leave it right there." or "I’ll move it a little closer." Acknowledge a change of target explicitly. No "got", "sir", "ma'am", fragments, abbreviations, filler phrases or descriptions of past events. Write numbers as English words. Do not repeat the same opening on every turn. If a human asks you to move an object all the way to a destination, include the final placement skill unless explicitly asked to wait.
+live:
+  - extends: anydive_libero
+  - set:
+      tasks.split: all
+      tasks.ids: [libero-libero_object-0-0]
+      world.streaming: true
+      world.backend: local
+      env.max_ms: 105000
+      env.end_idle_ms: 15000
+      controlled.chunk_ms: 50
+      controlled.obs: [user.speech, robot.instruction, robot.state, robot.camera.*, tool.result]
+      driver.concurrency: 1
+      driver.run_id: arm-live
+      driver.media: true
+  - insert:
+      - id: user
+        plugin: role/replay
+        config:
+          turns:
+            - {t: 650, dur: 4160, text: 'Could you put the milk in the basket? Careful with the bottle next to it.'}
+            - {t: 9350, dur: 5340, text: 'Wait! Put the milk back. Grab the blue soup can instead, but don''t put it in yet.', intent: correction}
+            - {t: 22050, dur: 3820, text: 'Move it ten centimeters toward the basket, and hold it there.'}
+            - {t: 30100, dur: 3250, text: 'Yeah, that looks good. Go ahead and drop it in.'}
+  - id: agent
+    plugin: agent/replay
+    config:
+      turns:
+        - {t: 5250, dur: 2640, text: 'Sure, I''ll put the milk in the basket for you.'}
+        - {t: 15100, dur: 3680, text: 'Okay, I''ll put the milk back and grab the soup can instead.'}
+        - {t: 26300, dur: 3310, text: 'Okay, I''ll move it ten centimeters closer to the basket.'}
+        - {t: 33750, dur: 2840, text: 'Okay, I''ll put the soup can in the basket for you.'}
+      calls:
+        - {t: 5450, name: move, arguments: {arm: {x: 25.738, y: -19.003, z: -5.8, roll: -0.001, pitch: -0.06, yaw: 0.0}, gripper: {width: 0}}}
+        - {t: 6850, name: move, arguments: {arm: {x: -0.262, y: 0.097, z: -12.5, roll: 0.0, pitch: 0.0, yaw: 0.0}, gripper: {width: 0}}}
+        - {t: 7600, name: move, arguments: {arm: {x: 0.0, y: 0.0, z: 0.0, roll: 0.0, pitch: 0.0, yaw: 0.0}, gripper: {width: -1}}}
+        - {t: 8000, name: move, arguments: {arm: {x: 0.0, y: 0.0, z: 16.0, roll: 0.0, pitch: 0.0, yaw: 0.0}, gripper: {width: 0}}}
+        - {t: 8800, name: move, arguments: {arm: {x: -9.916, y: 45.012, z: -1.0, roll: 0.0, pitch: 0.0, yaw: 0.0}, gripper: {width: 0}}}
+        - {t: 9550, name: stop}
+        - {t: 15300, name: move, arguments: {arm: {x: 9.238, y: -17.403, z: 0.1, roll: 0.0, pitch: 0.0, yaw: 0.0}, gripper: {width: 0}}}
+        - {t: 16150, name: move, arguments: {arm: {x: -0.062, y: -0.103, z: -17.7, roll: 0.0, pitch: 0.0, yaw: 0.0}, gripper: {width: 0}}}
+        - {t: 17100, name: move, arguments: {arm: {x: 0.0, y: 0.0, z: 0.0, roll: 0.0, pitch: 0.0, yaw: 0.0}, gripper: {width: 1}}}
+        - {t: 17650, name: move, arguments: {arm: {x: 0.0, y: 0.0, z: 11.8, roll: 0.0, pitch: 0.0, yaw: 0.0}, gripper: {width: 0}}}
+        - {t: 18250, name: move, arguments: {arm: {x: -23.409, y: -4.178, z: -3.0, roll: -0.031, pitch: -0.07, yaw: 0.0}, gripper: {width: 0}}}
+        - {t: 19500, name: move, arguments: {arm: {x: -0.009, y: 0.022, z: -14.7, roll: 0.0, pitch: 0.0, yaw: 0.0}, gripper: {width: 0}}}
+        - {t: 20200, name: move, arguments: {arm: {x: 0.0, y: 0.0, z: 0.0, roll: 0.0, pitch: 0.0, yaw: 0.0}, gripper: {width: -1}}}
+        - {t: 20600, name: move, arguments: {arm: {x: 0.0, y: 0.0, z: 21.6, roll: 0.0, pitch: 0.0, yaw: 0.0}, gripper: {width: 0}}}
+        - {t: 26500, name: move, arguments: {arm: {x: 2.619, y: 9.651, z: 0.0, roll: 0.0, pitch: 0.0, yaw: 0.0}, gripper: {width: 0}}}
+        - {t: 33950, name: move, arguments: {arm: {x: 10.784, y: 39.712, z: -1.0, roll: 0.0, pitch: 0.0, yaw: 0.0}, gripper: {width: 0}}}
+        - {t: 35600, name: move, arguments: {arm: {x: 0.0, y: 0.0, z: -7.2, roll: 0.0, pitch: 0.0, yaw: 0.0}, gripper: {width: 0}}}
+        - {t: 36000, name: move, arguments: {arm: {x: 0.0, y: 0.0, z: 0.0, roll: 0.0, pitch: 0.0, yaw: 0.0}, gripper: {width: 1}}}

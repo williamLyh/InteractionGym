@@ -338,6 +338,30 @@ def categories(meta: dict) -> list[str]:
 # ---------------------------------------------------------------- io
 
 
+def check_output_mode(path: str | Path, audio_out: bool) -> None:
+    """For resumable runners that append to an ``episodes.jsonl``: refuse to add episodes of one agent output mode
+    to a file that holds the other (text-only timing is estimated, so the two are not comparable). Reads the first
+    episode's ``meta.agent`` (``output`` or ``audio_out``); a file without either is accepted."""
+    p = Path(path)
+    if not p.exists():
+        return
+    with p.open() as f:
+        line = next((x for x in f if x.strip()), None)
+    if line is None:
+        return
+    agent = json.loads(line).get("meta", {}).get("agent") or {}
+    if isinstance(agent.get("output"), str):
+        was = agent["output"] == "audio"
+    elif "audio_out" in agent:
+        was = bool(agent["audio_out"])
+    else:
+        return
+    if was != audio_out:
+        raise ValueError(f"{p} holds {'audio-output' if was else 'text-only'} agent episodes; this run is "
+                         f"{'audio-output' if audio_out else 'text-only'}: use another --out / --tag "
+                         f"({'drop' if not audio_out else 'add'} --audio-out to resume that run)")
+
+
 def save(episodes: list[dict], path: str | Path, append: bool = False) -> Path:
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)

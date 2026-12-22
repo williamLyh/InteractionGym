@@ -1,0 +1,46 @@
+# Voice B · FD-Bench v3 housing_18_66c4f3cb14cbfc4db836bd4e (closed loop B)
+# ig run examples/demos/b-housing.yml --seeds 0 --out runs/b-housing
+# The offline example is illustrative. The licensed task, prompts and recording stay in FD-Bench.
+default:
+  - extends: _replay
+  - id: tasks
+    config:
+      tasks:
+        - id: b-housing-replay
+          scenario:
+            profile: &profile {language: en, surroundings: home}
+            mode: scripted
+  - id: user
+    config:
+      voice: {voice: ryan}
+      turns:
+        - {t: 0, dur: 4100, text: Find me a one-bedroom apartment in Portland for under eighteen hundred dollars.}
+        - {t: 7400, dur: 2000, text: 'How far is it by bus?'}
+  - id: agent
+    config:
+      voice: {voice: aiden}
+      turns:
+        - {t: 4400, dur: 2700, text: I found an apartment for seven hundred dollars.}
+        - {t: 11300, dur: 1900, text: About twenty minutes.}
+      calls: &calls
+        - {t: 3400, name: search_apartments, arguments: {city: Portland, bedrooms: 1, max_price: 1800}, ms: 850, result: {price: 700}}
+        - {t: 9700, name: calculate_commute, arguments: {mode: bus}, ms: 1200, result: {minutes: 20}}
+  - id: machine
+    config: {calls: *calls}
+
+# CC BY-NC 4.0. Requires the separate fdbench extra and IG_FDB3_DATA.
+live:
+  - extends: fdb3
+  - set:
+      tasks.ids: [housing_18_66c4f3cb14cbfc4db836bd4e]
+      tasks.arms: {B: live}
+      driver.concurrency: 1
+      driver.arms:
+        B:
+          - id: user
+            plugin: role/user
+            config:
+              source: caller
+              benchmark: true
+              voice: {tts: clone, clone: clone}
+              timing: {response_delay: {}, yield_after_ms: null, nudge_after_ms: 10000}

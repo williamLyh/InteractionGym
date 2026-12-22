@@ -22,7 +22,7 @@ from .registry import REGISTRY, KINDS, PluginError, config_fields
 
 
 def _composition(args) -> Composition:
-    comp = Composition.bundle(args.bundle)
+    comp = Composition.bundle(args.bundle, variant=args.variant)
     for p in args.patch or ():
         comp.apply(open(p).read(), p)
     for s in args.set or ():
@@ -100,6 +100,7 @@ def main(argv=None) -> int:
     sub = ap.add_subparsers(dest="cmd", required=True)
     r = sub.add_parser("run", help="run a bundle")
     r.add_argument("bundle", help="a built-in bundle name or a YAML file")
+    r.add_argument("--variant", help="select a named bundle in a multi-variant YAML file (default: default)")
     r.add_argument("--patch", action="append", help="a patch layer (YAML); repeatable, applied in order")
     r.add_argument("--set", action="append", help="row.key=value (YAML value); repeatable")
     r.add_argument("--out", default="runs/ig")
@@ -110,13 +111,13 @@ def main(argv=None) -> int:
     r.add_argument("--dump-config", action="store_true", help="print the resolved configuration and exit")
     r.set_defaults(fn=cmd_run)
     pr = sub.add_parser("prepare", help="a benchmark's preparation stage (e.g. FD-Bench v2 reference scripts) for the run's tasks and seeds")
-    for a in ("bundle", "--patch", "--set", "--out", "--seeds", "--limit", "--ids"):
+    for a in ("bundle", "--variant", "--patch", "--set", "--out", "--seeds", "--limit", "--ids"):
         act = next(x for x in r._actions if a in x.option_strings or x.dest == a)
         pr._add_action(act)
     pr.add_argument("--concurrency", type=int, default=4)
     pr.set_defaults(fn=cmd_prepare)
     rp = sub.add_parser("report", help="the run's post-hoc report (judges, tables, pages) on the files under --out")
-    for a in ("bundle", "--patch", "--set", "--out", "--tag"):
+    for a in ("bundle", "--variant", "--patch", "--set", "--out", "--tag"):
         act = next(x for x in r._actions if a in x.option_strings or x.dest == a)
         rp._add_action(act)
     rp.set_defaults(fn=cmd_report)

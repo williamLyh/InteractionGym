@@ -1,0 +1,36 @@
+# Shared Qwen4 session configuration reconstructed from the original OSWorld episode.
+# Use one isolated machine per concurrent call. The original batch had two machines.
+- extends: cua_live
+- id: user_llm
+  config: &chat
+    model: "${IG_LLM_MODEL:-Qwen4-35B-A3B}"
+    base_url: "${IG_LLM_URL:-http://127.0.0.1:8000/v1}"
+    defaults: &sampling {temperature: 1.0, top_p: 0.95, top_k: 20, max_tokens: 8000}
+- id: listener_llm
+  config: *chat
+- id: look_llm
+  config: {<<: *chat, native: true, responses: false, cache: false, upload: false, max_calls: 2000}
+- id: agent_llm
+  config:
+    model: "${IG_VLM_MODEL:-Qwen4-35B-A3B}"
+    base_url: "${IG_VLM_URL:-http://127.0.0.1:8000/v1}"
+    native: true
+    responses: false
+    cache: false
+    upload: false
+    defaults: {max_tokens: 8000}
+    max_calls: 2000
+- set:
+    env.max_wall_s: 1800
+    tasks.seeds: [0]
+    tasks.skip_unfit: false
+    user.tick_system: !py interaction_gym.cua.caller:TICK_SYSTEM
+    user.tick_ask: !py interaction_gym.cua.caller:TICK_ASK
+    user.listener_params: *sampling
+    user.voice_packs: "${IG_VOICE_PACKS:-null}"
+    user.look_ms: 1000
+    agent.rules: !py interaction_gym.agents.watcher:RULES
+    agent.memory_frames: 40
+    agent.max_frames: 6
+    agent.voice: aiden
+    agent.narrate: false

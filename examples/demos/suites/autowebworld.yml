@@ -1,0 +1,16 @@
+# ig run examples/demos/suites/autowebworld.yml --out runs/autowebworld
+# Each case gives the task or site, caller cue and environment seed.
+- extends: _browser
+- id: tasks
+  config:
+    env: autowebworld
+    cases:
+      - [shopify, none, 0]
+      - [shopify, staged, 2]
+      - [shopify, misspoke, 4]
+      - [slack, none, 0]
+      - [slack, misspoke, 1]
+      - [asana, none, 0]
+      - [asana, staged, 2]
+      - [asana, misspoke, 1]
+- set: {driver.run_id: autowebworld}

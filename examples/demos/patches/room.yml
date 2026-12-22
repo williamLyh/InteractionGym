@@ -1,0 +1,4 @@
+# Optional RealEcho room on top of voice.yml. Set env.acoustics.room to match your scene.
+- set:
+    controlled.audio: user.audio
+    env.acoustics: {room: "${IG_ROOM:-open_office}", seed: 37, echo_ser_db: 19, directivity_db: voice}

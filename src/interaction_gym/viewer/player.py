@@ -204,9 +204,11 @@ def episode_view(ep: dict, root: Path, media_dir: Path, note: str | None, speak:
     for c in cua.get("screen_cues") or []:
         s = spec.get((c["kind"], c["at_ms"]), {})
         cues.append({**c, "sender": s.get("sender", ""), "text": s.get("text", "")})
-    rounds = [{"t": r["t"], "ms": r.get("ms") or 0, "kind": r["kind"], "frame_t": r.get("frame_t"),
+    # Reactive policies log one call per decision, without a model round or a camera timestamp.
+    rounds = [{"t": r["t"], "ms": r.get("ms") or 0, "kind": r.get("kind", "policy"), "frame_t": r.get("frame_t"),
                "frames": r.get("frames") if r.get("frames") is not None else ([r["frame_t"]] if r.get("frame_t") is not None else []),
-               "said": r.get("said") or "", "calls": r.get("calls") or []} for r in m.get("agent_rounds") or []]
+               "said": r.get("said") or "", "calls": r.get("calls") or ([r["call"]] if r.get("call") else [])}
+              for r in m.get("agent_rounds") or []]
     video = (m.get("agent") or {}).get("video") or {}
     env_name = ((m.get("task") or {}).get("scenario") or {}).get("cua", {}).get("env")
     px = (1000, 1000) if m.get("coords") == "norm1000" else SCREEN_PX.get(env_name) or size

@@ -1,0 +1,8 @@
+# ig run examples/demos/suites/conversation.yml --seeds 0,1,2 --out runs/conversation
+# The project viewer shows selected examples from this larger sweep.
+- extends: minicpmo_suite_chat
+- set:
+    agent.audio_out: true
+    controlled.chunk_ms: 1000
+    driver.warmup: true
+    driver.id_sep: "-"

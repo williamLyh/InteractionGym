@@ -1,0 +1,22 @@
+# Shared open-loop defaults. References run without a simulator, API credentials or audio assets.
+- extends: core
+- set:
+    env.max_ms: 180000
+    env.end_idle_ms: 500
+    controlled.chunk_ms: 50
+    controlled.obs: [user.speech, tool.result]
+    controlled.sr: 24000
+    driver.concurrency: 1
+    driver.media: false
+- insert:
+    - {id: tasks, plugin: task/inline}
+    - {id: user, plugin: role/replay}
+    - {id: agent, plugin: agent/replay}
+    - {id: machine, plugin: tool/replay}
+    - id: tools
+      plugin: node/tool_world
+      config: {backends: [machine], callers: [agent], latency_ms: measured}
+    - id: bed
+      plugin: node/background
+      disabled: true
+      config: {spec: {type: pink, snr_db: 22}}

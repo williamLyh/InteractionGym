@@ -174,6 +174,25 @@ body.rec .stage.wide .cue .t { display: none; }
   .tlgrid { grid-template-columns: 56px minmax(0, 1fr); }
   .names div { padding-left: 6px; font-size: 11px; }
 }
+/* Scripted and voice episodes can have a timeline without a camera or screen. */
+.stage.dialogue { grid-template-columns: minmax(0, 1fr); }
+.stage.no-feed > .screen:nth-child(2), .dialogue > .screen, .dialogue ~ .tl .legend, .phone img:not([src]) { display: none; }
+.stage.no-feed:not(.wide):not(.dialogue) .now { grid-column: 2 / -1; }
+.dialogue .now { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.dialogue .who-tool, .dialogue .who-think, .dialogue .events { grid-column: 1 / -1; }
+.dialogue .box { padding: clamp(16px, 2vw, 36px); }
+.dialogue .box h4 { font-size: clamp(12px, 1vw, 18px); margin-bottom: 1em; }
+.dialogue .who-user { border-top: 3px solid var(--user); }
+.dialogue .who-agent { border-top: 3px solid var(--agent); }
+.dialogue .who-tool { border-top: 3px solid var(--tool); }
+.dialogue .say { font-size: clamp(19px, 2.1vw, 40px); overflow-wrap: anywhere; }
+.dialogue .say.idle { color: var(--muted); }
+.dialogue .cut, .dialogue .call, .dialogue .call .res { font-size: clamp(15px, 1.4vw, 26px); }
+body.rec .dialogue .now { min-height: 62vh; align-content: center; gap: 22px; }
+body.rec .dialogue .say { min-height: 3em; }
+body.rec .dialogue .call { min-height: 3em; }
+body.rec .dialogue .call .res { max-height: 3em; }
+@media (max-width: 720px) { .dialogue .now { grid-template-columns: minmax(0, 1fr); } }
 </style>
 
 <div class="wrap">
@@ -199,7 +218,7 @@ body.rec .stage.wide .cue .t { display: none; }
       <div class="box who-agent"><h4><span class="dot" id="adot"></span>Assistant · speaking</h4><div class="say" id="asay"></div></div>
       <div class="box who-think"><h4><span class="dot" id="tdot"></span>Assistant · thinking</h4><div class="say" id="tsay"></div></div>
       <div class="box who-tool"><h4><span class="dot" id="cdot"></span>Tool calls</h4><div class="call" id="call"></div></div>
-      <div class="box"><h4 class="lbl" style="color:var(--code)">Screen events</h4><div class="cues" id="cues"></div></div>
+      <div class="box events"><h4 class="lbl" style="color:var(--code)">Screen events</h4><div class="cues" id="cues"></div></div>
     </div>
   </section>
 
@@ -258,10 +277,17 @@ function lastAt(list, key, t) { let lo = 0, hi = list.length - 1, r = -1; while 
 function select(i) {
   pause();
   ep = DATA.episodes[i];
+  const stage = document.querySelector('.stage');
+  stage.classList.toggle('dialogue', !ep.frames.length);
+  stage.classList.toggle('no-feed', !ep.fps && !ep.rounds.some(r => r.frame_t != null));
+  if (!ep.frames.length) stage.classList.remove('wide');
+  for (const [selector, items] of [['.who-think', ep.rounds], ['.who-tool', ep.calls], ['.events', ep.cues]]) {
+    stage.querySelector(selector).hidden = !ep.frames.length && !items.length;
+  }
   document.querySelectorAll('.ep').forEach((b, j) => b.setAttribute('aria-current', j === i));
   ep.frames.sort((a, b) => a.t - b.t); ep.rounds.sort((a, b) => a.t - b.t);
   ep.frames.forEach(f => { const im = new Image(); im.src = MEDIA + f.img; });
-  if (ep.screen) setShape(ep.screen[0], ep.screen[1]);
+  if (ep.frames.length && ep.screen) setShape(ep.screen[0], ep.screen[1]);
   else if (ep.frames.length) {  // (older pages: the shape from the first frame)
     const first = new Image();
     first.onload = () => { setShape(first.naturalWidth, first.naturalHeight); buildTimeline(); render(); };
@@ -285,7 +311,7 @@ function select(i) {
   // a recording of this call, if one was made (videos/<id>.mp4 next to the page)
   $('recbox').hidden = true; $('vid').onloadedmetadata = () => { $('recbox').hidden = false; };
   $('vid').onerror = () => { $('recbox').hidden = true; };
-  $('vid').src = 'videos/' + encodeURIComponent(ep.id) + '.mp4'; $('vid').load();
+  $('vid').src = 'videos/' + encodeURIComponent(ep.id.replaceAll('/', '_')) + '.mp4'; $('vid').load();
   buildLog(); zoom = 1; buildTimeline(); seek(0);
   try { localStorage.setItem('ig-player-ep', ep.id); } catch (e) {}
 }
@@ -311,11 +337,15 @@ function pxPerMs() { return $('scroller').clientWidth * zoom / ep.dur; }
 function x(ms) { return ms * pxPerMs(); }
 
 function buildTimeline() {
-  $('names').innerHTML = LANES.map(l => `<div style="height:${l.h}px">${l.name}</div>`).join('');
+  const lanes = ep.frames.length ? LANES.filter(l => l.k !== 'feed' || ep.fps || ep.rounds.some(r => r.frames.length)) : LANES.filter(l => ({
+    axis: true, user: true, agent: true, tool: ep.calls.length, think: ep.rounds.length,
+    cues: ep.cues.length, wave: ep.audio_kind !== 'none'
+  })[l.k]);
+  $('names').innerHTML = lanes.map(l => `<div style="height:${l.h}px">${l.name}</div>`).join('');
   const W = $('scroller').clientWidth * zoom, tr = $('track');
   tr.style.width = W + 'px';
   let h = '';
-  for (const l of LANES) {
+  for (const l of lanes) {
     h += `<div class="lane ${l.k === 'axis' ? 'axis' : ''}" style="height:${l.h}px" data-lane="${l.k}">`;
     if (l.k === 'axis') {
       const step = [1, 2, 5, 10, 15, 30, 60, 120].map(s => s * 1000).find(s => x(s) >= 70) || 300000;
@@ -341,7 +371,7 @@ function buildTimeline() {
     h += '</div>';
   }
   tr.innerHTML = h + '<div class="head" id="head"></div>';
-  drawWave(W);
+  if ($('wave')) drawWave(W);
   renderHead();
 }
 

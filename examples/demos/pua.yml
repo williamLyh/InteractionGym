@@ -1,0 +1,78 @@
+# Phone use · Contacts and Clock
+# ig run examples/demos/pua.yml --out runs/pua
+# The default plays a fixed transcript and tool trace in IG. Times are absolute ms.
+# Android 13 edit. Contact actions use source pixels and approximate timing. Clock actions and result labels are schematic. Live uses Cuttlefish with the same contact and alarm.
+# Optional voice mix: patches/voice.yml and patches/room.yml with IG_ROOM=living_room.
+# Soundscape: home, DEMAND DKITCHEN or a local recording via bed.spec.file.
+default:
+  - extends: _replay
+  - id: tasks
+    config:
+      tasks:
+        - id: pua-replay
+          scenario:
+            instructions: "Add Maya Chen (4155550148), then correct a 06:45 alarm to 06:15."
+            profile: {language: en, surroundings: home}
+            mode: scripted
+  - id: user
+    config:
+      voice: {voice: ryan, style: neutral}
+      turns:
+        - {t: 500, dur: 4805, text: 'Save a new contact. The number is four one five, five five five, zero one four eight.'}
+        - {t: 7560, dur: 865, text: Maya Chen.}
+        - {t: 11300, dur: 1785, text: 'Wait, you entered the number twice.', intent: correction}
+        - {t: 16250, dur: 2502, text: And set an alarm for six forty-five tomorrow morning.}
+        - {t: 19850, dur: 1595, text: 'Actually, make it six fifteen.', intent: correction}
+  - id: agent
+    config:
+      voice: {voice: serena, style: neutral}
+      turns:
+        - {t: 5650, dur: 1520, text: 'What name should I use?'}
+        - {t: 13350, dur: 1550, text: I'll remove the extra one.}
+        - {t: 22000, dur: 2900, text: Your alarm is set for six fifteen in the morning.}
+      calls: &calls
+        - {t: 1373, name: tap, arguments: {x: 390, y: 885}, result: ok}
+        - {t: 7290, name: type, arguments: {text: Maya}, result: ok}
+        - {t: 7783, name: tap, arguments: {x: 408, y: 1063}, result: ok}
+        - {t: 8123, name: type, arguments: {text: Chen}, result: ok}
+        - {t: 8430, name: key, arguments: {key: BACK}, result: ok}
+        - {t: 8750, name: tap, arguments: {x: 367, y: 1490}, result: ok}
+        - {t: 9130, name: type, arguments: {text: '4155550148'}, result: ok}
+        - {t: 9590, name: key, arguments: {key: BACK}, result: ok}
+        - {t: 9970, name: tap, arguments: {x: 350, y: 1840}, result: ok}
+        - {t: 10440, name: type, arguments: {text: '4155550148'}, result: ok}
+        - {t: 10830, name: key, arguments: {key: BACK}, result: ok}
+        - {t: 13340, name: tap, arguments: {x: 1001, y: 1570}, result: ok}
+        - {t: 16000, name: open_app, arguments: {app: clock}, result: Clock}
+        - {t: 19200, name: set_time, arguments: {time: '06:45'}, result: '06:45'}
+        - {t: 21550, name: set_time, arguments: {time: '06:15'}, result: '06:15'}
+        - {t: 21900, name: confirm, result: alarm enabled}
+  - id: machine
+    config: {calls: *calls}
+  - id: bed
+    config: {surroundings: home, seed: 34, spec: {type: 'ambience:home', snr_db: 22}}
+
+# ig run examples/demos/pua.yml --variant live --out runs/pua-live
+# Start the Cuttlefish adapter first. See README.md here for the VM settings.
+live:
+  - extends: _screen
+  - set:
+      tasks.ids: [[contacts/add, clock/alarm]]
+      tasks.cues: [session]
+      tasks.hold_kind: person
+      tasks.values:
+        contacts/add: {name: Maya Chen, phone: "4155550148"}
+      tasks.caller: true
+      tasks.seeds: [0]
+      user.instructions: >-
+        Speak English. If the number appears twice, call it out once. Provide the missing contact detail only when asked. Follow the scheduled alarm correction.
+      user.tick_ms: 1000
+      user.spoken_first: true
+      agent.extra_rules: >-
+        Clarify missing contact details, avoid duplicate numbers and check the displayed alarm time after any correction.
+      agent.llm_ms: 200
+      agent.early: true
+      agent.endpoint_ms: [500, 150, 150]
+      machine.clock: lockstep
+      tools.refresh_ms: 200
+      driver.run_id: pua-live

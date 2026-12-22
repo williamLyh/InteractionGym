@@ -219,9 +219,10 @@ class CUASource(co.CoSource):
     written instruction, ``SPOKEN_FIRST``), kept only when every value ``_keep`` finds survives (else as written); the
     written one stays in ``scenario["first_turn_written"]``."""
 
-    def __init__(self, llm, *args, spoken_first: bool = False, **kw):
+    def __init__(self, llm, *args, spoken_first: bool = False, instructions: str = "", **kw):
         super().__init__(llm, *args, **kw)
         self.spoken_first = spoken_first
+        self.instructions = instructions
 
     async def next(self, i, task, convo, **kw):
         if i == 0 and self.spoken_first and "first_turn_written" not in task.scenario:
@@ -245,6 +246,8 @@ class CUASource(co.CoSource):
 
     def messages(self, task, convo, barge_in=False):
         msgs = super().messages(task, convo, barge_in)
+        if self.instructions:
+            msgs[0] = {**msgs[0], "content": msgs[0]["content"] + "\n" + self.instructions}
         co_ = co._EYES.get(None)
         for st in (co_ or {}).get("steps", ()):  # (a changed mind: what they want is the new value from then on)
             ch = st.get("change")
@@ -302,7 +305,8 @@ class CUACaller(oa.AppUser):
 
     def __init__(self, *args, wait_ms: int = 30_000, lag_ms: int = 10_000, bye_ms: int | None = None, quiet_ms: int | None = None,
                  eyes: str = "check", look_ms: int = 3000, look_llm=None, look_memory_ms: int = 20_000, look_step_ms: int = 5000,
-                 turns: str = "events", tick_ms: int = 1000, end_on_ended_ms: int | None = None, **kw):
+                 turns: str = "events", tick_ms: int = 1000, end_on_ended_ms: int | None = None,
+                 tick_system: str = TICK_SYSTEM, tick_ask: str = TICK_ASK, **kw):
         super().__init__(*args, **kw)
         self.end_on_ended_ms = end_on_ended_ms
         assert eyes in ("check", "screen"), eyes
@@ -312,6 +316,7 @@ class CUACaller(oa.AppUser):
         if turns == "tick" and (eyes != "screen" or look_llm is None):
             raise ValueError("CUACaller(turns='tick') needs eyes='screen' and a look_llm")
         self.turns, self.tick_ms = turns, tick_ms
+        self.tick_system, self.tick_ask = tick_system, tick_ask
         self.replies = turns == "events"  # (tick: the caller's lines come from its ticks, not from replying to each line)
         if eyes == "screen":
             self.eyes = ScreenEyes
@@ -488,8 +493,8 @@ class CUACaller(oa.AppUser):
                 state += f" You have changed your mind: you now want {ch['new']!r}, not {ch['old']!r}."
         if any(not x["asked"] for x in c["steps"]) and not note.strip():
             state += " Ask for nothing new now: you ask for your next request only when a note tells you to."
-        system = TICK_SYSTEM.format(persona=persona)
-        ask = TICK_ASK.format(now=t / 1000, state=state, asked=wants, note=("\n" + note.strip()) if note.strip() else "")
+        system = self.tick_system.format(persona=persona)
+        ask = self.tick_ask.format(now=t / 1000, state=state, asked=wants, note=("\n" + note.strip()) if note.strip() else "")
         try:
             raw = await self._look_with_memory(c, t, new, ask, system)
             out = json.loads(raw[raw.index("{"): raw.rindex("}") + 1])

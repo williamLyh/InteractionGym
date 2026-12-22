@@ -1,0 +1,160 @@
+# Computer use · OSWorld · Calc, Writer and GIMP
+# ig run examples/demos/cua.yml --out runs/cua
+# The default plays a fixed transcript and tool trace in IG. Times are absolute ms.
+# Qwen4 run e94b16e15c1e, seed 0. 85 actions retimed from 138.2 s into 82.4 s. Adapted speech and no images or accessibility tables.
+# Optional voice mix: patches/voice.yml and patches/room.yml with IG_ROOM=open_office.
+# Soundscape: office, DEMAND OOFFICE or a local recording via bed.spec.file.
+default:
+  - extends: _replay
+  - id: tasks
+    config:
+      tasks:
+        - id: cua-replay
+          scenario:
+            instructions: "can you assist me in transferring the data from LibreOffice Calc in the current sheet to a LibreOffice Writer table while preserving the original format as in calc file? Save the document as \"price.docx\" on the desktop"
+            profile: {language: en, surroundings: office}
+            mode: scripted
+  - id: user
+    config:
+      voice: {voice: ryan, style: neutral}
+      turns:
+        - {t: 400, dur: 4705, text: 'Could you copy this price list from Calc into a Writer table? Keep all the formatting.'}
+        - {t: 5320, dur: 3380, text: Save the document on my desktop. I'll give you the name in a minute.}
+        - {t: 11250, dur: 4125, text: 'Before you finish that, can you make a PDF from the receipt photo in my home folder?', intent: correction}
+        - {t: 19820, dur: 3130, text: On the desktop. Call it receipt dot P D F.}
+        - {t: 25640, dur: 3600, text: Wait! Make that receipt underscore V two dot P D F., intent: correction}
+        - {t: 29750, dur: 3670, text: That still says receipt dot P D F. You need to change the name.}
+        - {t: 33950, dur: 3410, text: The two names ran together. Select the whole thing and replace it.}
+        - {t: 40470, dur: 1975, text: That's it. Go ahead and export it.}
+        - {t: 45550, dur: 2640, text: 'The PDF looks good, but where''s the Writer document?'}
+        - {t: 55630, dur: 2690, text: Price dot doc X. Put it on the desktop.}
+        - {t: 61020, dur: 3920, text: Wait. The file type still says O D F. Please change it to Word., intent: correction}
+        - {t: 68310, dur: 2890, text: Look for the Word option. I need to open this in Word.}
+        - {t: 79940, dur: 1270, text: Perfect. Thanks!}
+  - id: agent
+    config:
+      voice: {voice: aiden, style: neutral}
+      turns:
+        - {t: 9130, dur: 2660, text: I've copied the sheet. I'll leave Writer open for now., cut_ms: 11250}
+        - {t: 16630, dur: 2795, text: 'I''ve got the photo open. Where should I save the PDF?'}
+        - {t: 23410, dur: 2915, text: 'Okay, I''ll export it as receipt dot P D F.', cut_ms: 25640}
+        - {t: 37680, dur: 2320, text: I see it. I'll clear the name and type it again.}
+        - {t: 43450, dur: 2455, text: The receipt is saved. I'll switch back to Writer., cut_ms: 45550}
+        - {t: 49060, dur: 3260, text: Writer recovered a blank document. I'll copy the table again.}
+        - {t: 53050, dur: 2855, text: 'The table is back in Writer. What should I name the file?', cut_ms: 55630}
+        - {t: 58750, dur: 1895, text: All right. I'll save it on the desktop.}
+        - {t: 65470, dur: 1875, text: I'll look for the Word format in the list.}
+        - {t: 71850, dur: 2795, text: I've selected the Word format. I'll confirm it now.}
+        - {t: 75510, dur: 3995, text: Both files are on your desktop. The Word document and the receipt PDF.}
+      calls: &calls
+        - {t: 97, name: double_click, arguments: {x: 500, y: 55}, ms: 172, result: done}
+        - {t: 389, name: read_screen, ms: 1329, result: '[accessibility table omitted]'}
+        - {t: 1846, name: click, arguments: {x: 838, y: 138}, ms: 223, result: done}
+        - {t: 3382, name: move, arguments: {x: 500, y: 400}, ms: 118, result: done}
+        - {t: 3700, name: click, arguments: {x: 110, y: 236}, ms: 243, result: done}
+        - {t: 4124, name: click, arguments: {x: 123, y: 394}, ms: 255, result: done}
+        - {t: 4548, name: key, arguments: {keys: ctrl+shift+end}, ms: 250, result: done}
+        - {t: 4972, name: key, arguments: {keys: ctrl+c}, ms: 328, result: done}
+        - {t: 5606, name: click, arguments: {x: 27, y: 424}, ms: 335, result: done}
+        - {t: 6153, name: click, arguments: {x: 27, y: 424}, ms: 330, result: done}
+        - {t: 6700, name: read_screen, ms: 400, result: '[accessibility table omitted]'}
+        - {t: 7245, name: click, arguments: {x: 445, y: 94}, ms: 149, result: done}
+        - {t: 7534, name: key, arguments: {keys: esc}, ms: 150, result: done}
+        - {t: 7823, name: click, arguments: {x: 500, y: 400}, ms: 147, result: done}
+        - {t: 8112, name: click, arguments: {x: 445, y: 94}, ms: 148, result: done}
+        - {t: 8401, name: click, arguments: {x: 594, y: 192}, ms: 156, result: done}
+        - {t: 8690, name: click, arguments: {x: 441, y: 94}, ms: 150, result: done}
+        - {t: 8978, name: click, arguments: {x: 515, y: 220}, ms: 152, result: done}
+        - {t: 9267, name: key, arguments: {keys: ctrl+v}, ms: 153, result: done}
+        - {t: 10000, name: read_screen, ms: 1809, result: '[accessibility table omitted]'}
+        - {t: 12047, name: click, arguments: {x: 27, y: 760}, ms: 345, result: done}
+        - {t: 13361, name: right_click, arguments: {x: '504,', y: 264}, ms: 241, result: done}
+        - {t: 13822, name: click, arguments: {x: 602, y: 317}, ms: 185, result: done}
+        - {t: 14167, name: click, arguments: {x: '291,', y: 194}, ms: 181, result: done}
+        - {t: 14513, name: right_click, arguments: {x: '504,', y: 264}, ms: 240, result: done}
+        - {t: 14974, name: click, arguments: {x: 602, y: 317}, ms: 185, result: done}
+        - {t: 15320, name: double_click, arguments: {x: 407, y: 345}, ms: 183, result: done}
+        - {t: 15621, name: read_screen, ms: 2073, result: '[accessibility table omitted]'}
+        - {t: 18053, name: click, arguments: {x: 72, y: 96}, ms: 534, result: done}
+        - {t: 19041, name: click, arguments: {x: 106, y: 504}, ms: 522, result: done}
+        - {t: 19890, name: click, arguments: {x: 224, y: 326}, ms: 307, result: done}
+        - {t: 20462, name: double_click, arguments: {x: 224, y: 326}, ms: 299, result: done}
+        - {t: 21033, name: click, arguments: {x: '487,', y: 152}, ms: 300, result: done}
+        - {t: 21605, name: key, arguments: {keys: ctrl+a}, ms: 349, result: done}
+        - {t: 22303, name: type, arguments: {text: receipt.pdf}, ms: 647, result: done}
+        - {t: 23154, name: read_screen, ms: 8564, result: '[accessibility table omitted]'}
+        - {t: 33191, name: drag, arguments: {x1: 145, y1: 152, x2: 280, y2: 152}, ms: 361, result: done}
+        - {t: 33619, name: type, arguments: {text: receipt_v2.pdf}, ms: 181, result: done}
+        - {t: 35704, name: key, arguments: {keys: ctrl+a}, ms: 1596, result: done}
+        - {t: 37864, name: type, arguments: {text: receipt_v2.pdf}, ms: 1486, result: done}
+        - {t: 40443, name: click, arguments: {x: 794, y: 939}, ms: 907, result: done}
+        - {t: 41423, name: click, arguments: {x: '487,', y: 152}, ms: 100, result: done}
+        - {t: 42453, name: click, arguments: {x: 475, y: 637}, ms: 89, result: done}
+        - {t: 42616, name: click, arguments: {x: 794, y: 939}, ms: 75, result: done}
+        - {t: 42951, name: click, arguments: {x: 487, y: 152}, ms: 51, result: done}
+        - {t: 43045, name: click, arguments: {x: 475, y: 637}, ms: 49, result: done}
+        - {t: 43450, name: click, arguments: {x: 547, y: 637}, ms: 51, result: done}
+        - {t: 43544, name: click, arguments: {x: 794, y: 939}, ms: 49, result: done}
+        - {t: 43638, name: click, arguments: {x: 794, y: 939}, ms: 57, result: done}
+        - {t: 43883, name: click, arguments: {x: 547, y: 637}, ms: 307, result: done}
+        - {t: 44433, name: click, arguments: {x: 27, y: 511}, ms: 310, result: done}
+        - {t: 45043, name: click, arguments: {x: 27, y: 511}, ms: 403, result: done}
+        - {t: 45771, name: click, arguments: {x: 633, y: 738}, ms: 401, result: done}
+        - {t: 46500, name: read_screen, ms: 682, result: '[accessibility table omitted]'}
+        - {t: 47225, name: click, arguments: {x: 633, y: 738}, ms: 62, result: done}
+        - {t: 47340, name: read_screen, ms: 1260, result: '[accessibility table omitted]'}
+        - {t: 49358, name: click, arguments: {x: 27, y: 511}, ms: 642, result: done}
+        - {t: 50166, name: double_click, arguments: {x: 123, y: 236}, ms: 202, result: done}
+        - {t: 50543, name: type, arguments: {text: 'A1:E15'}, ms: 282, result: done}
+        - {t: 51044, name: key, arguments: {keys: enter}, ms: 205, result: done}
+        - {t: 51421, name: key, arguments: {keys: ctrl+c}, ms: 198, result: done}
+        - {t: 51797, name: click, arguments: {x: 27, y: 424}, ms: 202, result: done}
+        - {t: 52174, name: key, arguments: {keys: ctrl+v}, ms: 202, result: done}
+        - {t: 57044, name: click, arguments: {x: 70, y: 94}, ms: 308, result: done}
+        - {t: 57616, name: click, arguments: {x: 100, y: 440}, ms: 345, result: done}
+        - {t: 58192, name: key, arguments: {keys: ctrl+shift+s}, ms: 307, result: done}
+        - {t: 58771, name: click, arguments: {x: 109, y: 167}, ms: 306, result: done}
+        - {t: 59351, name: type, arguments: {text: price.docx}, ms: 499, result: done}
+        - {t: 60924, name: click, arguments: {x: 858, y: 929}, ms: 1226, result: done}
+        - {t: 62658, name: scroll, arguments: {x: 858, y: 800, clicks: -3}, ms: 759, result: done}
+        - {t: 64132, name: scroll, arguments: {x: 858, y: 800, clicks: -3}, ms: 768, result: done}
+        - {t: 65017, name: read_screen, ms: 2007, result: '[accessibility table omitted]'}
+        - {t: 67101, name: click, arguments: {x: 27, y: 424}, ms: 99, result: done}
+        - {t: 67574, name: click, arguments: {x: 858, y: 929}, ms: 434, result: done}
+        - {t: 68386, name: scroll, arguments: {x: 858, y: 650, clicks: -3}, ms: 614, result: done}
+        - {t: 69445, name: scroll, arguments: {x: 858, y: 650, clicks: -3}, ms: 536, result: done}
+        - {t: 70474, name: scroll, arguments: {x: 858, y: 650, clicks: -2}, ms: 526, result: done}
+        - {t: 71362, name: click, arguments: {x: 806, y: 929}, ms: 288, result: done}
+        - {t: 72421, name: click, arguments: {x: 960, y: 62}, ms: 929, result: done}
+        - {t: 73443, name: click, arguments: {x: 960, y: 61}, ms: 119, result: done}
+        - {t: 74481, name: click, arguments: {x: 445, y: 94}, ms: 119, result: done}
+        - {t: 74739, name: click, arguments: {x: 502, y: 220}, ms: 160, result: done}
+        - {t: 75038, name: click, arguments: {x: 27, y: 424}, ms: 162, result: done}
+        - {t: 75337, name: click, arguments: {x: 445, y: 94}, ms: 160, result: done}
+        - {t: 75636, name: click, arguments: {x: 502, y: 220}, ms: 164, result: done}
+  - id: machine
+    config: {calls: *calls}
+  - id: bed
+    config: {surroundings: office, seed: 33, spec: {type: 'ambience:office', snr_db: 22}}
+
+# ig run examples/demos/cua.yml --variant live --out runs/cua-live
+# Start the OSWorld adapter first. See README.md here for the VM settings.
+live:
+  - extends: _screen
+  - set:
+      tasks.ids: [[multi_apps/81c425f5-78f3-4771-afd6-3d2973825947, multi_apps/a503b07f-9119-456b-b75d-f5146737d24f]]
+      tasks.cues: [session]
+      tasks.caller: true
+      tasks.seeds: [0]
+      user.instructions: >-
+        Speak naturally in English. Watch for a duplicated filename or a mismatch between the name and file format. Correct only what you see. Give the withheld detail when asked.
+      user.tick_ms: 1000
+      user.spoken_first: true
+      agent.extra_rules: >-
+        Keep formatting when moving a table. Ask for missing information. Check the selected format and actual saved file before confirming completion.
+      agent.llm_ms: 200
+      agent.early: true
+      agent.endpoint_ms: [500, 150, 150]
+      machine.clock: lockstep
+      tools.refresh_ms: 200
+      driver.run_id: cua-live

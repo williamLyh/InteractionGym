@@ -25,7 +25,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from ...core import Env, Task
-from ...traj import episode as make_episode
+from ...traj import check_output_mode, episode as make_episode
 from ..compose import Run, compose
 from ..config import Composition
 from ..registry import CURRENT_EPISODE, EpisodeContext, PluginError, plugin
@@ -158,8 +158,6 @@ class EvalDriver:
                     done[arm] |= sink.done()
                     audio_out = getattr(r.agent_factory, "audio_out", None)
                     if audio_out is not None and hasattr(sink, "paths"):
-                        from ...agents.vllm_omni import check_output_mode
-
                         for p in sink.paths():
                             check_output_mode(p, audio_out)
         tasks = select_tasks(run.tasks, ids, limit, cfg.limit_stride)

@@ -129,6 +129,7 @@ def behaviors(b) -> Behaviors:
 
 @dataclass
 class ReplayConfig:
+    reference: dict | None = None  # real voice reference {audio: wav_path, text: transcript}
     stream: str = "user.speech"
     turns: list | None = None  # [{"t": ms, "text": ...}, ...]; None: task.scenario["turns"]
     voice: dict = field(default_factory=dict)  # VoiceConfig
@@ -137,7 +138,9 @@ class ReplayConfig:
 @plugin("role", "replay", config=ReplayConfig, refs=VOICE_REFS)
 def replay(ctx, cfg: ReplayConfig) -> ReplayUser:
     """Speaks pre-timed turns whatever the other side does (open loop)."""
-    return ReplayUser(cfg.turns, voice=_voice(ctx, cfg.voice), stream=cfg.stream)
+    if cfg.reference is not None and not {"audio", "text"} <= cfg.reference.keys():
+        raise PluginError("role/replay: reference requires audio and text")
+    return ReplayUser(cfg.turns, voice=_voice(ctx, cfg.voice), stream=cfg.stream, reference=cfg.reference)
 
 
 @dataclass

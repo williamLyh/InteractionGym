@@ -376,7 +376,7 @@ class Cuttlefish(CUAEnv):
         return out
 
     def instruction_for(self, spec, changes):
-        return self.tasks[spec.id]["text"].format(**spec.config)
+        return self.tasks[spec.id]["text"].format(**spec.variant(changes).config)
 
     def open(self, specs, seed=0):
         """A fresh phone (``--resume=false``: the images as built), then each task's setup on it."""

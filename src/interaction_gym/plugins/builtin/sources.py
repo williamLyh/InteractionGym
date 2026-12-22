@@ -29,7 +29,7 @@ def script(ctx, cfg: ScriptConfig) -> ScriptSource:
 class LLMSourceConfig:
     llm: str  # row id of a backend/chat
     system: str | None = None  # the user's system prompt (default: user.USER_SYSTEM)
-    first: str | None = None  # a given first line (else task.scenario["first_turn"], else generated)
+    first: str | dict | None = None  # a given first line (else task.scenario["first_turn"], else generated)
 
 
 @plugin("source", "llm", config=LLMSourceConfig, refs=("llm",))

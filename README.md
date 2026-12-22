@@ -5,6 +5,7 @@
   <a href="https://interaction-symphonyai.github.io/InteractionGym/">Project page</a> ·
   <a href="https://interaction-symphonyai.github.io/InteractionGym/#synthesis">Data synthesis</a> ·
   <a href="docs/InteractionGym.pdf">Technical report</a> ·
+  <a href="#generate-a-demo">Generate a demo</a> ·
   <a href="#quick-start-no-gpu">Quick start</a> ·
   <a href="#environments">Environments</a> ·
   <a href="#documentation">Documentation</a>
@@ -22,17 +23,56 @@
 
 ## Demos
 
-Choose a chapter to open the player at that point.
+Select a timestamp to watch a chapter or open its recipe to [generate your own demo](#generate-a-demo).
 
-| Start | Environment | What changes while the agent acts |
-|---|---|---|
-| [00:03](https://interaction-symphonyai.github.io/InteractionGym/#computer) | Computer use · OSWorld | The caller interrupts a Calc-to-Writer task to export a receipt. They catch two filenames joined together, then help the agent save the table as a Word document. |
-| [01:25](https://interaction-symphonyai.github.io/InteractionGym/#phone) | Phone use · Android | The caller spots a duplicate number, then changes the alarm from 6:45 to 6:15. |
-| [01:51](https://interaction-symphonyai.github.io/InteractionGym/#game) | Gameplay · OpenTyrian | The caller warns the agent about its shields while it works towards 1,500 points. |
-| [02:22](https://interaction-symphonyai.github.io/InteractionGym/#arm) | Robot arm · LIBERO | The arm lifts the milk. The caller asks for a soup can instead, specifies a 10 cm move, then gives permission to release it. |
-| [02:58](https://interaction-symphonyai.github.io/InteractionGym/#g1) | Humanoid · Unitree G1 | The caller adds a third ball and asks the robot to count the next 15 catches. [Step through the motion](https://interaction-symphonyai.github.io/InteractionGym/#motion). |
+| Start | Environment | What changes while the agent acts | Recipe |
+|---|---|---|---|
+| [00:03](https://interaction-symphonyai.github.io/InteractionGym/#computer) | Computer use · OSWorld | The caller interrupts a Calc-to-Writer task to export a receipt. They catch two filenames joined together, then help the agent save the table as a Word document. | [`cua.yml`](examples/demos/cua.yml) |
+| [01:25](https://interaction-symphonyai.github.io/InteractionGym/#phone) | Phone use · Android | The caller spots a duplicate number, then changes the alarm from 6:45 to 6:15. | [`pua.yml`](examples/demos/pua.yml) |
+| [01:51](https://interaction-symphonyai.github.io/InteractionGym/#game) | Gameplay · OpenTyrian | The caller warns the agent about its shields while it works towards 1,500 points. | [`gameplay.yml`](examples/demos/gameplay.yml) |
+| [02:22](https://interaction-symphonyai.github.io/InteractionGym/#arm) | Robot arm · LIBERO | The arm lifts the milk. The caller asks for a soup can instead, specifies a 10 cm move, then gives permission to release it. | [`arm.yml`](examples/demos/arm.yml) |
+| [02:58](https://interaction-symphonyai.github.io/InteractionGym/#g1) | Humanoid · Unitree G1 | The caller adds a third ball and asks the robot to count the next 15 catches. [Step through the motion](https://interaction-symphonyai.github.io/InteractionGym/#motion). | [`g1.yml`](examples/demos/g1.yml) |
 
 The first chapter is an edited replay of a Qwen4-35B-A3B OSWorld run with new English dialogue. Both file checks passed in the source run. The other four chapters use scripted interactions. IG synthesised the voices with recorded references for the callers and mixed room acoustics and background noise into the audio. [Media credits](demo/README.md#licences)
+
+### Generate a demo
+
+After [installing IG](#install), run these commands from the checkout. The [13 demo recipes](examples/demos/README.md#pick-a-recipe) work offline with scripted speech and tool responses. No GPU, VM or model credentials are needed for this first step.
+
+```bash
+uv run ig run examples/demos/cua.yml --out runs/cua-replay
+uv run ig run examples/demos/alarm.yml --out runs/alarm-demo
+```
+
+Open `runs/cua-replay/index.html` to explore the call, or read `episodes.jsonl` for all 85 tool calls and their timing. The alarm example also writes `runs/alarm-demo/decisions.jsonl`. At 4.5 seconds the assistant has heard only “Wait,” and stops speaking. At 5.5 seconds it has heard the full correction. The next tool call appears separately in `targets`.
+
+**Choose what to generate.** Use a fresh `--out` directory for each configuration. The runner resumes completed episodes when you reuse a directory.
+
+| Goal | How to run |
+|---|---|
+| Replay a fixed conversation | Use the recipe as above. A different seed keeps the scripted wording and actions. |
+| Generate fresh actions in a local simulator | Add `--variant sim` to [gameplay](examples/demos/gameplay.yml) or [G1](examples/demos/g1.yml). [Set up the game or robot assets](examples/demos/README.md#game-and-robots) first. |
+| Generate a new model-driven conversation | Use `--variant live` after [configuring the environment and services](examples/demos/README.md#run-with-an-environment). The arm recipe sends recorded commands to LIBERO. The alarm example is scripted only. |
+| Add speech and room noise to a replay | Apply the [IG voice and room patches](examples/demos/README.md#speech-and-sound) with TTS endpoints and an optional caller reference. |
+
+**Customize the user and assistant.** Preview the expanded prompts and settings without contacting a server. Then run the same configuration against a dedicated OSWorld machine with two episode seeds.
+
+```bash
+uv run ig run examples/demos/cua.yml --variant live --set user.tick_ms=500 --dump-config
+uv run ig run examples/demos/cua.yml --variant live --set user.tick_ms=500 \
+  --seeds 0,1 --out runs/cua-live
+```
+
+Edit `user.instructions` for the caller, `agent.extra_rules` for the assistant and `tasks.ids` for the tasks. `user.tick_ms` is the caller's decision interval. `agent.llm_ms` is the simulated cost of an assistant round. See [how to change a component](examples/demos/README.md#change-a-component) for reusable overrides.
+
+**Export a video.** With Chrome and FFmpeg installed, build the player and record its timeline. Set `IG_CHROME` to the Chrome executable if it is outside the default macOS location.
+
+```bash
+uv run python -m interaction_gym.viewer.player runs/alarm-demo --speak none
+uv run python -m interaction_gym.viewer.record runs/alarm-demo --fps 5 --jobs 1
+```
+
+The result is `runs/alarm-demo/videos/alarm-replay_s0.mp4`. This example is silent. To include recorded audio or screen frames, pass the same media-enabled run directory to both commands, such as `runs/cua-live`. [Export details](examples/demos/README.md#export-a-video) cover audio, resolution and selecting an episode.
 
 ### Data synthesis
 
@@ -40,8 +80,8 @@ The first chapter is an edited replay of a Qwen4-35B-A3B OSWorld run with new En
 
 | Example | What to watch for | Animation | Still |
 |---|---|---|---|
-| [Alarm service](https://interaction-symphonyai.github.io/InteractionGym/#synthesis) | The user and assistant decide at different intervals. The assistant stops when it hears “Wait” and edits the alarm after hearing the full correction. | [GIF](demo/media/synthesis/alarm.gif) | [SVG](demo/media/synthesis/alarm.svg) |
-| [OSWorld · Computer use](https://interaction-symphonyai.github.io/InteractionGym/#synthesis-cua) | The assistant opens the VS Code command palette before the first request ends. The user interrupts the reply to ask for Auto Save. | [GIF](demo/media/synthesis/osworld.gif) | [SVG](demo/media/synthesis/osworld.svg) |
+| [Alarm service](https://interaction-symphonyai.github.io/InteractionGym/#synthesis) · [recipe](examples/demos/alarm.yml) | The user and assistant decide at different intervals. The assistant stops when it hears “Wait” and edits the alarm after hearing the full correction. | [GIF](demo/media/synthesis/alarm.gif) | [SVG](demo/media/synthesis/alarm.svg) |
+| [OSWorld · Computer use](https://interaction-symphonyai.github.io/InteractionGym/#synthesis-cua) · [recipe](examples/demos/vscode.yml) | The assistant opens the VS Code command palette before the first request ends. The user interrupts the reply to ask for Auto Save. | [GIF](demo/media/synthesis/osworld.gif) | [SVG](demo/media/synthesis/osworld.svg) |
 
 ### Original recordings
 
@@ -102,7 +142,7 @@ Use Python 3.12 with [uv](https://docs.astral.sh/uv/).
 ```bash
 git clone https://github.com/williamLyh/InteractionGym
 cd InteractionGym
-uv sync
+uv sync --locked
 ```
 
 Run `uv run pytest -q` to check the installation. The quick start uses the base install. For optional model servers, benchmark loaders and simulators, see [Getting started](docs/GETTING_STARTED.md) and the [extras in pyproject.toml](pyproject.toml).
@@ -180,7 +220,7 @@ uv run ig run fdb3 --set controlled.chunk_ms=100 --patch my.yml # change one key
 uv run ig report fdb3 --out runs/fdb3                    # the post-hoc report: judges, tables, pages (ig prepare: a benchmark's preparation stage)
 ```
 
-A bundle is a YAML list of operations; a patch replaces a row's config by id:
+A bundle contains a YAML list of operations or a set of named lists such as `default`, `sim` and `live`. Select a list with `--variant`. A patch with an `id` and `config` replaces that row’s configuration. Use `set` to update individual fields.
 
 ```yaml
 - extends: core
@@ -412,6 +452,7 @@ The repository ships loaders only, no benchmark data, and several datasets are n
 |---|---|
 | [Technical report (PDF)](docs/InteractionGym.pdf) | Core design, implementation and an OSWorld data synthesis example |
 | [Project page](https://interaction-symphonyai.github.io/InteractionGym/) · [Voice demos](https://interaction-symphonyai.github.io/InteractionGym/demo/) | Five video chapters, a timing comparison and interactive recordings in English and Mandarin |
+| [Demo recipes](examples/demos/README.md) | Generate and record the showcase tasks, two synthesis examples and six voice calls, or run a [batch suite](examples/demos/README.md#batch-examples) |
 | [GETTING_STARTED](docs/GETTING_STARTED.md) | install, extras, first episodes, real models, τ²-bench / AutomationBench |
 | [DESIGN](docs/DESIGN.md) | the simulation model and its concepts |
 | [ARCHITECTURE](docs/ARCHITECTURE.md) | kernel vs plugins, the seams, layered configuration, `ig run`, what the parity runs found |

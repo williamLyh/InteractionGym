@@ -1,0 +1,58 @@
+# Voice E · en-tech-news-home
+# ig run examples/demos/e-news.yml --seeds 0 --out runs/e-news
+# Published transcript and context from demo/demo/index.html. Audio provenance in demo/README.md.
+# First turn: real far-field recording, SLURP speaker ME-144 (headset-free, a living room; CC BY 4.0), 2.4 s, 11 dB signal-to-noise
+default:
+  - extends: _replay
+  - id: tasks
+    config:
+      tasks:
+        - id: e-news-replay
+          scenario:
+            profile: &profile {name: Mark, age: 34, gender: male, occupation: engineer, speaking_style: 'relaxed, unhurried', traits: 'curious, interrupts when something catches his interest', language: en, surroundings: home}
+            mode: scripted
+  - id: user
+    config:
+      voice: {voice: ryan}
+      turns:
+        - {t: 0, dur: 2432, text: tell me the latest technology news}
+        - {t: 12083, dur: 280, text: mm-hmm, kind: backchannel}
+        - {t: 22983, dur: 241, text: '', kind: noise}
+        - {t: 23558, dur: 9000, text: 'Mm-hmm, interesting. Wait, hold on—the Gemini thing. How does that actually work? Is it just another chatbot, or is it doing something different with the AI?'}
+        - {t: 45997, dur: 1840, text: 'Hey, can you get the door?', kind: aside}
+        - {t: 49832, dur: 5140, text: 'Oh, that sounds pretty useful. Can you set a reminder for me tomorrow morning at eight to read more about it?'}
+        - {t: 66841, dur: 3090, text: 'Perfect, thanks for that. I''ll see you then. Goodbye!'}
+  - id: agent
+    config:
+      voice: {voice: aiden}
+      turns:
+        - {t: 4000, dur: 19280, text: 'Sure, here are a few tech headlines for you. Apple has announced the new iPhone 15 series with advanced camera features and faster chips. Google is rolling out an AI-powered assistant called Gemini, integrated into its apps. And Tesla just released updates to its FSD software, improving auto nomous driving capabilities.'}
+        - {t: 34000, dur: 15680, text: 'It''s definitely more than just another chatbot. Gemini is designed to understand context better across multiple Google services like Gmail, Google Drive, and even YouTube. So if you''re searching for information or need help organizing your files, it can pull from all those sources at once.'}
+        - {t: 56000, dur: 6880, text: Sure thing! I'll set a reminder for tomorrow morning at 8 AM so you don't miss any details on Gemini.}
+        - {t: 71000, dur: 4200, text: 'You''re welcome! Have a great day, and feel free to ask anytime. Goodbye!'}
+  - remove: tools
+  - remove: machine
+
+live:
+  - extends: _duplex
+  - set:
+      driver.run_id: e-news-live
+      user.voice.voice: ryan
+      lines.first: "tell me the latest technology news"
+      clone_tts.model: "${IG_CLONE_MODEL:-cosyvoice3}"
+      clone_tts.base_url: "${IG_CLONE_URL:-http://127.0.0.1:8007/v1}"
+  - id: tasks
+    config:
+      tasks:
+        - id: en-tech-news-home
+          scenario:
+            profile: *profile
+            persona: "Mark"
+            instructions: |-
+              You started by asking for the latest technology news. Listen to the headlines; react briefly (a short 'mm-hmm' or 'okay' while it talks is fine). When one headline interests you, cut in and ask one follow-up question about it (which one is your choice; make it about a detail: price, date, how it works). After the answer, ask the speaker to set a reminder for tomorrow morning at eight to read more about it, confirm when it repeats the reminder back, then say thanks and end the conversation.
+              Rules:
+              - Short, everyday sentences; you are a few metres from the microphone, so you speak a little louder and clearer than on a phone.
+              - Do not repeat the assistant's words back.
+              - When everything is done, say goodbye and stop.
+            agent_instructions: |-
+              You are a voice assistant on a smart speaker in the caller's living room. Keep every reply short and natural, as if speaking aloud. When asked for the news, give three or four short technology headlines of the day (make them plausible; name companies and products), one sentence each, and pause after each so the person can react. If they ask about one, say two or three more sentences about it. If they interrupt or change topic, follow them. Never read long lists or URLs.

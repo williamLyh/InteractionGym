@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import random
 import re
+from dataclasses import replace
 from typing import Any
 
 from ..core import Task
@@ -174,18 +175,32 @@ CALLERS = [
 
 
 def make_task(env: CUAEnv, ids: str | list[str], cue: str = "none", seed: int = 0, slot: int | None = None, notify: bool = False,
-              caller: bool | dict = False) -> Task:
+              caller: bool | dict = False, values: dict | None = None, hold_kind: str | None = None) -> Task:
     """A call about task ``ids`` of ``env`` (several ids: a chain on one machine, needed for ``staged``). ``slot``: which
     slot to misspeak / hold back (default: one picked by ``seed`` among the slots that allow it). ``notify``: events on
     the screen too (see the module docstring). ``caller``: True — a persona from ``CALLERS`` picked by the task and
-    seed (its voice, profile and surroundings go into the scenario); a dict — that persona."""
+    seed (its voice, profile and surroundings go into the scenario); a dict — that persona.
+    ``hold_kind`` pins which kind of slot is withheld in a session, independent of its display length.
+    ``values``: task ID to named, writable top-level slots. Apply before planning corrections and withheld details."""
     assert cue in CUES, cue
     ids = [ids] if isinstance(ids, str) else list(ids)
     if len(ids) > 1 and not env.chainable:
         raise ValueError(f"{env.name}: tasks cannot be chained on one machine")
     if cue in ("staged", "session") and len(ids) < 2:
         raise ValueError(f"{cue} calls need two or more tasks")
-    specs = [env.load(i, seed) for i in ids]
+    specs = []
+    for task_id in ids:
+        spec = env.load(task_id, seed)
+        overrides = (values or {}).get(task_id, {})
+        if overrides:
+            slots = {s.path: s for s in env.slots(spec)}
+            for field, value in overrides.items():
+                path = (field,)
+                if path not in slots or type(value) is not type(spec.config[field]):
+                    raise ValueError(f"{task_id}: unknown slot or wrong type for {field!r}")
+                instruction = worded(env, spec, slots[path], value)
+                spec = replace(spec.variant({path: value}), instruction=instruction)
+        specs.append(spec)
     steps = [step_of(env, s, k if cue in ("staged", "session") else 0) for k, s in enumerate(specs)]
     rng = random.Random(f"{env.name}:{'+'.join(ids)}:{cue}:{seed}")
     slip = held = None
@@ -213,7 +228,8 @@ def make_task(env: CUAEnv, ids: str | list[str], cue: str = "none", seed: int = 
     change = None
     if cue == "session":
         slots = [[Slot.from_dict(x) for x in st["slots"]] for st in steps]
-        holds = [(k, i) for k, ss in enumerate(slots) for i, x in enumerate(ss) if x.vague and x.kind in HOLDABLE]
+        holds = [(k, i) for k, ss in enumerate(slots) for i, x in enumerate(ss) if x.vague and x.kind in HOLDABLE
+                 and (hold_kind is None or x.kind == hold_kind)]
         changes = [(k, i) for k, ss in enumerate(slots) for i, x in enumerate(ss) if x.alts]
         pairs = [(a, b) for a in holds for b in changes if a[0] != b[0]]
         if not pairs:

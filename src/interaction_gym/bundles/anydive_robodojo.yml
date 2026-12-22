@@ -1,0 +1,19 @@
+# One small pose delta per simulated episode. See docs/ANYDIVE.md before running.
+- extends: core
+- insert:
+    - id: tasks
+      plugin: task/anydive
+      config: {benchmark: robodojo, split: smoke}
+    - id: world
+      plugin: node/anydive
+      config: {backend: http}
+    - {id: agent, plugin: agent/pose_replay}
+    - {id: outcome, plugin: scorer/anydive}
+- id: controlled
+  config:
+    name: agent
+    chunk_ms: 40
+    obs: [robot.instruction, robot.state, robot.camera.*, tool.result]
+    out: policy.speech
+- id: driver
+  config: {concurrency: 1}

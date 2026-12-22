@@ -1,0 +1,148 @@
+# Gameplay · OpenTyrian
+# ig run examples/demos/gameplay.yml --out runs/gameplay
+# The default plays a fixed transcript and tool trace in IG. Times are absolute ms.
+# Recorded changes of stick direction and score samples from seed 7. The film runs at 1.5x.
+# Optional voice mix: patches/voice.yml and patches/room.yml with IG_ROOM=living_room.
+# Soundscape: home, DEMAND DKITCHEN or a local recording via bed.spec.file.
+default:
+  - extends: _replay
+  - id: tasks
+    config:
+      tasks:
+        - id: gameplay-replay
+          scenario:
+            instructions: "Fly the level and score 1,500 points."
+            profile: {language: en, surroundings: home}
+            mode: scripted
+  - id: user
+    config:
+      voice: {voice: ryan, style: neutral}
+      turns:
+        - {t: 400, dur: 2710, text: 'Take the controls. Can you get fifteen hundred points?'}
+        - {t: 6720, dur: 1665, text: Keep firing through the next wave!}
+        - {t: 12100, dur: 950, text: 'How close are we?'}
+        - {t: 16670, dur: 1890, text: Watch your shields. Keep moving!}
+        - {t: 22500, dur: 1560, text: 'Come on, you''re almost there!'}
+  - id: agent
+    config:
+      voice: {voice: serena, style: neutral}
+      turns:
+        - {t: 3470, dur: 1360, text: Let's give it a shot.}
+        - {t: 13500, dur: 1680, text: Just under a thousand.}
+        - {t: 26200, dur: 3230, text: We made it! Fifteen hundred and twenty-five points.}
+      calls: &calls
+        - {t: 2425, name: stick, arguments: {move: none, fire: true}, result: {score: 0, shield: 5}}
+        - {t: 4427, name: stick, arguments: {move: left, fire: true}, result: {score: 0, shield: 10}}
+        - {t: 4696, name: stick, arguments: {move: right, fire: true}, result: {score: 0, shield: 10}}
+        - {t: 4964, name: stick, arguments: {move: left, fire: true}, result: {score: 15, shield: 10}}
+        - {t: 5233, name: stick, arguments: {move: right, fire: true}, result: {score: 30, shield: 10}}
+        - {t: 5482, name: stick, arguments: {move: left, fire: true}, result: {score: 60, shield: 10}}
+        - {t: 5750, name: stick, arguments: {move: right, fire: true}, result: {score: 75, shield: 10}}
+        - {t: 5884, name: stick, arguments: {move: none, fire: true}, result: {score: 75, shield: 10}}
+        - {t: 6019, name: stick, arguments: {move: left, fire: true}, result: {score: 75, shield: 10}}
+        - {t: 6153, name: stick, arguments: {move: right, fire: true}, result: {score: 75, shield: 10}}
+        - {t: 6555, name: stick, arguments: {move: none, fire: true}, result: {score: 195, shield: 10}}
+        - {t: 6689, name: stick, arguments: {move: left, fire: true}, result: {score: 195, shield: 10}}
+        - {t: 6823, name: stick, arguments: {move: right, fire: true}, result: {score: 195, shield: 10}}
+        - {t: 6957, name: stick, arguments: {move: none, fire: true}, result: {score: 195, shield: 10}}
+        - {t: 7092, name: stick, arguments: {move: right, fire: true}, result: {score: 215, shield: 10}}
+        - {t: 7629, name: stick, arguments: {move: left, fire: true}, result: {score: 230, shield: 10}}
+        - {t: 7763, name: stick, arguments: {move: right, fire: true}, result: {score: 260, shield: 10}}
+        - {t: 7897, name: stick, arguments: {move: none, fire: true}, result: {score: 275, shield: 10}}
+        - {t: 8165, name: stick, arguments: {move: left, fire: true}, result: {score: 275, shield: 10}}
+        - {t: 8299, name: stick, arguments: {move: none, fire: true}, result: {score: 275, shield: 10}}
+        - {t: 8414, name: stick, arguments: {move: left, fire: true}, result: {score: 295, shield: 10}}
+        - {t: 8817, name: stick, arguments: {move: right, fire: true}, result: {score: 295, shield: 10}}
+        - {t: 9085, name: stick, arguments: {move: left, fire: true}, result: {score: 340, shield: 10}}
+        - {t: 9353, name: stick, arguments: {move: right, fire: true}, result: {score: 340, shield: 10}}
+        - {t: 9890, name: stick, arguments: {move: none, fire: true}, result: {score: 370, shield: 10}}
+        - {t: 10561, name: stick, arguments: {move: left, fire: true}, result: {score: 390, shield: 10}}
+        - {t: 10963, name: stick, arguments: {move: right, fire: true}, result: {score: 520, shield: 10}}
+        - {t: 11232, name: stick, arguments: {move: left, fire: true}, result: {score: 535, shield: 10}}
+        - {t: 11481, name: stick, arguments: {move: right, fire: true}, result: {score: 550, shield: 10}}
+        - {t: 11615, name: stick, arguments: {move: none, fire: true}, result: {score: 565, shield: 10}}
+        - {t: 12823, name: stick, arguments: {move: right, fire: true}, result: {score: 935, shield: 10}}
+        - {t: 12957, name: stick, arguments: {move: none, fire: true}, result: {score: 955, shield: 10}}
+        - {t: 13896, name: stick, arguments: {move: left, fire: true}, result: {score: 955, shield: 10}}
+        - {t: 14433, name: stick, arguments: {move: right, fire: true}, result: {score: 955, shield: 10}}
+        - {t: 14547, name: stick, arguments: {move: left, fire: true}, result: {score: 955, shield: 10}}
+        - {t: 14682, name: stick, arguments: {move: right, fire: true}, result: {score: 955, shield: 10}}
+        - {t: 14816, name: stick, arguments: {move: left, fire: true}, result: {score: 975, shield: 10}}
+        - {t: 14950, name: stick, arguments: {move: none, fire: true}, result: {score: 975, shield: 10}}
+        - {t: 15084, name: stick, arguments: {move: right, fire: true}, result: {score: 975, shield: 10}}
+        - {t: 15219, name: stick, arguments: {move: left, fire: true}, result: {score: 995, shield: 10}}
+        - {t: 15353, name: stick, arguments: {move: none, fire: true}, result: {score: 995, shield: 10}}
+        - {t: 15487, name: stick, arguments: {move: right, fire: true}, result: {score: 995, shield: 10}}
+        - {t: 15755, name: stick, arguments: {move: none, fire: true}, result: {score: 1115, shield: 8}}
+        - {t: 15889, name: stick, arguments: {move: right, fire: true}, result: {score: 1115, shield: 8}}
+        - {t: 16023, name: stick, arguments: {move: left, fire: true}, result: {score: 1115, shield: 9}}
+        - {t: 16157, name: stick, arguments: {move: none, fire: true}, result: {score: 1115, shield: 9}}
+        - {t: 16292, name: stick, arguments: {move: right, fire: true}, result: {score: 1115, shield: 10}}
+        - {t: 16963, name: stick, arguments: {move: none, fire: true}, result: {score: 1155, shield: 0}}
+        - {t: 17097, name: stick, arguments: {move: right, fire: true}, result: {score: 1155, shield: 0}}
+        - {t: 17231, name: stick, arguments: {move: left, fire: true}, result: {score: 1155, shield: 1}}
+        - {t: 17365, name: stick, arguments: {move: right, fire: true}, result: {score: 1155, shield: 1}}
+        - {t: 17499, name: stick, arguments: {move: left, fire: true}, result: {score: 1155, shield: 2}}
+        - {t: 17614, name: stick, arguments: {move: none, fire: true}, result: {score: 1155, shield: 2}}
+        - {t: 17749, name: stick, arguments: {move: right, fire: true}, result: {score: 1155, shield: 3}}
+        - {t: 17883, name: stick, arguments: {move: left, fire: true}, result: {score: 1175, shield: 3}}
+        - {t: 18419, name: stick, arguments: {move: none, fire: true}, result: {score: 1195, shield: 5}}
+        - {t: 18553, name: stick, arguments: {move: right, fire: true}, result: {score: 1195, shield: 6}}
+        - {t: 18822, name: stick, arguments: {move: none, fire: true}, result: {score: 1195, shield: 6}}
+        - {t: 19090, name: stick, arguments: {move: left, fire: true}, result: {score: 1215, shield: 7}}
+        - {t: 19761, name: stick, arguments: {move: right, fire: true}, result: {score: 1215, shield: 10}}
+        - {t: 20029, name: stick, arguments: {move: none, fire: true}, result: {score: 1215, shield: 1}}
+        - {t: 20163, name: stick, arguments: {move: right, fire: true}, result: {score: 1215, shield: 2}}
+        - {t: 20297, name: stick, arguments: {move: none, fire: true}, result: {score: 1215, shield: 2}}
+        - {t: 20815, name: stick, arguments: {move: right, fire: true}, result: {score: 1315, shield: 4}}
+        - {t: 21083, name: stick, arguments: {move: left, fire: true}, result: {score: 1315, shield: 5}}
+        - {t: 21754, name: stick, arguments: {move: right, fire: true}, result: {score: 1315, shield: 7}}
+        - {t: 22157, name: stick, arguments: {move: left, fire: true}, result: {score: 1315, shield: 9}}
+        - {t: 22291, name: stick, arguments: {move: right, fire: true}, result: {score: 1315, shield: 9}}
+        - {t: 22425, name: stick, arguments: {move: left, fire: true}, result: {score: 1315, shield: 9}}
+        - {t: 22827, name: stick, arguments: {move: right, fire: true}, result: {score: 1385, shield: 9}}
+        - {t: 23230, name: stick, arguments: {move: left, fire: true}, result: {score: 1385, shield: 8}}
+        - {t: 23633, name: stick, arguments: {move: right, fire: true}, result: {score: 1385, shield: 7}}
+        - {t: 24016, name: stick, arguments: {move: left, fire: true}, result: {score: 1405, shield: 3}}
+        - {t: 24419, name: stick, arguments: {move: right, fire: true}, result: {score: 1455, shield: 4}}
+        - {t: 24687, name: stick, arguments: {move: left, fire: true}, result: {score: 1455, shield: 0}}
+        - {t: 24821, name: stick, arguments: {move: right, fire: true}, result: {score: 1475, shield: 1}}
+        - {t: 25089, name: stick, arguments: {move: left, fire: true}, result: {score: 1475, shield: 1}}
+        - {t: 25223, name: stick, arguments: {move: right, fire: true}, result: {score: 1475, shield: 1}}
+        - {t: 25894, name: stick, arguments: {move: none, fire: false}, result: {score: 1525, shield: 2}}
+  - id: machine
+    config: {calls: *calls}
+  - id: bed
+    config: {surroundings: home, seed: 36, spec: {type: 'ambience:home', snr_db: 22}}
+
+# Adapter policy on the native simulator. No LLM, TTS or scripted tool responses.
+sim:
+  - extends: cua_tyrian
+  - set:
+      tasks.ids: [tyrian_score]
+      tasks.seeds: [7]
+      tasks.env_kw: &settings {difficulty: 2, perception: state, numbers: {tyrian_score: 1500}}
+      machine.env_kw: *settings
+      agent.env_kw: *settings
+      driver.run_id: gameplay-sim
+      driver.media: true
+
+live:
+  - extends: cua_tyrian_vlm
+  - set:
+      tasks.ids: [tyrian_score]
+      tasks.seeds: [7]
+      tasks.env_kw: *settings
+      machine.env_kw: *settings
+      machine.copies: 1
+      user.instructions: Give occasional short, specific gameplay tips. Stay quiet between useful warnings.
+      user.tick_system: !py interaction_gym.cua.caller:TICK_SYSTEM
+      user.tick_ask: !py interaction_gym.cua.caller:TICK_ASK
+      user.tick_ms: 1000
+      agent.rules: !py interaction_gym.agents.watcher:RULES
+      agent.extra_rules: Keep flying while listening. React to the caller's tips and report the observed score at the end.
+      agent.tick_ms: 200
+      agent.act_while_listening: true
+      agent.llm_ms: 0
+      driver.media: true
+      driver.run_id: gameplay-live

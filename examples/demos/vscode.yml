@@ -1,0 +1,67 @@
+# OSWorld · VS Code data synthesis
+# ig run examples/demos/vscode.yml --out runs/vscode
+# The default plays a fixed transcript and tool trace in IG. Times are absolute ms.
+# Paraphrase with selected UI events from the first 50 s. Includes schematic actions. The live Qwen4 preset is a substitute for the recorded session.
+# Optional voice mix: patches/voice.yml and patches/room.yml with IG_ROOM=open_office.
+# Soundscape: office, DEMAND OOFFICE or a local recording via bed.spec.file.
+default:
+  - extends: _replay
+  - id: tasks
+    config:
+      tasks:
+        - id: vscode-replay
+          scenario:
+            instructions: "Set the wrap column to 50 and enable Auto Save after a 500 ms delay."
+            profile: {language: en, surroundings: office}
+            mode: scripted
+  - id: user
+    config:
+      voice: {voice: ryan, style: neutral}
+      turns:
+        - {t: 0, dur: 7400, text: 'In VS Code, could you set the word wrap column to fifty characters for me?'}
+        - {t: 16100, dur: 9400, text: And one more thing. Turn on Auto Save and have it save after a delay of five hundred milliseconds.}
+        - {t: 38600, dur: 3800, text: 'Can you check that it saves after a delay?'}
+  - id: agent
+    config:
+      voice: {voice: aiden, style: neutral}
+      turns:
+        - {t: 14800, dur: 3400, text: The word wrap column is now set to fifty., cut_ms: 16200}
+        - {t: 35800, dur: 2600, text: Auto Save is set to five hundred milliseconds.}
+        - {t: 46200, dur: 2500, text: 'Yes, it saves after a delay.'}
+      calls: &calls
+        - {t: 4800, name: key, arguments: {keys: ctrl+shift+p}, ms: 400, result: Command palette open}
+        - {t: 5400, name: type, arguments: {text: 'Preferences: Open Settings (UI)'}, ms: 1300, result: Settings}
+        - {t: 7200, name: type, arguments: {text: editor.wordWrapColumn}, ms: 3100, result: '80'}
+        - {t: 12400, name: type, arguments: {text: '50'}, ms: 400, result: '50'}
+        - {t: 25000, name: type, arguments: {text: files.autoSave}, ms: 2900, result: 'off'}
+        - {t: 28200, name: select, arguments: {value: afterDelay}, ms: 1100, result: afterDelay}
+        - {t: 31000, name: type, arguments: {text: files.autoSaveDelay}, ms: 2700, result: '1000'}
+        - {t: 34600, name: type, arguments: {text: '500'}, ms: 1000, result: '500'}
+        - {t: 42600, name: type, arguments: {text: files.autoSave}, ms: 2000, result: afterDelay}
+  - id: machine
+    config: {calls: *calls}
+  - id: bed
+    config: {surroundings: office, seed: 33, spec: {type: 'ambience:office', snr_db: 22}}
+
+# ig run examples/demos/vscode.yml --variant live --out runs/vscode-live
+# Start the OSWorld adapter first. See README.md here for the VM settings.
+live:
+  - extends: _screen
+  - set:
+      tasks.ids: [[vs_code/276cc624-87ea-4f08-ab93-f770e3790175, vs_code/70745df8-f2f5-42bd-8074-fbc10334fcc5]]
+      tasks.cues: [staged]
+      user.plan: {over: 1.0, working: 0.0, after: 0.0, over_ms: [1300, 1300]}
+      tasks.caller: true
+      tasks.seeds: [0]
+      user.instructions: >-
+        Ask in English. After the second change, ask the assistant to verify the displayed mode if you are uncertain.
+      user.tick_ms: 1000
+      user.spoken_first: true
+      agent.extra_rules: >-
+        Listen for corrections even during a confirmation. Use the editor settings UI and verify the final values on screen.
+      agent.llm_ms: 200
+      agent.early: true
+      agent.endpoint_ms: [500, 150, 150]
+      machine.clock: lockstep
+      tools.refresh_ms: 200
+      driver.run_id: vscode-live

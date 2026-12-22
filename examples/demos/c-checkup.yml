@@ -1,0 +1,67 @@
+# Voice C · zh-checkup-booking
+# ig run examples/demos/c-checkup.yml --seeds 1 --out runs/c-checkup
+# Published transcript and context from demo/demo/index.html. Audio provenance in demo/README.md.
+# First turn: real Mandarin recording, Easy Turn testset (incomplete_real_147), trails off
+default:
+  - extends: _replay
+  - id: tasks
+    config:
+      tasks:
+        - id: c-checkup-replay
+          scenario:
+            profile: &profile {name: 王磊, age: 28, gender: male, occupation: 刚换工作的程序员, speaking_style: 随意，语速偏快, traits: 有点急性子, language: zh, surroundings: home}
+            mode: scripted
+  - id: user
+    config:
+      voice: {voice: dylan}
+      turns:
+        - {t: 0, dur: 2900, text: 能否帮我预约下周三的那个}
+        - {t: 9044, dur: 2210, text: 对，我想约个入职体检。}
+        - {t: 15306, dur: 1990, text: 嗯，下周三上午九点。}
+        - {t: 23119, dur: 1540, text: 对，就这个时间。}
+        - {t: 30751, dur: 5960, text: 幺三八，零零幺二，五六八七。不对不对，最后四位是五六七八。}
+        - {t: 43905, dur: 920, text: 对，没错。}
+        - {t: 49404, dur: 620, text: 嗯, kind: backchannel}
+        - {t: 57091, dur: 2200, text: 对，没问题。谢了，再见。}
+  - id: agent
+    config:
+      voice: {voice: aiden}
+      turns:
+        - {t: 3000, dur: 3320, text: 好的，您好，有什么需要帮助的吗？}
+        - {t: 12000, dur: 2720, text: 好的，入职体检是吗？}
+        - {t: 18000, dur: 4720, text: 行，下周三上午九点入职体检。}
+        - {t: 26000, dur: 4640, text: 好的，那我再确认一下您的手机号码是多少呢？}
+        - {t: 38000, dur: 5560, text: 好的，13800125678，是这样吗？}
+        - {t: 47000, dur: 9920, text: 好的，已经为您预约好了，入职体检，下周三上午九点，手机号码是13800125678，对吗？}
+        - {t: 61000, dur: 1520, text: 不客气，再见。}
+  - remove: tools
+  - remove: machine
+
+live:
+  - extends: _duplex
+  - set:
+      driver.run_id: c-checkup-live
+      user.voice.voice: dylan
+      lines.first: "能否帮我预约下周三的那个……"
+  - id: tasks
+    config:
+      tasks:
+        - id: zh-checkup-booking
+          scenario:
+            profile: *profile
+            persona: "你是一位打电话到仁和医院体检中心的来电者。你是来电者，不是工作人员：你在寻求帮助，电话那头的语音客服为你服务。"
+            instructions: |-
+              你打电话来预约体检。你一开口说的是“能否帮我预约下周三的那个……”，话没说完就停住了。你的信息：
+              - 体检类型：入职体检
+              - 日期：下周三
+              - 时间：上午九点
+              - 手机号码：13800125678（按单个数字用汉字说：幺三八，零零幺二，五六七八）
+              规则：
+              - 每次只给一项信息，主要在客服问到的时候再说，按上面写的说。
+              - 报手机号码时，先说成“幺三八，零零幺二，五六八七”，然后马上自己纠正：“不对不对，最后四位是五六七八”。
+              - 如果客服复述的信息有错，立刻纠正。
+              - 如果客服问了你已经说过的信息，再说一遍，但语气稍微有点不耐烦。
+              - 客服把所有信息都确认正确后，道谢、说再见，结束通话。
+              - 全程说普通话，口语化，句子要短。
+            agent_instructions: |-
+              你是仁和医院体检中心的电话预约客服。请全程只用普通话（中文）回答，不要说英语。这通电话你要帮来电者预约体检，需要确认：体检类型、日期、时间、手机号码。每次只问一两项，复述确认；来电者更改或纠正时，按新的信息更新；最后把所有信息完整复述一遍。回答要简短自然，像打电话一样。

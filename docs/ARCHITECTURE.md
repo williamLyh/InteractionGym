@@ -161,9 +161,12 @@ def echo(ctx, cfg: EchoConfig):
   disabled: true
 ```
 
-`ig run <bundle> [--patch f.yml]... [--set row.key=value]... [--out DIR] [--seeds 0,1] [--dump-config]`. `--set` is
-the one merging operation (one key inside a row's config). `ig plugins [kind]` lists what can go in a row with each
-plugin's config fields; `ig bundles` lists the built-in bundles.
+`ig run <bundle> [--variant NAME] [--patch f.yml]... [--set row.key=value]... [--out DIR] [--seeds 0,1] [--dump-config]`
+
+A bundle can contain the usual list of operations or a mapping of variant names to lists. The top-level selector
+defaults to `default`. Use `- set: {user.tick_ms: 500}` inside a list to update a field without replacing the
+whole config. The CLI applies patches in order, then field overrides. See the [demo recipes](../examples/demos/README.md)
+for reusable bases and examples. `ig plugins [kind]` lists plugin fields and `ig bundles` lists the built-in bundles.
 
 ## 7. Kernel rules
 

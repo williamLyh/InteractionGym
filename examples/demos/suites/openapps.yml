@@ -1,0 +1,14 @@
+# ig run examples/demos/suites/openapps.yml --out runs/openapps
+# Each case gives the task or site, caller cue and environment seed.
+- extends: _browser
+- id: tasks
+  config:
+    env: openapps
+    cases:
+      - [book_club_event_and_message_alice, none, 0]
+      - [book_club_event_and_message_alice, misspoke, 0]
+      - [mom_birthday_plan, staged, 0]
+      - [mom_birthday_plan, misspoke, 1]
+      - [conference_full_setup, none, 0]
+      - [conference_full_setup, staged, 0]
+- set: {driver.run_id: openapps}

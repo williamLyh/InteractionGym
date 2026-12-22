@@ -1,0 +1,77 @@
+# Voice F · zh-bank-balance-transfer
+# ig run examples/demos/f-bank.yml --seeds 0 --out runs/f-bank
+# Published transcript and context from demo/demo/index.html. Audio provenance in demo/README.md.
+# First turn: real 8 kHz telephone recording, MInDS-14 zh-CN (CC BY 4.0), 6.4 s, spontaneous speech with two in-sentence pauses
+default:
+  - extends: _replay
+  - id: tasks
+    config:
+      tasks:
+        - id: f-bank-replay
+          scenario:
+            profile: &profile {name: 李先生, age: 40, gender: male, occupation: 自由职业, speaking_style: 语速平稳，客气, traits: 有条理，不啰嗦, language: zh, surroundings: home}
+            mode: scripted
+  - id: user
+    config:
+      voice: {voice: dylan}
+      turns:
+        - {t: 0, dur: 6400, text: 你好，我想查询我的账户余额，谢谢。}
+        - {t: 19100, dur: 710, text: 嗯, kind: backchannel}
+        - {t: 19878, dur: 6860, text: 好的，谢谢。那我想给妈妈转三千块钱，她的卡尾号是六六一二。}
+        - {t: 34280, dur: 940, text: 对，没错。}
+        - {t: 40220, dur: 3180, text: 嗯，麻烦您尽快处理一下，谢谢。}
+        - {t: 50759, dur: 530, text: 嗯嗯, kind: backchannel}
+        - {t: 56757, dur: 8640, text: 好的，收到。另外我想问一下，我这个月的信用卡账单是多少？还款日是哪天？}
+        - {t: 75168, dur: 4240, text: 好的，到时候自动还款就行。谢谢，没有其他了，再见。}
+  - id: agent
+    config:
+      voice: {voice: aiden}
+      turns:
+        - {t: 8225, dur: 4880, text: 好的，帮您查一下尾号三三零八的储蓄卡余额。}
+        - {t: 13105, dur: 8023, text: 您尾号三三零八的储蓄卡当前余额是一万二千三百五十六元四角。请问还有其他需要帮忙的吗？, cut_ms: 19600}
+        - {t: 28528, dur: 5600, text: 好的，跟您确认一下：从您尾号三三零八的储蓄卡转出三千}
+        - {t: 40281, dur: 10056, text: 转账成功，已从您尾号三三零八的卡转出三千元到妈妈尾号六六一二的卡，您账户现在余额是九千三百五十六, cut_ms: 40700}
+        - {t: 45358, dur: 9600, text: 已经处理好了，三千元已成功转到尾号六六一二的卡上。您尾号三三零八的卡现在余额是九千三百五十六}
+        - {t: 54958, dur: 1280, text: 请问还有其他}
+        - {t: 68628, dur: 6240, text: 您本月信用卡账单是两千一百八十元，最后还款日是十二月二十五}
+        - {t: 82539, dur: 4000, text: 好的，已为您开启信用卡到期自动还款。再见！}
+      calls: &calls
+        - {t: 7975, name: query_balance, arguments: {card_tail: 3308}, ms: 1200, result: {tail: '3308', type: 储蓄卡, balance: 12356.4}}
+        - {t: 37356, name: transfer, arguments: {to_card_tail: 6612, amount: 3000, from_card_tail: 3308}, ms: 1800, result: {ok: true, from: '3308', to: '6612', amount: 3000.0, balance_after: 9356.4, message: 转账成功}}
+        - {t: 66888, name: credit_card_bill, arguments: {}, ms: 900, result: {bill: 2180.0, due: '2026-12-25', paid: false, auto_repay: false}}
+        - {t: 81044, name: set_auto_repay, arguments: {enabled: true}, ms: 700, result: {ok: true, auto_repay: true, message: 已开启自动还款}}
+  - id: machine
+    config: {calls: *calls}
+
+live:
+  - extends: _cascade
+  - set:
+      driver.run_id: f-bank-live
+      user.voice.voice: dylan
+      lines.first: "你好，我想查询我的账户余额，谢谢。"
+      clone_tts.model: "${IG_CLONE_MODEL:-cosyvoice3}"
+      clone_tts.base_url: "${IG_CLONE_URL:-http://127.0.0.1:8007/v1}"
+  - id: tasks
+    config:
+      tasks:
+        - id: zh-bank-balance-transfer
+          scenario:
+            profile: *profile
+            persona: "李先生"
+            instructions: |-
+              你打电话来，先查了储蓄卡余额（你一开口说的是“你好，我想查询我的账户余额，谢谢”）。客服报出余额之后，你要给妈妈转三千块钱，妈妈的卡尾号是六六一二（按单个数字用汉字说：六六幺二）。转完之后再问一下这个月的信用卡账单是多少、哪天还款，然后说到时候自动还款就行，道谢，结束通话。
+              规则：
+              - 每次只说一件事，等客服问到再给信息。
+              - 客服复述的卡号或金额有错就立刻纠正。
+              - 客服问了你已经说过的信息，再说一遍，语气稍微有点不耐烦。
+              - 客服问还有没有其他需要时，说没有了，道谢，说再见，结束通话。
+            agent_instructions: |-
+              你是华信银行的电话客服，今天是2026年12月12日，星期五。请全程只用普通话回答，不要说英语。来电者已经通过身份验证，名下有尾号三三零八的储蓄卡和一张信用卡。来电者问余额时，先调用 query_balance 查询，再把查到的金额告诉来电者，不要凭空编造；要转账时，先确认收款卡尾号和金额，再调用 transfer，并把结果告诉来电者；问信用卡账单时调用 credit_card_bill。回答要简短自然，像打电话一样，每次只问一件事；金额和卡号要复述确认。办完后问还有没有其他需要。
+  - id: machine
+    config:
+      calls: *calls
+      schemas:
+        query_balance: {description: 查询来电者名下某张卡（按卡号尾号四位）的当前余额。, parameters: {type: object, properties: {card_tail: {type: integer}}, required: [card_tail]}}
+        transfer: {description: 从来电者的卡（默认尾号三三零八）向收款卡（按尾号四位）转账指定金额（元）。, parameters: {type: object, properties: {to_card_tail: {type: integer}, amount: {type: integer}, from_card_tail: {type: integer}}, required: [to_card_tail, amount, from_card_tail]}}
+        credit_card_bill: {description: 查询来电者信用卡本月账单金额和最后还款日。, parameters: {type: object, properties: {}, required: []}}
+        set_auto_repay: {description: 为来电者的信用卡开启或关闭到期自动还款。, parameters: {type: object, properties: {enabled: {type: boolean}}, required: [enabled]}}

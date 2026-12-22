@@ -1,0 +1,32 @@
+# ASR → language model with tool calls → speech. Only the in-process fixtures are connected.
+- extends: _duplex
+- remove: traces
+- insert:
+    - id: asr
+      plugin: backend/asr
+      config: {base_url: "${IG_ASR_URL:-http://127.0.0.1:8006/v1}", model: "${IG_ASR_MODEL:-Qwen3-ASR-1.7B}"}
+    - id: agent_llm
+      plugin: backend/tool_chat
+      config: {base_url: "${IG_LLM_URL:-http://127.0.0.1:8000/v1}", model: "${IG_LLM_MODEL:-Qwen3.8-27B}", native: false, defaults: {max_tokens: 512}}
+    - {id: machine, plugin: tool/replay}
+    - id: tools
+      plugin: node/tool_world
+      config: {backends: [machine], callers: [agent], latency_ms: measured}
+- id: agent
+  plugin: agent/cascaded
+  config:
+    asr: asr
+    llm: agent_llm
+    tts: tts
+    voice: aiden
+    language: Chinese
+    instructions: "{prompt}"
+    instructions_vars: {prompt: {path: scenario.agent_instructions}}
+    endpointing: {silence_ms: 800}
+    latency: {}
+- set:
+    controlled.chunk_ms: 100
+    controlled.obs: [user.speech, tool.result]
+    controlled.sr: 16000
+    tts.sr: 16000
+    clone_tts.sr: 16000

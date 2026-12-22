@@ -560,7 +560,9 @@ class ReplayUser(Node):
     Turns come from the constructor or from ``task.scenario["turns"]``.
     """
 
-    def __init__(self, turns: list | None = None, voice: Voice | None = None, stream: str = "user.speech"):
+    def __init__(self, turns: list | None = None, voice: Voice | None = None, stream: str = "user.speech",
+                 reference: dict | None = None):
+        self.reference = reference
         self.turns = turns
         self.voice = voice or Voice()
         self.stream = stream
@@ -573,6 +575,9 @@ class ReplayUser(Node):
             return [], None
         task = st["task"]
         segs, ref = [], None
+        if self.reference and self.voice.speech:
+            audio = Audio.read_wav(self.reference["audio"])
+            ref = self.voice.make_reference(audio, self.reference["text"], real=True)
         for i, turn in enumerate(self._turns(task)):
             segs.append(await self.voice.render(f"u{i}", turn.t, turn, task, ref))
             ref = self.voice.reference(segs[-1], ref)

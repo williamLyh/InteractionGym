@@ -1,0 +1,43 @@
+# Co-browsing with synthetic speech. Install the selected integration separately.
+- extends: core
+- insert:
+    - {id: tasks, plugin: task/cobrowse}
+    - id: user_llm
+      plugin: backend/chat
+      config: {base_url: "${IG_LLM_URL:-http://localhost:8000/v1}", model: "${IG_LLM_MODEL:-Qwen3.8-27B}", defaults: {max_tokens: 150, temperature: 0.7}}
+    - id: agent_llm
+      plugin: backend/tool_chat
+      config: {base_url: "${IG_VLM_URL:-http://localhost:8000/v1}", model: "${IG_VLM_MODEL:-Qwen3.8-27B}", native: false, defaults: {max_tokens: 400, temperature: 0}}
+    - id: tts
+      plugin: backend/tts
+      config: {base_url: "${IG_TTS_URL:-http://localhost:8001/v1}", model: "${IG_TTS_MODEL:-Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice}", sr: 24000}
+    - id: clone
+      plugin: backend/tts
+      config: {base_url: "${IG_CLONE_URL:-http://localhost:8005/v1}", model: "${IG_CLONE_MODEL:-Qwen/Qwen3-TTS-12Hz-1.7B-Base}", sr: 24000}
+    - id: user
+      plugin: role/cobrowse
+      config:
+        llm: user_llm
+        system: !py interaction_gym.user:USER_SYSTEM
+        voice: {tts: tts, clone: clone, voice: serena}
+        timing: {respond_after_ms: 600, nudge_after_ms: 12000}
+    - {id: tools, plugin: node/cobrowse}
+    - id: agent
+      plugin: agent/screen_tool
+      config:
+        llm: agent_llm
+        rules: !py interaction_gym.agents.watcher:RULES
+        tts: tts
+        voice: aiden
+        llm_ms: 800
+        look_ms: 1000
+        max_rounds: 40
+        keep_results: 3
+    - {id: result, plugin: scorer/cobrowse, config: {user: user, tools: tools}}
+- set:
+    controlled.obs: [user.speech, user.screen, tool.result]
+    controlled.sr: 24000
+    controlled.chunk_ms: 200
+    env.max_ms: 240000
+    driver.media: true
+    driver.concurrency: 1

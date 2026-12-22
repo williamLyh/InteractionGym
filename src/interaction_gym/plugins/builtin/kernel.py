@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
+
+from ...core import Node
 from ..compose import EnvConfig
 from ..registry import plugin
 
@@ -26,3 +29,25 @@ def env(ctx, cfg: EnvConfig) -> EnvConfig:
     ``max_wall_s``: an episode that has taken this much real time ends there (a stuck call is still scored and saved,
     ``end_reason: "wall_cap"``)."""
     return EnvConfig(cfg.max_ms, cfg.end_idle_ms, tuple(cfg.log), cfg.peek, cfg.acoustics, cfg.max_wall_s)
+
+
+@dataclass
+class BackgroundConfig:
+    spec: dict
+    surroundings: str = "home"
+    seed: int | None = None
+    bank: str = "synthetic"
+
+
+@plugin("node", "background", config=BackgroundConfig)
+def background(ctx, cfg):
+    """An independent Soundscape bed for any role combination, including replayed conversations."""
+    from ...soundscape import background_spec, render_background
+
+    class Bed(Node):
+        def background(self, task, seed, sr):
+            spec = background_spec(cfg.spec, cfg.surroundings, cfg.bank)
+            track = render_background(spec, sr, seed if cfg.seed is None else cfg.seed, cfg.bank)
+            return [spec], [track] if track is not None else []
+
+    return Bed()

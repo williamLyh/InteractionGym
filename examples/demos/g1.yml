@@ -1,0 +1,101 @@
+# Humanoid · Unitree G1
+# ig run examples/demos/g1.yml --out runs/g1
+# The default plays a fixed transcript and tool trace in IG. Times are absolute ms.
+# MuJoCo seed 3, head camera, 100 ms policy ticks. Wait ticks omitted. The staged conversation is an overlay. The simulator starts a three-ball task.
+# Optional voice mix: patches/voice.yml and patches/room.yml with IG_ROOM=open_office.
+# Soundscape: office, DEMAND OOFFICE or a local recording via bed.spec.file.
+default:
+  - extends: _replay
+  - id: tasks
+    config:
+      tasks:
+        - id: g1-replay
+          scenario:
+            instructions: "Juggle three balls for 15 catches."
+            profile: {language: en, surroundings: office}
+            mode: scripted
+  - id: user
+    config:
+      voice: {voice: ryan, style: neutral}
+      turns:
+        - {t: 250, dur: 2770, text: Start juggling with just the red and blue balls.}
+        - {t: 6960, dur: 1910, text: 'Okay, add the yellow one now.'}
+        - {t: 9220, dur: 1895, text: Count fifteen catches from here.}
+        - {t: 14900, dur: 1195, text: 'How many did you get?'}
+  - id: agent
+    config:
+      voice: {voice: aiden, style: neutral}
+      turns:
+        - {t: 3290, dur: 1200, text: I'll start with two.}
+        - {t: 16800, dur: 2020, text: Fifteen catches. No drops.}
+      calls: &calls
+        - {t: 3250, name: catch, arguments: {hand: right}, result: scheduled}
+        - {t: 3350, name: catch, arguments: {hand: left}, result: scheduled}
+        - {t: 3450, name: toss, arguments: {hand: right, when: top}, result: scheduled}
+        - {t: 3550, name: toss, arguments: {hand: left, when: top}, result: scheduled}
+        - {t: 4350, name: toss, arguments: {hand: left, when: top}, result: scheduled}
+        - {t: 4650, name: toss, arguments: {hand: right, when: top}, result: scheduled}
+        - {t: 5450, name: toss, arguments: {hand: right, when: top}, result: scheduled}
+        - {t: 5750, name: toss, arguments: {hand: left, when: top}, result: scheduled}
+        - {t: 6550, name: toss, arguments: {hand: left, when: top}, result: scheduled}
+        - {t: 6950, name: toss, arguments: {hand: right, when: top}, result: scheduled}
+        - {t: 7750, name: toss, arguments: {hand: right, when: top}, result: scheduled}
+        - {t: 8050, name: toss, arguments: {hand: left, when: top}, result: scheduled}
+        - {t: 8850, name: toss, arguments: {hand: left, when: top}, result: scheduled}
+        - {t: 9050, name: feed, result: scheduled}
+        - {t: 9250, name: toss, arguments: {hand: right, when: top}, result: scheduled}
+        - {t: 9550, name: toss, arguments: {hand: left, when: top}, result: scheduled}
+        - {t: 9950, name: toss, arguments: {hand: right, when: top}, result: scheduled}
+        - {t: 10250, name: toss, arguments: {hand: left, when: top}, result: scheduled}
+        - {t: 10650, name: toss, arguments: {hand: right, when: top}, result: scheduled}
+        - {t: 11050, name: toss, arguments: {hand: left, when: top}, result: scheduled}
+        - {t: 11450, name: toss, arguments: {hand: right, when: top}, result: scheduled}
+        - {t: 11850, name: toss, arguments: {hand: left, when: top}, result: scheduled}
+        - {t: 12150, name: toss, arguments: {hand: right, when: top}, result: scheduled}
+        - {t: 12550, name: toss, arguments: {hand: left, when: top}, result: scheduled}
+        - {t: 12850, name: toss, arguments: {hand: right, when: top}, result: scheduled}
+        - {t: 13250, name: toss, arguments: {hand: left, when: top}, result: scheduled}
+        - {t: 13550, name: toss, arguments: {hand: right, when: top}, result: scheduled}
+        - {t: 13950, name: toss, arguments: {hand: left, when: top}, result: scheduled}
+        - {t: 14350, name: toss, arguments: {hand: right, when: top}, result: scheduled}
+  - id: machine
+    config: {calls: *calls}
+  - id: bed
+    config: {surroundings: office, seed: 35, spec: {type: 'ambience:office', snr_db: 22}}
+
+# Adapter policy on the native simulator. No LLM, TTS or scripted tool responses.
+sim:
+  - extends: cua_juggle
+  - set:
+      tasks.ids: [juggle_three]
+      tasks.seeds: [3]
+      tasks.env_kw: &settings {robot: g1, perception: camera, view: head, skills: true, eye_latency_ms: 50.0}
+      machine.env_kw: *settings
+      agent.env_kw: *settings
+      driver.run_id: g1-sim
+      driver.media: true
+
+live:
+  - extends: cua_juggle_vlm
+  - set:
+      tasks.ids: [juggle_three]
+      tasks.seeds: [3]
+      tasks.env_kw: *settings
+      machine.env_kw: *settings
+      machine.copies: 1
+      agent.tick_ms: 100
+      agent.tick_tool: wait
+      agent.llm_ms: 0
+      agent.rules: |-
+        You are the real-time controller of a two-armed juggling robot, not a chat assistant. Your job is to keep the balls in the air and catch every throw; you do it only through tool calls. Do not talk to the caller while the balls are going; say one short line only when the run is over.
+
+        You are woken at a fixed rate of the robot's time (each look says how often), with the readout (the robot's own estimates from its camera) and the camera's picture. There is no wait tool: you never wait yourself. On each look, make the calls that are due now (several in one turn if needed); if nothing needs doing, reply with exactly SILENT. The robot's skills do the fast work for you: let them.
+
+        How to juggle with them:
+        1. At the start, turn on catch for both hands (catch(hand="right"), catch(hand="left")): from then on each cup goes to where the tracker predicts the ball coming to it comes down and carries a caught ball to its throw point.
+        2. Start with the right hand: toss(hand="right", when="top").
+        3. Whenever a hand holds a ball and its toss is not armed, arm it: toss(hand, when="top"). It goes by itself at the right moment.
+        4. With three balls: once two are going, feed the third (feed()) when the left hand's ball is settled at its throw point, its toss is armed, and no ball is coming to it.
+      user.end_on_ended_ms: 1500
+      driver.media: true
+      driver.run_id: g1-live

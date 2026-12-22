@@ -1,0 +1,8 @@
+# ig run examples/demos/suites/sop.yml --seeds 0,1,2 --out runs/sop
+# The project viewer shows selected examples from this larger sweep.
+- extends: sop_calls
+- set:
+    agent.audio_out: true
+    controlled.chunk_ms: 1000
+    driver.warmup: true
+    driver.id_sep: "-"

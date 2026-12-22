@@ -1,0 +1,18 @@
+# Render either replay role with IG Voice. Override reference and speed independently.
+- insert:
+    - id: tts
+      plugin: backend/tts
+      config: {base_url: "${IG_TTS_URL:-http://127.0.0.1:8001/v1}", model: "${IG_TTS_MODEL:-Qwen3-TTS-12Hz-1.7B-CustomVoice}", sr: 24000}
+    - id: clone
+      plugin: backend/tts
+      config: {base_url: "${IG_CLONE_URL:-http://127.0.0.1:8007/v1}", model: "${IG_CLONE_MODEL:-Qwen3-TTS-12Hz-1.7B-Base}", sr: 24000}
+    - {id: caller_tts, plugin: backend/tempo, config: {tts: tts, rate: 1.15}}
+    - {id: caller_clone, plugin: backend/tempo, config: {tts: clone, rate: 1.15}}
+- set:
+    driver.media: true
+    user.voice.tts: caller_tts
+    user.voice.clone: caller_clone
+    user.voice.match_real: true
+    agent.voice.tts: tts
+    agent.voice.clone: clone
+    bed.disabled: false

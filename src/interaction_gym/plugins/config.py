@@ -11,9 +11,10 @@ each a YAML list of operations:
                                           # and drops the old config (give the new one in the same patch)
     - id: viewer
       disabled: true
+    - set: {user.tick_ms: 1000}           # edit just a field, as in --set
     - remove: judge                       # drop a row
 
-``--set row.key.sub=value`` is the one merging operation: it sets a single key inside a row's config (the value is
+``set`` (CLI: ``--set row.key.sub=value``) edits individual fields: it sets a single key inside a row's config (the value is
 parsed as YAML, so ``--set env.max_ms=60000`` is an int and ``--set agent.replies='[a, b]'`` a list). String values
 may reference the environment: ``"${IG_LLM_URL:-http://127.0.0.1:8000/v1}"``, and a value may be a module attribute:
 ``!py interaction_gym.benchmarks.fdb2:EXAMINEE_PROMPT`` (both expanded when resolving; the expanded value is what the
@@ -127,13 +128,14 @@ class Composition:
     # ---------------------------------------------------------------- building
 
     @classmethod
-    def bundle(cls, name: str, search: tuple[Path, ...] = (BUNDLES,)) -> "Composition":
+    def bundle(cls, name: str, search: tuple[Path, ...] = (BUNDLES,), *, variant: str | None = None) -> "Composition":
         """A composition from a bundle: a built-in name (``core``, ``minimal``, ...) or a path to a YAML file."""
         c = cls()
-        c.extend(name, search)
+        c.extend(name, search, variant=variant)
         return c
 
-    def extend(self, name: str, search: tuple[Path, ...] = (BUNDLES,), _seen: tuple[str, ...] = ()) -> None:
+    def extend(self, name: str, search: tuple[Path, ...] = (BUNDLES,), _seen: tuple[str, ...] = (), *,
+               variant: str | None = None) -> None:
         path = Path(name)
         if not path.suffix or not path.exists():
             found = [d / f"{name}.yml" for d in search if (d / f"{name}.yml").exists()]
@@ -144,11 +146,23 @@ class Composition:
         key = str(path.resolve())
         if key in _seen:
             raise PluginError(f"bundle {name} extends itself: {' -> '.join(_seen + (key,))}")
-        ops = _ops(path.read_text(), str(path))
+        # A file may group several complete bundles. Select before resolving
+        # references so an offline run needs no credentials or simulator.
+        raw = load_yaml(path.read_text())
+        layer = path.stem if path.parent in search else str(path)
+        if isinstance(raw, dict) and "default" in raw:
+            choice = variant or "default"
+            if choice not in raw:
+                raise PluginError(f"{path}: unknown variant {choice!r}, choose from {', '.join(map(str, raw))}")
+            raw = raw[choice]
+            layer += f"#{choice}"
+        elif variant is not None:
+            raise PluginError(f"{path}: this bundle has no named variants")
+        ops = _ops(raw, str(path))
         if ops and isinstance(ops[0], dict) and "extends" in ops[0]:
             base = ops.pop(0)["extends"]
             self.extend(base, search + (path.parent,), _seen + (key,))
-        self.apply(ops, path.stem if path.parent in search else str(path))
+        self.apply(ops, layer)
 
     def apply(self, ops, source: str) -> None:
         """Apply one layer of operations (a YAML string, or the parsed list)."""
@@ -161,6 +175,11 @@ class Composition:
             if "insert" in op:
                 for r in op["insert"] or []:
                     self._insert(r, source)
+            elif "set" in op:
+                if len(op) != 1 or not isinstance(op["set"], dict):
+                    raise PluginError(f"{source}: set takes a mapping of row.key to value")
+                for key, value in op["set"].items():
+                    self._set_field(key, value, source)
             elif "remove" in op:
                 if op["remove"] not in self.rows:
                     raise PluginError(f"{source}: cannot remove unknown row {op['remove']!r}")
@@ -168,7 +187,7 @@ class Composition:
             elif "id" in op:
                 self._patch(op, source)
             else:
-                raise PluginError(f"{source}: an operation is insert / remove / a row patch (with id), got {sorted(op)}")
+                raise PluginError(f"{source}: an operation is insert / set / remove / a row patch (with id), got {sorted(op)}")
 
     def _insert(self, r: dict, source: str) -> None:
         if not isinstance(r, dict) or "id" not in r or "plugin" not in r:
@@ -178,7 +197,7 @@ class Composition:
         extra = set(r) - {"id", "plugin", "config", "disabled", "requires"}
         if extra:
             raise PluginError(f"{source}: row {r['id']!r} has unknown fields {sorted(extra)}")
-        self.rows[r["id"]] = Row(r["id"], r["plugin"], dict(r.get("config") or {}), bool(r.get("disabled", False)),
+        self.rows[r["id"]] = Row(r["id"], r["plugin"], copy.deepcopy(dict(r.get("config") or {})), bool(r.get("disabled", False)),
                                  tuple(r.get("requires") or ()), source)
 
     def _patch(self, op: dict, source: str) -> None:
@@ -192,7 +211,7 @@ class Composition:
             row.plugin = op["plugin"]
             row.config = {}  # another plugin, another config: the old one would not fit
         if "config" in op:
-            row.config = dict(op["config"] or {})
+            row.config = copy.deepcopy(dict(op["config"] or {}))
         if "disabled" in op:
             row.disabled = bool(op["disabled"])
         if "requires" in op:
@@ -203,22 +222,25 @@ class Composition:
         if "=" not in assignment:
             raise PluginError(f"--set takes row.key=value, got {assignment!r}")
         path, text = assignment.split("=", 1)
-        parts = path.split(".")
+        self._set_field(path, load_yaml(text), "--set")
+        self.layers.append(f"--set {assignment}")
+
+    def _set_field(self, path: str, value: Any, source: str) -> None:
+        parts = path.split(".") if isinstance(path, str) else []
         if len(parts) < 2 or not all(parts):
-            raise PluginError(f"--set takes row.key=value, got {assignment!r}")
+            raise PluginError(f"{source} takes row.key=value, got {path!r}")
         row = self.rows.get(parts[0])
         if row is None:
-            raise PluginError(f"--set: unknown row {parts[0]!r}; rows: {', '.join(self.rows) or '(none)'}")
+            raise PluginError(f"{source}: unknown row {parts[0]!r}; rows: {', '.join(self.rows) or '(none)'}")
         if parts[1] == "disabled" and len(parts) == 2:
-            row.disabled = bool(load_yaml(text))
+            row.disabled = bool(value)
         else:
             d = row.config
             for k in parts[1:-1]:
                 d = d.setdefault(k, {})
                 if not isinstance(d, dict):
-                    raise PluginError(f"--set: {'.'.join(parts[:-1])} is not a mapping")
-            d[parts[-1]] = load_yaml(text)
-        self.layers.append(f"--set {assignment}")
+                    raise PluginError(f"{source}: {'.'.join(parts[:-1])} is not a mapping")
+            d[parts[-1]] = copy.deepcopy(value)
 
     # ---------------------------------------------------------------- resolving
 

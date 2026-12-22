@@ -1,0 +1,83 @@
+# Voice D · zh-parcel-reschedule
+# ig run examples/demos/d-parcel.yml --seeds 1 --out runs/d-parcel
+# Published transcript and context from demo/demo/index.html. Audio provenance in demo/README.md.
+# First turn: written in the scenario, synthesized by Qwen3-TTS CustomVoice (“dylan”)
+default:
+  - extends: _replay
+  - id: tasks
+    config:
+      tasks:
+        - id: d-parcel-replay
+          scenario:
+            profile: &profile {name: 周明, age: 35, gender: male, occupation: 销售经理，经常出差, speaking_style: 语速偏快，干脆, traits: 着急，不喜欢啰嗦, language: zh, surroundings: office}
+            mode: scripted
+  - id: user
+    config:
+      voice: {voice: dylan}
+      turns:
+        - {t: 0, dur: 7280, text: 喂，你好，我有个快递今天要送，但我今天不在家，能不能帮我改一下派送时间？}
+        - {t: 16057, dur: 3290, text: 单号是八八二七，三三四六，九五。}
+        - {t: 23765, dur: 1320, text: 嗯，快点啊。}
+        - {t: 39899, dur: 620, text: 嗯, kind: backchannel}
+        - {t: 40754, dur: 2010, text: 对，改到明天上午吧。}
+        - {t: 54022, dur: 600, text: 对, kind: backchannel}
+        - {t: 54622, dur: 2890, text: 行，就这个时段，九点到十二点。}
+        - {t: 62099, dur: 2730, text: 对，明天上午九点到十二点。}
+        - {t: 69829, dur: 1390, text: 喂？还在吗？}
+        - {t: 76419, dur: 620, text: 嗯, kind: backchannel}
+        - {t: 77277, dur: 550, text: '', kind: noise}
+        - {t: 77873, dur: 3680, text: 嗯，行。那麻烦你了，谢谢啊，再见。}
+  - id: agent
+    config:
+      voice: {voice: aiden}
+      turns:
+        - {t: 9093, dur: 4240, text: 您好，可以的。麻烦您报一下快递单号，我帮您查一下。}
+        - {t: 21499, dur: 1680, text: 好的，我帮您查一下。}
+        - {t: 24579, dur: 9317, text: '查到了，您的快递正在派送中，由张师傅负责，预计今天（12月12日）下午14:00到18:00送到上海市徐汇区漕溪北路88号1203室。 您想改到哪一天呢？', cut_ms: 24700}
+        - {t: 27374, dur: 14858, text: '好的，您的快递目前在派送中，预计今天（12月12日）下午14:00-18:00送到上海市徐汇区漕溪北路88号1203室。 您想改到哪天哪个时段呢？', cut_ms: 40400}
+        - {t: 45086, dur: 4960, text: 好的，我查一下明天（12月13日）上午有哪些可选时段。}
+        - {t: 50046, dur: 4000, text: '明天上午只有 09:00-12:00 这一个时段，可以'}
+        - {t: 59010, dur: 2720, text: 好的，我帮您改到明天（12}
+        - {t: 70173, dur: 9906, text: '改好了。给您复述一下：您的快递（单号8827334695）已改派到明天，12月13日，上午09:00-12:00，送到上海市徐汇区漕溪北路88号1203室。', cut_ms: 70300}
+        - {t: 73805, dur: 19808, text: '在的，已经帮您改好了。您的快递（单号8827334695）派送时间已改为：明天12月13日（周六）上午09:00-12:00，地址是上海市徐汇区漕溪北路88号1203室。还有其他需要帮忙的吗？', cut_ms: 76900}
+        - {t: 83093, dur: 1360, text: 不客气，再见！}
+      calls: &calls
+        - {t: 21249, name: query_parcel, arguments: {tracking_no: 8827334695}, ms: 1800, result: {tracking_no: '8827334695', status: 派送中, courier: 张师傅, eta: '今天（2026-12-12）14:00-18:00', address: 上海市徐汇区漕溪北路88号1203室, delivery: {date: '2026-12-12', slot: '14:00-18:00'}}}
+        - {t: 44836, name: available_slots, arguments: {date: '2026-12-13'}, ms: 900, result: {date: '2026-12-13', slots: ['09:00-12:00', '14:00-18:00', '19:00-21:00']}}
+        - {t: 67153, name: reschedule_delivery, arguments: {tracking_no: 8827334695, date: '2026-12-13', slot: '09:00-12:00'}, ms: 1400, result: {ok: true, tracking_no: '8827334695', delivery: {date: '2026-12-13', slot: '09:00-12:00'}, message: 改派成功}}
+  - id: machine
+    config: {calls: *calls}
+
+live:
+  - extends: _cascade
+  - set:
+      driver.run_id: d-parcel-live
+      user.voice.voice: dylan
+      lines.first: "喂，你好，我有个快递今天要送，但我今天不在家，能不能帮我改一下派送时间？"
+  - id: tasks
+    config:
+      tasks:
+        - id: zh-parcel-reschedule
+          scenario:
+            profile: *profile
+            persona: "你是一位打电话到风行快递客服热线的来电者。你是来电者，不是客服：你有事要办，电话那头的语音客服帮你处理。"
+            instructions: |-
+              你打电话来，是因为你有一件快递今天要派送，但你今天在外面开会，不在家，想把派送改到明天上午。你的信息：
+              - 快递单号：8827334695（按单个数字用汉字说：八八二七，三三四六，九五）
+              - 想改到：明天上午；如果客服问具体时段，就说上午九点到十二点那个时段
+              规则：
+              - 一开始先说快递今天送不了、想改时间，等客服问单号再报单号。
+              - 客服查到快递、告诉你状态之后，再说想改到明天上午。
+              - 如果客服复述的单号或者时间有错，立刻纠正。
+              - 如果客服问了你已经说过的信息，再说一遍，但语气稍微有点不耐烦。
+              - 客服确认改派成功、把安排复述完之后，道谢、说再见，结束通话。
+              - 全程说普通话，口语化，句子要短。
+            agent_instructions: |-
+              你是风行快递的电话客服，今天是2026年12月12日，星期五。请全程只用普通话回答，不要说英语。来电者会报快递单号（十位数字）；你必须先调用 query_parcel 查到这件快递，再把查到的状态和预计送达时间告诉来电者，不要凭空编造。来电者要改派送时间时，先问清楚想改到哪一天的哪个时段（可以用 available_slots 查某天的可选时段），再调用 reschedule_delivery，并把返回的结果告诉来电者。回答要简短自然，像打电话一样，每次只问一件事；最后把改好的派送安排完整复述一遍。
+  - id: machine
+    config:
+      calls: *calls
+      schemas:
+        query_parcel: {description: 按快递单号查询一件快递：当前状态、预计送达时间、派送地址和派送安排。, parameters: {type: object, properties: {tracking_no: {type: integer}}, required: [tracking_no]}}
+        available_slots: {description: 查询某一天（格式 YYYY-MM-DD）可以预约的派送时段。, parameters: {type: object, properties: {date: {type: string}}, required: [date]}}
+        reschedule_delivery: {description: '把一件快递改派到指定的日期（YYYY-MM-DD）和时段（例如 09:00-12:00）。', parameters: {type: object, properties: {tracking_no: {type: integer}, date: {type: string}, slot: {type: string}}, required: [tracking_no, date, slot]}}

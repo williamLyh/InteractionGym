@@ -29,7 +29,7 @@ def fresh(name="x"):
 def test_unknown_plugin_names_the_near_misses_and_the_kind():
     with pytest.raises(PluginError, match="did you mean agent/canned"):
         REGISTRY.get("agent/caned")
-    with pytest.raises(PluginError, match="role plugins: role/controlled"):
+    with pytest.raises(PluginError, match=r"role plugins: .*\brole/controlled\b"):
         REGISTRY.get("role/nothing-like-it")
 
 

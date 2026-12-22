@@ -36,6 +36,8 @@ class CuaTasksConfig:
     cues: list = field(default_factory=lambda: ["none"])
     seeds: list = field(default_factory=lambda: [0])
     env_kw: dict = field(default_factory=dict)
+    hold_kind: str | None = None  # session cue: e.g. person or file
+    values: dict = field(default_factory=dict)  # task ID -> named slot overrides
     skip_unfit: bool = True  # leave out (id, cue) pairs the task cannot take (no slot to misspeak, ...)
     notify: bool = False  # events on the screen too: an advert, then a code the caller waits for (cua.spoken)
     caller: bool = False  # a persona per task (cua.spoken.CALLERS): voice, profile, surroundings
@@ -48,6 +50,9 @@ def cua_tasks(ctx, cfg: CuaTasksConfig) -> list:
 
     env = _adapter(cfg.env, cfg.env_kw)
     ids = cfg.ids if cfg.ids is not None else env.task_ids()
+    requested = {key for item in ids for key in (item if isinstance(item, list) else [item])}
+    if unknown := cfg.values.keys() - requested:
+        raise PluginError(f"task/cua: values provided for unselected tasks {sorted(unknown)}")
     out = []
     for i in ids:
         for cue in cfg.cues:
@@ -55,7 +60,8 @@ def cua_tasks(ctx, cfg: CuaTasksConfig) -> list:
                 continue
             for seed in cfg.seeds:
                 try:
-                    out.append(cua.make_task(env, i, cue, seed, notify=cfg.notify, caller=cfg.caller))
+                    out.append(cua.make_task(env, i, cue, seed, notify=cfg.notify, caller=cfg.caller,
+                                             values=cfg.values, hold_kind=cfg.hold_kind))
                 except ValueError:
                     if not cfg.skip_unfit:
                         raise
@@ -94,6 +100,9 @@ def cua_tool(ctx, cfg: CuaToolConfig):
 
 @dataclass
 class CuaCallerConfig:
+    tick_system: str | None = None  # format with {persona}
+    tick_ask: str | None = None  # format with {now}, {state}, {asked}, {note}
+    instructions: str = ""  # extra caller guidance, appended to the task persona
     llm: str = "user_llm"  # row id of a backend/chat (the caller's words)
     see: bool = False  # the LLM also gets the screen as an image each time it decides (a vision model)
     spoken_first: bool = False  # the first request in the caller's own spoken words (cua.CUASource)
@@ -136,6 +145,8 @@ def cua_caller(ctx, cfg: CuaCallerConfig):
     from ...user import LLMListener, VoicePack
     from .roles import behaviors, turn_taking
 
+    from ...cua.caller import TICK_ASK, TICK_SYSTEM
+
     voice, llm = _voice(ctx, cfg.voice), ctx[cfg.llm]
     tt = turn_taking(cfg.timing, "role/cua_caller")
     packs = json.loads(Path(cfg.voice_packs).read_text()) if cfg.voice_packs else None
@@ -147,7 +158,9 @@ def cua_caller(ctx, cfg: CuaCallerConfig):
         if packs and ep is not None:
             ep.task.scenario["voice_pack"] = VoicePack.choose(packs, ep.task)
         scape = Soundscape(**cfg.soundscape) if cfg.soundscape is not None else None
-        return cua.CUACaller(cua.CUASource(llm, see=cfg.see, spoken_first=cfg.spoken_first), voice=voice, timing=tt,
+        source = cua.CUASource(llm, see=cfg.see, spoken_first=cfg.spoken_first, instructions=cfg.instructions)
+        return cua.CUACaller(source, voice=voice, timing=tt,
+                             tick_system=cfg.tick_system or TICK_SYSTEM, tick_ask=cfg.tick_ask or TICK_ASK,
                              notice_ms=cfg.notice_ms, think_ms=cfg.think_ms, idle_ms=cfg.idle_ms, lag_ms=cfg.lag_ms, plan=plan,
                              bye_ms=cfg.bye_ms, quiet_ms=cfg.quiet_ms, eyes=cfg.eyes, look_ms=cfg.look_ms,
                              look_llm=ctx[cfg.look_llm] if cfg.look_llm else None, look_memory_ms=cfg.look_memory_ms, look_step_ms=cfg.look_step_ms,
@@ -224,6 +237,7 @@ class ScreenToolConfig:
     endpoint_ms: list | None = None  # speak this long after the caller stops: [mean, sd, min] ms
     hold_unfinished: bool = False  # say nothing when the caller paused mid-sentence
     asr_like: bool = False  # hear the words as a streaming ASR gives them
+    extra_rules: str = ""  # additional instructions after the standard or custom rules
     rules: str | None = None  # its manners (None: agents.watcher.RULES); "@<path>": read from that file
     memory_ms: int | None = None  # a short-term memory: every picture kept this long, dropped step_ms at a time (prompt caching)
     step_ms: int = 5000
@@ -246,6 +260,9 @@ def screen_tool(ctx, cfg: ScreenToolConfig):
     if rules.startswith("@"):
         from pathlib import Path
         rules = Path(rules[1:]).read_text().strip()
+
+    if cfg.extra_rules:
+        rules += "\n" + cfg.extra_rules
 
     def make(ep):
         seed = ep.seed if ep is not None else 0

@@ -1,0 +1,43 @@
+# Alarm service · data synthesis
+# ig run examples/demos/alarm.yml --out runs/alarm
+# The default plays a fixed transcript and tool trace in IG. Times are absolute ms.
+# The GIF uses fixed decisions. The caller and assistant have independent clocks. The service responds after 150 ms.
+# Optional voice mix: patches/voice.yml and patches/room.yml with IG_ROOM=open_office.
+# Soundscape: office, DEMAND OOFFICE or a local recording via bed.spec.file.
+default:
+  - extends: _replay
+  - id: tasks
+    config:
+      tasks:
+        - id: alarm-replay
+          scenario:
+            instructions: "Set a 07:00 alarm and change it to 07:30."
+            profile: {language: en, surroundings: office}
+            mode: scripted
+  - id: user
+    config:
+      voice: {voice: ryan, style: neutral}
+      turns:
+        - {t: 100, dur: 1250, text: Set it for seven.}
+        - {t: 4100, dur: 1200, text: 'Wait, seven thirty.', intent: correction}
+  - id: agent
+    config:
+      voice: {voice: aiden, style: neutral}
+      turns:
+        - {t: 2700, dur: 2700, text: I’ve set your alarm for seven., cut_ms: 4500}
+      calls: &calls
+        - {t: 1700, name: set_alarm, arguments: {time: '07:00'}, ms: 150, result: '07:00'}
+        - {t: 5700, name: edit_alarm, arguments: {time: '07:30'}, ms: 150, result: '07:30'}
+  - id: machine
+    config: {calls: *calls}
+  - id: bed
+    config: {surroundings: office, seed: 33, spec: {type: 'ambience:office', snr_db: 22}}
+
+  - set: {env.end_idle_ms: 150}
+  - insert:
+      - id: decisions
+        plugin: sink/decisions
+        config:
+          clocks:
+            user: {start_ms: 0, every_ms: 2000, until_ms: 6000, results: tool.result}
+            agent: {start_ms: 500, every_ms: 1000, until_ms: 6000, results: tool.result}

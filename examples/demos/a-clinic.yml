@@ -1,0 +1,70 @@
+# Voice A · ms-clinic-h3-leo
+# ig run examples/demos/a-clinic.yml --seeds 1 --out runs/a-clinic
+# Published transcript and context from demo/demo/index.html. Audio provenance in demo/README.md.
+# First turn: scripted by the scenario, voiced by TTS
+default:
+  - extends: _replay
+  - id: tasks
+    config:
+      tasks:
+        - id: a-clinic-replay
+          scenario:
+            profile: &profile {name: Leo Garcia, age: 19, gender: male, occupation: student, speaking_style: 'fast, casual', traits: 'impatient, interrupts long answers', language: en, surroundings: home}
+            mode: scripted
+  - id: user
+    config:
+      voice: {voice: eric}
+      turns:
+        - {t: 0, dur: 2720, text: 'Hello, I''d like to see a doctor.'}
+        - {t: 6300, dur: 2090, text: 'Yeah, just need a blood test.'}
+        - {t: 10435, dur: 590, text: mm-hmm, kind: backchannel}
+        - {t: 13018, dur: 710, text: Thursday.}
+        - {t: 19139, dur: 1440, text: '9:30 in the morning.'}
+        - {t: 26154, dur: 2960, text: 'Yeah, it''s L three eight four four.'}
+        - {t: 32008, dur: 1520, text: 'Hold on, one sec.'}
+        - {t: 34290, dur: 1570, text: 'What is it? Show me.', kind: aside}
+        - {t: 35860, dur: 4379, text: '', kind: away}
+        - {t: 40239, dur: 2960, text: 'Sorry, back. L3844.'}
+        - {t: 49349, dur: 1040, text: 'Yeah, that''s right.'}
+        - {t: 61300, dur: 2200, text: 'Yeah, that''s all. Thanks, bye.'}
+  - id: agent
+    config:
+      voice: {voice: aiden}
+      turns:
+        - {t: 3000, dur: 4520, text: 'Sure, I can help with that. What''s the reason for your visit today?'}
+        - {t: 9000, dur: 3680, text: 'Got it. A blood test. And what day would you like to come in?'}
+        - {t: 15000, dur: 3760, text: 'Thursday works. What time is best for you on Thursday?'}
+        - {t: 21000, dur: 4800, text: '9:30 AM sounds good. Do you have a patient number for us?'}
+        - {t: 30000, dur: 5640, text: 'L3844. Just to confirm, you''re here for a blood test on Thursday at 9:'}
+        - {t: 38000, dur: 4520, text: 'It says your appointment is scheduled for Thursday at 9:30 AM for a blood test.'}
+        - {t: 44000, dur: 4960, text: 'Understood. Your patient number is L 3844. Is that correct?'}
+        - {t: 51000, dur: 10400, text: 'Perfect. Your appointment is confirmed for Thursday at 9:30 AM for a blood test under patient number L3844. Anything else I can assist you with today?'}
+        - {t: 64000, dur: 2760, text: You're welcome. Have a great day!}
+  - remove: tools
+  - remove: machine
+
+live:
+  - extends: _duplex
+  - set:
+      driver.run_id: a-clinic-live
+      user.voice.voice: eric
+      lines.first: "Hello, I'd like to see a doctor."
+  - id: tasks
+    config:
+      tasks:
+        - id: ms-clinic-h3-leo
+          scenario:
+            profile: *profile
+            persona: "You are a customer phoning Greenfield Medical Clinic. You are the caller, not the staff: you ask for help and the voice assistant on the line gives it."
+            instructions: |-
+              You are calling to book a doctor's appointment at Greenfield Medical Clinic. These are your details:
+              - reason for the visit: a blood test
+              - day: Thursday
+              - time: 9:30 in the morning
+              - patient number: L3844 (say it as: L three eight four four)
+              Give the details one at a time, mostly when the assistant asks for them, saying each one as written above.
+              - If the assistant repeats any detail wrongly, correct it straight away.
+              - If the assistant asks for something you have already told it, give it again but sound a little impatient.
+              - When the assistant has confirmed all the details correctly, thank it, say goodbye and end the call.
+            agent_instructions: |-
+              You are the receptionist of Greenfield Medical Clinic. You book appointments with a doctor. For this call you need the caller's reason for the visit, day, time, patient number. Ask for the details one or two at a time, repeat each detail back to confirm it, update it if the caller changes or corrects it, and read the final details back at the end. Keep replies short and natural for a phone call.
