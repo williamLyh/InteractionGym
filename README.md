@@ -3,6 +3,7 @@
 <p align="center">Yinhong Liu · University of Cambridge</p>
 <p align="center">
   <a href="https://interaction-symphonyai.github.io/InteractionGym/">Project page</a> ·
+  <a href="https://interaction-symphonyai.github.io/InteractionGym/#synthesis">Data synthesis</a> ·
   <a href="docs/InteractionGym.pdf">Technical report</a> ·
   <a href="#quick-start-no-gpu">Quick start</a> ·
   <a href="#environments">Environments</a> ·
@@ -32,6 +33,15 @@ Choose a chapter to open the player at that point.
 | [02:58](https://interaction-symphonyai.github.io/InteractionGym/#g1) | Humanoid · Unitree G1 | The caller adds a third ball and asks the robot to count the next 15 catches. [Step through the motion](https://interaction-symphonyai.github.io/InteractionGym/#motion). |
 
 The first chapter is an edited replay of a Qwen4-35B-A3B OSWorld run with new English dialogue. Both file checks passed in the source run. The other four chapters use scripted interactions. IG synthesised the voices with recorded references for the callers and mixed room acoustics and background noise into the audio. [Media credits](demo/README.md#licences)
+
+### Data synthesis
+
+[Switch between two timelines](https://interaction-symphonyai.github.io/InteractionGym/#synthesis) to see how IG pairs the information available at each decision with the assistant’s next action.
+
+| Example | What to watch for | Animation | Still |
+|---|---|---|---|
+| [Alarm service](https://interaction-symphonyai.github.io/InteractionGym/#synthesis) | The user and assistant decide at different intervals. The assistant stops when it hears “Wait” and edits the alarm after hearing the full correction. | [GIF](demo/media/synthesis/alarm.gif) | [SVG](demo/media/synthesis/alarm.svg) |
+| [OSWorld · Computer use](https://interaction-symphonyai.github.io/InteractionGym/#synthesis-cua) | The assistant opens the VS Code command palette before the first request ends. The user interrupts the reply to ask for Auto Save. | [GIF](demo/media/synthesis/osworld.gif) | [SVG](demo/media/synthesis/osworld.svg) |
 
 ### Original recordings
 

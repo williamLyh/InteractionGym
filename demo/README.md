@@ -11,6 +11,14 @@ After merging site changes to `main`, run [Publish InteractionGym](https://githu
 - **Co-browsing: OpenApps / AutoWebWorld** (`openapps/`, `autowebworld/`): a caller asks, by voice, for things done on a screen both sides see, and speaks up when it shows something wrong; from `examples/openapps_demo.py` and `examples/autowebworld_demo.py` (`python scripts/build_site.py --examples runs/<run> --tab openapps`).
 - **Example episodes** (`examples/`): synthetic episodes from `examples/minicpmo_suite.py` (MiniCPM-o 4.5 against the simulated user, seven scenarios). They are shown in the trajectory viewer and the agent-server token-trace pages. Audio is transcoded to MP3.
 
+### Data synthesis
+
+The [alarm example](https://interaction-symphonyai.github.io/InteractionGym/#synthesis) runs a scripted user and assistant on the IG event loop. The two-second and one-second decision intervals are illustrative. The [computer example](https://interaction-symphonyai.github.io/InteractionGym/#synthesis-cua) uses the first 50 simulated seconds of the staged VS Code session in the [technical report](../docs/InteractionGym.pdf). Its desktop frames and speech levels come from the OSWorld recording. Labels paraphrase the dialogue and playback slows at selected events.
+
+Keep each looping GIF and its static SVG together in `media/synthesis/`. The page starts in still view when the browser requests reduced motion. Switching examples preserves this preference.
+
+### Local preview
+
 Preview from the repository root with `python -m http.server 8000 --directory demo`. Use a server with HTTP byte-range support to test media seeking. The build script refreshes the viewer navigation only.
 
 ```bash

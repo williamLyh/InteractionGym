@@ -82,3 +82,65 @@
     });
   }
 })();
+
+// The original GIFs loop. Keep the full, static timeline available for reading
+// and load an animation only when its example is on screen.
+(() => {
+  const section = document.getElementById('synthesis');
+  const sheet = section.querySelector('.synthesis-sheet');
+  const motion = matchMedia('(prefers-reduced-motion: reduce)');
+  const replay = document.getElementById('replay-synthesis');
+  const still = document.getElementById('still-synthesis');
+  const open = document.getElementById('open-synthesis');
+  const examples = [...section.querySelectorAll('[data-anchor]')].map(button => {
+    const link = document.getElementById(button.getAttribute('aria-controls'));
+    const image = link.querySelector('img');
+    const note = document.getElementById(link.getAttribute('aria-describedby'));
+    return {button, link, image, note, overview: image.src, animation: link.href};
+  });
+  let selected;
+  let staticView = motion.matches;
+  let visible = !('IntersectionObserver' in window);
+
+  function render(restart = false) {
+    still.dataset.static = String(staticView);
+    replay.hidden = staticView;
+    for (const example of examples) {
+      const {button, link, image, note, overview, animation} = example;
+      const active = example === selected;
+      button.setAttribute('aria-pressed', String(active));
+      link.hidden = note.hidden = !active;
+      link.href = staticView ? overview : animation;
+      const animate = active && visible && !staticView;
+      const src = animate ? animation : overview;
+      if (image.src !== src || (animate && restart)) image.src = src;
+    }
+    open.href = selected.animation;
+  }
+  function fromAddress() {
+    selected = examples.find(e => '#' + e.button.dataset.anchor === location.hash) || examples[0];
+    render();
+  }
+  for (const example of examples) {
+    example.button.addEventListener('click', () => {
+      history.replaceState(null, '', '#' + example.button.dataset.anchor);
+      fromAddress();
+    });
+    example.image.addEventListener('error', () => {
+      if (example.image.src === example.animation) example.image.src = example.overview;
+    });
+  }
+  replay.addEventListener('click', () => render(true));
+  still.addEventListener('click', () => { staticView = !staticView; render(); });
+  motion.addEventListener('change', () => { staticView = motion.matches; render(); });
+  window.addEventListener('hashchange', () => {
+    if (examples.some(e => '#' + e.button.dataset.anchor === location.hash)) fromAddress();
+  });
+  fromAddress();
+  if (!visible) {
+    new IntersectionObserver(([entry]) => {
+      visible = entry.isIntersecting;
+      render();
+    }).observe(sheet);
+  }
+})();

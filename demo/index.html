@@ -19,10 +19,10 @@
   <meta property="og:url" content="https://interaction-symphonyai.github.io/InteractionGym/">
   <meta name="twitter:card" content="summary_large_image">
   <link rel="icon" href="mark.svg?v=print" type="image/svg+xml">
-  <link rel="stylesheet" href="home.css?v=print">
+  <link rel="stylesheet" href="home.css?v=synthesis">
   <link rel="stylesheet" href="episode.css?v=print">
   <script src="episode.js" defer></script>
-  <script src="home.js" defer></script>
+  <script src="home.js?v=synthesis" defer></script>
   <script src="motion.js" defer></script>
 </head>
 <body id="top">
@@ -34,8 +34,9 @@
   <nav>
     <a href="#demos"><sup aria-hidden="true">01</sup><span lang="en">Demos</span><span lang="zh">演示</span></a>
     <a href="#arch"><sup aria-hidden="true">02</sup><span lang="en">Design</span><span lang="zh">设计</span></a>
-    <a href="#episodes"><sup aria-hidden="true">03</sup><span lang="en">Episodes</span><span lang="zh">交互记录</span></a>
-    <a href="#start"><sup aria-hidden="true">04</sup><span lang="en">Quick start</span><span lang="zh">快速上手</span></a>
+    <a href="#synthesis"><sup aria-hidden="true">03</sup><span lang="en"><span class="nav-detail">Data </span>Synthesis</span><span lang="zh">数据合成</span></a>
+    <a href="#episodes"><sup aria-hidden="true">04</sup><span lang="en">Episodes</span><span lang="zh">交互记录</span></a>
+    <a href="#start"><sup aria-hidden="true">05</sup><span lang="en">Quick start</span><span lang="zh">快速上手</span></a>
   </nav>
   <div class="langs" role="group" aria-label="Language">
     <button data-set-lang="en" aria-pressed="true">EN</button><span>/</span><button data-set-lang="zh" aria-pressed="false">中文</button>
@@ -143,8 +144,55 @@
     </section>
   </div>
 
+  <section class="wrap block" id="synthesis" aria-labelledby="synthesis-title">
+    <span id="synthesis-cua" aria-hidden="true"></span>
+    <div class="synthesis-intro">
+      <p class="kicker"><b>03</b><span lang="en">Data Synthesis</span><span lang="zh">数据合成</span></p>
+      <h2 id="synthesis-title"><span lang="en">From interaction to training data</span><span lang="zh">从交互到训练样本</span></h2>
+      <p lang="en">The user and assistant make decisions at different intervals. IG can pause the clock for either model during offline synthesis. Each example pairs an action with what the assistant saw and heard before acting.</p>
+      <p lang="zh">用户和助手按各自的节奏决策。离线合成时，IG 可以在任一方推理时暂停仿真时钟。每条训练样本都将助手的动作与它当时能看到和听到的信息配对。</p>
+    </div>
+    <div class="synthesis-options" role="group" aria-labelledby="synthesis-title">
+      <button type="button" aria-pressed="true" aria-controls="alarm-timeline" data-anchor="synthesis">
+        <b>A</b><span lang="en">Alarm service</span><span lang="zh">闹钟服务</span>
+      </button>
+      <button type="button" aria-pressed="false" aria-controls="cua-timeline" data-anchor="synthesis-cua">
+        <b>B</b><span lang="en">OSWorld · CUA</span><span lang="zh">OSWorld · 电脑操作</span>
+      </button>
+    </div>
+    <div class="synthesis-note" aria-live="polite" aria-atomic="true">
+      <p id="alarm-note">
+        <span lang="en">At <strong>4.50 s</strong> the assistant hears “Wait” and stops talking. By <strong>5.50 s</strong> it has heard the full correction and can move the alarm to 7:30.</span>
+        <span lang="zh"><strong>4.50 秒</strong>时，助手只听到“等一下”，便停止说话。到 <strong>5.50 秒</strong>，它才听完整句，决定把闹钟改到 7:30。</span>
+      </p>
+      <p id="cua-note" hidden>
+        <span lang="en">In this VS Code recording, inference takes <strong>6.7 s</strong> but advances the clock by only <strong>0.2 s</strong>. The assistant opens the command palette while the user is still speaking.</span>
+        <span lang="zh">在这段 VS Code 录屏中，助手实际推理了 <strong>6.7 秒</strong>，仿真时间只推进 <strong>0.2 秒</strong>。用户还没说完，助手就打开了命令面板。</span>
+      </p>
+    </div>
+    <figure class="synthesis-view">
+      <div class="synthesis-sheet">
+        <a id="alarm-timeline" href="media/synthesis/alarm.gif" target="_blank" rel="noopener" aria-describedby="alarm-note">
+          <img loading="lazy" width="1344" height="800" src="media/synthesis/alarm.svg" alt="A scripted alarm task with a user decision every two seconds, an assistant decision every second and two timestamped training examples.">
+        </a>
+        <a id="cua-timeline" href="media/synthesis/osworld.gif" target="_blank" rel="noopener" aria-describedby="cua-note" hidden>
+          <img loading="lazy" width="1600" height="896" src="media/synthesis/osworld.svg" alt="In OSWorld the user interrupts a reply about word wrap to request Auto Save. Desktop actions and resulting VS Code screens appear on the same timeline.">
+        </a>
+      </div>
+      <figcaption>
+        <button type="button" id="replay-synthesis"><span aria-hidden="true">↺</span> <span lang="en">Replay</span><span lang="zh">重播</span></button>
+        <button type="button" id="still-synthesis" data-static="false">
+          <span class="to-still"><span lang="en">Still view</span><span lang="zh">静态全图</span></span>
+          <span class="to-motion"><span lang="en">▶ Play GIF</span><span lang="zh">▶ 播放动图</span></span>
+        </button>
+        <a class="download" id="open-synthesis" href="media/synthesis/alarm.gif" target="_blank" rel="noopener"><span lang="en">Open GIF</span><span lang="zh">打开动图</span> ↗</a>
+      </figcaption>
+    </figure>
+    <noscript><a href="media/synthesis/alarm.gif">Alarm GIF ↗</a> · <a href="media/synthesis/osworld.gif">OSWorld GIF ↗</a></noscript>
+  </section>
+
   <section class="wrap block" id="episodes">
-    <p class="kicker"><b>03</b><span lang="en">Episode explorer</span><span lang="zh">交互记录</span></p>
+    <p class="kicker"><b>04</b><span lang="en">Episode explorer</span><span lang="zh">交互记录</span></p>
     <h2><span lang="en">Listen to both sides of a call</span><span lang="zh">听一段完整通话</span></h2>
     <p><span lang="en">Follow the speakers and turn scores as the recording plays. Switch languages for a different call.</span><span lang="zh">播放时可跟踪双方语音和每轮评分。切换页面语言可试听另一段通话。</span></p>
     <figure class="player" id="player" aria-label="Recorded episode player">
@@ -187,7 +235,7 @@
   </section>
   <section class="wrap block split" id="start">
     <div>
-      <p class="kicker"><b>04</b><span lang="en">Quick start</span><span lang="zh">快速上手</span></p>
+      <p class="kicker"><b>05</b><span lang="en">Quick start</span><span lang="zh">快速上手</span></p>
       <h2><span lang="en">Run your first episode</span><span lang="zh">运行第一条交互轨迹</span></h2>
       <p><span lang="en">With Python 3.12 and uv, run the two weather calls above and a toy phone task on your laptop. No GPU, API key or emulator required.</span><span lang="zh">使用 Python 3.12 和 uv，在笔记本上复现上面的两次天气对话，再试试模拟手机任务。无需 GPU、API 密钥或手机模拟器。</span></p>
       <p><span lang="en">Open</span><span lang="zh">打开</span> <code>runs/minimal/index.html</code> <span lang="en">to replay the first call. Compare it with the viewer in</span><span lang="zh">回放第一段对话，与</span> <code>runs/continue/</code><span lang="en">.</span><span lang="zh"> 中的结果对比。</span></p>

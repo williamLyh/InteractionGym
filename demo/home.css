@@ -23,7 +23,8 @@ code,time {font-family:var(--f-mono);font-size:.9em}
 .mast,.brand,nav,.langs,.actions,.poster,.strip-head,.git,.more,.movie-head,.jumps,.kicker,.cue,.paper {display:flex;align-items:center}
 .mast {min-height:80px;gap:3.4vw;border-bottom:1.5px solid}
 .brand {gap:9px;margin-right:auto;font-size:2rem;letter-spacing:-.08em;font-weight:700;line-height:1}
-nav {gap:clamp(16px,3vw,53px)}
+nav {gap:clamp(16px,2.25vw,42px)}
+nav a {white-space:nowrap}
 nav,.git {font-size:.97rem;font-weight:500}
 nav sup {font:10px var(--f-mono);color:var(--user);margin-right:5px}
 nav a:hover,.git:hover,.langs button[aria-pressed=true] {color:var(--user)}
@@ -130,6 +131,30 @@ h3 {font-size:1.52rem;letter-spacing:-.035em}
 .tint .verbal p:first-child {color:var(--ink);font-weight:500;line-height:1.3;font-size:1.2rem;margin-bottom:6px}
 .tint .verbal p+p {color:var(--muted);font-size:.94rem}
 .continue .yes,.timing:not(.continue) .no {display:none}
+#synthesis {position:relative;display:grid;grid-template-columns:max(285px,26%) minmax(0,1fr);grid-template-rows:auto auto 1fr;gap:1.5rem 4%;border-bottom:1.5px solid}
+#synthesis-cua {position:absolute;top:0}
+.synthesis-intro h2 {font-size:clamp(2.05rem,3vw,2.96rem)}
+.synthesis-intro p:not(.kicker) {font-size:1.04rem;line-height:1.55}
+.synthesis-options {border-block:1px solid}
+.synthesis-options button {display:flex;align-items:center;gap:1em;width:100%;padding:.86rem .95rem;font-weight:500;text-align:left}
+.synthesis-options button+button {border-top:1px solid var(--rule)}
+.synthesis-options b {font:500 .86rem var(--f-mono);color:var(--user)}
+.synthesis-options button:hover {color:var(--user)}
+.synthesis-options [aria-pressed=true] {background:var(--ink);color:var(--bg)}
+.synthesis-options [aria-pressed=true] b {color:#ff8969}
+.synthesis-options [aria-pressed=true]::after {content:"→";margin-left:auto}
+.synthesis-note {font-size:.95rem;line-height:1.55}
+.synthesis-note strong {color:var(--ink);white-space:nowrap}
+.synthesis-view {grid-column:2;grid-row:1/4;align-self:center;min-width:0}
+.synthesis-sheet {display:grid;align-items:center;aspect-ratio:1.68;border:1px solid;background:#f8f5eb}
+.synthesis-sheet a:not([hidden]) {display:block;cursor:zoom-in}
+.synthesis-sheet img {width:100%}
+.synthesis-view figcaption {display:flex;align-items:center;gap:1.35rem;min-height:52px;font:500 .78rem var(--f-mono);text-transform:uppercase;letter-spacing:.035em}
+.synthesis-view figcaption>* {padding-block:.75rem;text-transform:inherit}
+.synthesis-view figcaption>*:hover,.synthesis-view [data-static=true] {color:var(--user)}
+.synthesis-view figcaption a {margin-left:auto}
+#replay-synthesis span:first-child {font-size:1.15rem;vertical-align:-.07em}
+#still-synthesis[data-static=true] .to-still,#still-synthesis[data-static=false] .to-motion {display:none}
 .more {flex-wrap:wrap;gap:14px 28px}
 #works {margin-top:26px}
 #start,footer {border-top:1.5px solid}
@@ -159,6 +184,8 @@ video {width:100%;aspect-ratio:16/9;display:block;background:#061118}
 }
 @media (max-width:1050px) {
   .mast {gap:22px}
+  nav {gap:1.5vw;font-size:.91rem}
+  nav sup {margin-right:3px}
   .wrap {width:92%}
   .hero {padding-block:48px;min-height:450px}
   .summary {max-width:44vw}
@@ -172,6 +199,14 @@ video {width:100%;aspect-ratio:16/9;display:block;background:#061118}
   .chapter p {font-size:.87rem}
   .chapter {padding-inline:10px}
   .split {gap:4%}
+  #synthesis {display:flex;flex-direction:column;gap:1.2rem}
+  .synthesis-intro h2 {margin-bottom:14px}
+  .synthesis-options {display:flex;align-items:stretch;border:1px solid}
+  .synthesis-options button {flex:1;justify-content:center;gap:.55em;padding:.72rem .25rem}
+  .synthesis-options button+button {border:none}
+  .synthesis-options [aria-pressed=true]::after {content:none}
+  .synthesis-view {order:1;width:100%}
+  .synthesis-note {order:2}
 }
 @media (max-width:840px) {
   .wrap {width:min(90%,680px)}
@@ -212,6 +247,12 @@ video {width:100%;aspect-ratio:16/9;display:block;background:#061118}
   .mast {gap:10px 18px}
   .git {font-size:.85rem}
   nav {font-size:.83rem}
+  nav sup,.nav-detail {display:none}
+  #synthesis {gap:1rem}
+  .synthesis-intro p:not(.kicker) {font-size:.97rem}
+  .synthesis-options button {font-size:.9rem;min-height:46px}
+  .synthesis-view figcaption {gap:1rem}
+  .synthesis-note {font-size:.9rem}
   .hero {padding-top:30px}
   .deck:lang(zh) {font-size:min(5.45vw,1.7rem)}
   .print {width:min(90%,345px)}
@@ -230,6 +271,9 @@ video {width:100%;aspect-ratio:16/9;display:block;background:#061118}
   footer .more a:last-child {margin-left:0}
 }
 @media (max-width:380px) {
+  nav {font-size:.74rem}
+  .synthesis-options b {display:none}
+  .synthesis-view figcaption,.synthesis-view figcaption a {font-size:.69rem}
   .poster time,nav sup {display:none}
   .byline span {margin:0 .2em}
   .byline {font-size:.634rem}
