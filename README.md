@@ -2,7 +2,7 @@
 <p align="center"><strong>Closed-Loop Simulation for Real-Time Omni Agents</strong></p>
 <p align="center">Yinhong Liu · University of Cambridge</p>
 <p align="center">
-  <a href="https://yinhongliu.com/InteractionGym/">Project page</a> ·
+  <a href="https://interaction-symphonyai.github.io/InteractionGym/">Project page</a> ·
   <a href="docs/InteractionGym.pdf">Technical report</a> ·
   <a href="#quick-start-no-gpu">Quick start</a> ·
   <a href="#environments">Environments</a> ·
@@ -11,11 +11,11 @@
 
 **InteractionGym (IG)** lets a simulated user listen to an agent, see what it does and change the task while it acts. A caller can catch a duplicated filename before export or ask a robot to put the milk back while it is still holding the carton.
 
-<a href="https://yinhongliu.com/InteractionGym/#showcase"><img src="docs/media/demos/showcase.gif" alt="Watch the 3-minute showcase of computer use, phone use, gameplay, robot manipulation and humanoid juggling" width="100%"></a>
+<a href="https://interaction-symphonyai.github.io/InteractionGym/#showcase"><img src="docs/media/demos/showcase.gif" alt="Watch the 3-minute showcase of computer use, phone use, gameplay, robot manipulation and humanoid juggling" width="100%"></a>
 
 <p align="center">
-  <a href="https://yinhongliu.com/InteractionGym/#showcase"><b>▶ Watch the showcase · 3:21</b></a> &nbsp; · &nbsp;
-  <a href="https://yinhongliu.com/InteractionGym/media/showcase.mp4">1080p MP4 · 43 MB</a> &nbsp; · &nbsp;
+  <a href="https://interaction-symphonyai.github.io/InteractionGym/#showcase"><b>▶ Watch the showcase · 3:21</b></a> &nbsp; · &nbsp;
+  <a href="https://interaction-symphonyai.github.io/InteractionGym/media/showcase.mp4">1080p MP4 · 43 MB</a> &nbsp; · &nbsp;
   <a href="demo/media/showcase.vtt">English transcript</a>
 </p>
 
@@ -25,11 +25,11 @@ Choose a chapter to open the player at that point.
 
 | Start | Environment | What changes while the agent acts |
 |---|---|---|
-| [00:03](https://yinhongliu.com/InteractionGym/#computer) | Computer use · OSWorld | The caller interrupts a Calc-to-Writer task to export a receipt. They catch two filenames joined together, then help the agent save the table as a Word document. |
-| [01:25](https://yinhongliu.com/InteractionGym/#phone) | Phone use · Android | The caller spots a duplicate number, then changes the alarm from 6:45 to 6:15. |
-| [01:51](https://yinhongliu.com/InteractionGym/#game) | Gameplay · OpenTyrian | The caller warns the agent about its shields while it works towards 1,500 points. |
-| [02:22](https://yinhongliu.com/InteractionGym/#arm) | Robot arm · LIBERO | The arm lifts the milk. The caller asks for a soup can instead, specifies a 10 cm move, then gives permission to release it. |
-| [02:58](https://yinhongliu.com/InteractionGym/#g1) | Humanoid · Unitree G1 | The caller adds a third ball and asks the robot to count the next 15 catches. [Step through the motion](https://yinhongliu.com/InteractionGym/#motion). |
+| [00:03](https://interaction-symphonyai.github.io/InteractionGym/#computer) | Computer use · OSWorld | The caller interrupts a Calc-to-Writer task to export a receipt. They catch two filenames joined together, then help the agent save the table as a Word document. |
+| [01:25](https://interaction-symphonyai.github.io/InteractionGym/#phone) | Phone use · Android | The caller spots a duplicate number, then changes the alarm from 6:45 to 6:15. |
+| [01:51](https://interaction-symphonyai.github.io/InteractionGym/#game) | Gameplay · OpenTyrian | The caller warns the agent about its shields while it works towards 1,500 points. |
+| [02:22](https://interaction-symphonyai.github.io/InteractionGym/#arm) | Robot arm · LIBERO | The arm lifts the milk. The caller asks for a soup can instead, specifies a 10 cm move, then gives permission to release it. |
+| [02:58](https://interaction-symphonyai.github.io/InteractionGym/#g1) | Humanoid · Unitree G1 | The caller adds a third ball and asks the robot to count the next 15 catches. [Step through the motion](https://interaction-symphonyai.github.io/InteractionGym/#motion). |
 
 The first chapter is an edited replay of a Qwen4-35B-A3B OSWorld run with new English dialogue. Both file checks passed in the source run. The other four chapters use scripted interactions. IG synthesised the voices with recorded references for the callers and mixed room acoustics and background noise into the audio. [Media credits](demo/README.md#licences)
 
@@ -65,11 +65,11 @@ In these four calls, Qwen4-35B-A3B plays both the assistant and a simulated call
 
 </details>
 
-For turn-by-turn analysis, [listen to a scored call](https://yinhongliu.com/InteractionGym/#episodes), [inspect an episode](https://yinhongliu.com/InteractionGym/examples/) or follow a shared browser session in [OpenApps](https://yinhongliu.com/InteractionGym/openapps/) or [AutoWebWorld](https://yinhongliu.com/InteractionGym/autowebworld/).
+For turn-by-turn analysis, [listen to a scored call](https://interaction-symphonyai.github.io/InteractionGym/#episodes), [inspect an episode](https://interaction-symphonyai.github.io/InteractionGym/examples/) or follow a shared browser session in [OpenApps](https://interaction-symphonyai.github.io/InteractionGym/openapps/) or [AutoWebWorld](https://interaction-symphonyai.github.io/InteractionGym/autowebworld/).
 
 ## How it works
 
-1. **Schedule events on one clock.** Speech, frames, tool results and physical actions share a virtual timeline. Give an offline policy a fixed decision interval for data synthesis, or count inference time and let the world advance between decisions. [Compare two interruption policies](https://yinhongliu.com/InteractionGym/#arch).
+1. **Schedule events on one clock.** Speech, frames, tool results and physical actions share a virtual timeline. Give an offline policy a fixed decision interval for data synthesis, or count inference time and let the world advance between decisions. [Compare two interruption policies](https://interaction-symphonyai.github.io/InteractionGym/#arch).
 2. **Compose the interaction from plugins.** A [YAML bundle](#configuring-a-run) selects the user, agent, environment and scorers. Each environment defines what its actions can do, including whether an operation can be interrupted.
 3. **Keep the evidence together.** Each [episode](#output-data) records what the participants heard and saw, what the agent did and how the world changed. Replay it in the viewer or process the JSONL for data synthesis and evaluation.
 
@@ -401,7 +401,7 @@ The repository ships loaders only, no benchmark data, and several datasets are n
 | Guide | What you will find |
 |---|---|
 | [Technical report (PDF)](docs/InteractionGym.pdf) | Core design, implementation and an OSWorld data synthesis example |
-| [Project page](https://yinhongliu.com/InteractionGym/) · [Voice demos](https://yinhongliu.com/InteractionGym/demo/) | Five video chapters, a timing comparison and interactive recordings in English and Mandarin |
+| [Project page](https://interaction-symphonyai.github.io/InteractionGym/) · [Voice demos](https://interaction-symphonyai.github.io/InteractionGym/demo/) | Five video chapters, a timing comparison and interactive recordings in English and Mandarin |
 | [GETTING_STARTED](docs/GETTING_STARTED.md) | install, extras, first episodes, real models, τ²-bench / AutomationBench |
 | [DESIGN](docs/DESIGN.md) | the simulation model and its concepts |
 | [ARCHITECTURE](docs/ARCHITECTURE.md) | kernel vs plugins, the seams, layered configuration, `ig run`, what the parity runs found |
@@ -414,7 +414,7 @@ The repository ships loaders only, no benchmark data, and several datasets are n
 
 ## News
 
-- **2026-12-22.** The new [project page](https://yinhongliu.com/InteractionGym/) brings together five [demo chapters](#demos), a comparison of interruption policies and scored calls in English and Mandarin.
+- **2026-12-22.** The new [project page](https://interaction-symphonyai.github.io/InteractionGym/) brings together five [demo chapters](#demos), a comparison of interruption policies and scored calls in English and Mandarin.
 - **2026-12-21.** The [technical report](docs/InteractionGym.pdf) describes the simulation kernel, virtual clock and data synthesis pipeline through an OSWorld session. Four [original recordings](#original-recordings) recorded on Isambard-AI show the same interface across computers, phones, robots and games.
 - **2026-11-23.** MiniCPM-o 4.5 gained input-clocked sessions in vLLM-Omni [#10788](https://github.com/vllm-project/vllm-omni/pull/10788). See the [patch guide](patches/vllm-omni/README.md) for supported bases.
 - **2026-11-19.** vLLM-Omni merged [#8485](https://github.com/vllm-project/vllm-omni/pull/8485), the protocol IG uses to advance a duplex session in lockstep with the simulation clock.

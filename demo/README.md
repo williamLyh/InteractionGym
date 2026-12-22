@@ -1,6 +1,8 @@
 # InteractionGym project site
 
-[The project page](https://yinhongliu.com/InteractionGym/) is served from this directory. The Pages workflow deploys changes to `demo/` on `main`. The bilingual overview links to each viewer. The viewers share a tab bar.
+[The project page](https://interaction-symphonyai.github.io/InteractionGym/) is served from this directory. The bilingual overview links to each viewer. The viewers share a tab bar.
+
+After merging site changes to `main`, run [Publish InteractionGym](https://github.com/Interaction-SymphonyAI/InteractionGym/actions/workflows/pages.yml) with `gh workflow run pages.yml --repo Interaction-SymphonyAI/InteractionGym`. It publishes this directory directly from the project. The Pages workflow in the code repository keeps the original URLs working and forwards the old homepage to the new site, including video chapter links.
 
 - **Overview** (`index.html`, `home.css`, `home.js`) includes the showcase, its chapter links and the timing comparison. The times in the comparison come from the two `minimal` runs in [the quick start](../README.md#quick-start-no-gpu). The clock covers the first 11 seconds. The two-track player (`episode.js` and `episode.css`) plays the English technology news call or the Mandarin banking call, depending on the language selected.
 - **Interactive G1 illustration** (`#motion`) uses 54 projected poses from 8.56 to 10.72 seconds of the juggling simulation. Each 40 ms sample includes the three ball centres and a matching halftone rendering. The loop plays at 0.4×, with the elapsed simulation time on the dial. Dragging the dial pauses it. Reduced motion starts paused. The five waveforms below show the relative audio levels of the five video chapters, each scaled to the same width.
